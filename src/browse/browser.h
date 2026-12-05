@@ -1,0 +1,213 @@
+// The library browser: a stack of screens drawn into one panel that the app
+// shows on the big screen. Screens push and pop with a short slide and fade;
+// back always pops one level. Data comes from the repository; screens show
+// what is cached at once and update when fresh data arrives.
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/tasks.h"
+#include "media/repository.h"
+#include "media/seerr.h"
+#include "media/session.h"
+#include "net/http.h"
+#include "ui/focus.h"
+#include "ui/panel.h"
+#include "ui/widgets.h"
+
+namespace mt::browse {
+
+// What the browser needs from the app.
+class BrowserHost {
+ public:
+  virtual ~BrowserHost() = default;
+  virtual media::Repository* repo() = 0;  // null while signed out
+  virtual net::Transport& transport() = 0;
+  virtual MainQueue& mainQueue() = 0;
+  virtual const std::string& deviceId() = 0;
+  virtual void play(const media::Item& item, bool fromStart) = 0;
+  virtual void signedIn(const media::Session& s) = 0;
+  virtual void signOut() = 0;
+  // Sign in over the offline library (back returns to it).
+  virtual void signIn() = 0;
+  virtual double now() const = 0;
+  // The Jellyfin session (for approving Seerr's code), null if none.
+  virtual const media::Session* jellyfinSession() const { return nullptr; }
+  // Seerr linked: keep the session and use it.
+  virtual void seerrLinked(const media::SeerrSession& s) {}
+  // Seerr addresses to offer in the link step, best first.
+  virtual std::vector<std::string> seerrAddresses() const { return {}; }
+};
+
+class Browser;
+
+// One full-panel page.
+class Screen {
+ public:
+  explicit Screen(Browser& b);
+  virtual ~Screen();
+  Screen(const Screen&) = delete;
+  Screen& operator=(const Screen&) = delete;
+
+  // Builds the node tree under root(). Called once, before the first frame.
+  virtual void build() = 0;
+  // Where focus goes when the screen first shows.
+  virtual ui::Node* initialFocus() = 0;
+  // Came back to the top of the stack after a pop.
+  virtual void resumed() {}
+  // Played state or resume points changed (after playback, a watched
+  // toggle): fetch again. Called on the top screen only.
+  virtual void refresh() {}
+  // Back pressed: true if the screen handled it (closed a popup).
+  virtual bool back() { return false; }
+  virtual void update(float dt) {}
+  // Text from a hardware keyboard.
+  virtual void text(const std::string& s) {}
+  virtual void erase() {}
+  // Root for focus and pointer hits: a popup while one is open.
+  virtual ui::Node* focusRoot() { return root(); }
+  virtual bool wantsText() const { return false; }
+
+  ui::Node* root() const { return root_; }
+  Browser& browser() { return b_; }
+  media::Repository* repo();
+  // Focus to restore when the screen comes back.
+  ui::Node* savedFocus = nullptr;
+  bool built = false;
+  uint64_t dataVersion = 0;  // repository user data version last shown
+
+ protected:
+  Browser& b_;
+  ui::Node* root_ = nullptr;
+  AliveToken alive_ = makeAlive();
+};
+
+class Browser : public ui::NodeObserver {
+  friend class Screen;
+
+ public:
+  static constexpr int kWidth = 1920, kHeight = 1080;
+
+  Browser(BrowserHost* host, ui::FocusManager* focus);
+  ~Browser();
+
+  ui::Panel panel{kWidth, kHeight};
+  BrowserHost& host() { return *host_; }
+  ui::FocusManager& focus() { return *focus_; }
+
+  void push(std::unique_ptr<Screen> s);
+  // Back one level. False at the root (nothing above to go back to).
+  bool back();
+  // Drops every screen and shows `s` alone.
+  void reset(std::unique_ptr<Screen> s);
+  Screen* top() const { return stack_.empty() ? nullptr : stack_.back().get(); }
+  size_t depth() const { return stack_.size(); }
+
+  void showHome();
+  void showSignIn();
+  void openItem(const media::Item& item);
+  void openLibrary(const media::Item& library);
+  void openSearch();
+  // The downloads view; with a show, only that show's downloads.
+  void openDownloads(const media::Item* show = nullptr);
+  void openRequests();
+  // The Link Seerr step over the current page (back or Skip returns).
+  void openLinkSeerr();
+
+  // Animates transitions and the active screen. Returns true while moving.
+  bool update(float dt, FontSystem& fonts);
+  ui::Node* focusRoot() const;
+  ui::Node* defaultFocus();
+  void restoreFocus();
+
+  // Fades the whole browser to black (playback starting) or back.
+  void setBlackout(float target, bool snap = false);
+  float blackout() const { return blackout_.value; }
+  // Spinner while a stream opens.
+  void setLoading(bool on);
+  bool loading() const { return loading_; }
+
+  bool wantsText() const { return top() && top()->wantsText(); }
+  void text(const std::string& s);
+  void erase();
+
+  void nodeDestroyed(ui::Node* n) override;
+
+ private:
+  class Root;
+  class ScreenRoot;
+  void startTransition(bool forward);
+  ui::Node* makeScreenRoot();
+  void dropScreenRoot(ui::Node* n);
+
+  BrowserHost* host_;
+  ui::FocusManager* focus_;
+  Root* rootNode_ = nullptr;
+  std::vector<std::unique_ptr<Screen>> stack_;
+  std::unique_ptr<Screen> leaving_;  // popped, still fading out
+  Screen* covered_ = nullptr;        // pushed over, still fading out
+  ui::Tween transition_;
+  bool forward_ = true;
+  ui::Smoothed blackout_{0, 0.09f};
+  bool loading_ = false;
+  float spin_ = 0;
+};
+
+// Shared look for browser pages.
+namespace look {
+constexpr float kSide = 96;  // page side padding
+inline Color bg() { return Color::hex(0x0D0F13FF); }
+constexpr int kHero = 64, kTitle = 52, kRowTitle = 30, kBody = 26, kMeta = 24, kSmall = 21;
+// Image sizes asked of the server, rounded to a few widths so the disk
+// cache gets hits across screens.
+int bucketWidth(float px);
+}  // namespace look
+
+// Focusable rounded button with an icon and/or label, for page actions
+// (Play, filter pills, tabs). Wider than the player's buttons.
+class ActionButton : public ui::Node {
+ public:
+  enum class Kind { Primary, Secondary, Pill, Tab };
+  ActionButton(ui::Icon icon, std::string label, Kind kind = Kind::Secondary);
+  void setLabel(const std::string& l);
+  void setIcon(ui::Icon i) { icon_ = i; invalidate(); }
+  void setSelected(bool s) { if (s != selected_) { selected_ = s; invalidate(); } }
+  // 0..1 bar along the bottom (resume progress), negative for none.
+  void setProgress(float p) { if (p != progress_) { progress_ = p; invalidate(); } }
+  // 0..1 ring around the icon (download progress), negative for none.
+  void setRing(float p) { if (p != ring_) { ring_ = p; invalidate(); } }
+  Vec2 measureContent(FontSystem& fonts) override;
+  void drawSelf(Painter& p) override;
+
+ private:
+  void drawButton(Painter& p);
+  ui::Icon icon_;
+  std::string label_;
+  Kind kind_;
+  bool selected_ = false;
+  float progress_ = -1;
+  float ring_ = -1;
+  ShapedText shaped_;
+  bool shapedValid_ = false;
+};
+
+// Popup list over a screen (sort, genre, year, watched). Closed by back or
+// by picking an entry.
+class Popup : public ui::Box {
+ public:
+  // `details` adds a second line under each option (may be shorter).
+  Popup(const std::string& title, const std::vector<std::string>& options, int selected,
+        std::function<void(int)> onPick, const std::vector<std::string>& details = {});
+  ui::Node* selectedNode() const { return selectedNode_; }
+
+ private:
+  ui::Node* selectedNode_ = nullptr;
+};
+
+// Indeterminate spinner (arc that turns).
+void drawSpinner(Painter& p, Vec2 center, float radius, float phase, Color c);
+
+}  // namespace mt::browse

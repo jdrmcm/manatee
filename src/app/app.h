@@ -1,0 +1,334 @@
+// The core shared by every front end: owns playback, the screen, the UI
+// panels, the library browser and input handling. A front end feeds it
+// InputFrames, lets it draw into its surfaces, then shows the resulting
+// SceneFrame.
+#pragma once
+
+#include <atomic>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "app/panel_host.h"
+#include "app/player_ui.h"
+#include "browse/browser.h"
+#include "core/config.h"
+#include "core/tasks.h"
+#include "gfx/font.h"
+#include "gfx/painter.h"
+#include "gfx/post.h"
+#include "input/gestures.h"
+#include "gfx/texture_cache.h"
+#include "input/input.h"
+#include "media/cache_store.h"
+#include "media/library_repository.h"
+#include "media/volumes.h"
+#include "media/playback_session.h"
+#include "scene/layers.h"
+#include "scene/screen.h"
+#include "scene/tracking.h"
+#include "ui/focus.h"
+#include "ui/panel.h"
+#include "video/video_backend.h"
+
+namespace mt {
+
+// What was playing when the app went away (session lost), to open again.
+struct ResumeState {
+  std::string media;   // a file given on the command line
+  std::string itemId;  // a library item
+  double position = 0;
+  bool valid() const { return !media.empty() || !itemId.empty(); }
+};
+
+// How much of the app the user can see (XR session state, desktop window).
+enum class Lifecycle { Focused, Visible, Hidden };
+
+struct AppOptions {
+  std::string media;          // file path or URL; empty opens the library
+  double start = 0;
+  VideoOptions video;
+  std::string configDir;      // empty: XDG default
+  std::string cacheDir;       // empty: <configDir>/cache with --config-dir, else XDG cache
+  std::string devSession;     // development session file to sign in with
+  bool offline = false;       // never touch the network (downloads only)
+  bool showControlsAtStart = true;
+  ResumeState resume;         // reopen this, paused
+};
+
+class App : public browse::BrowserHost {
+ public:
+  App();
+  ~App();
+
+  // GL context must be current. `wake` may be called from any thread.
+  bool init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc)(const char*),
+            std::function<void()> wake);
+  void shutdown();
+
+  void update(const InputFrame& in);
+  // Draws video and panels into their surfaces when they changed.
+  // Returns true if anything was drawn.
+  bool renderSurfaces();
+  // Call after the frame reached the display.
+  void presented();
+
+  const SceneFrame& scene() const { return scene_; }
+  // True while animations, drags or playback need frames. When false a
+  // desktop front end can sleep until input or a wake call.
+  bool needsFrames() const;
+  bool quitRequested() const { return quit_; }
+  void requestQuit() { quit_ = true; }
+
+  VideoBackend& video() { return *video_; }
+  const ScreenPlacement& placement() const { return placement_; }
+  void applyPreset(Preset p);
+  void toggleCurve();
+  void recenter();
+  void saveConfig();
+
+  // True while a text field wants typed characters (desktop keyboard).
+  bool wantsText() const;
+  bool browsing() const { return mode_ == Mode::Browse; }
+
+  // Sleep and wake. Hidden pauses playback and saves the position; Visible
+  // keeps playing but takes no input.
+  void setLifecycle(Lifecycle l);
+  Lifecycle lifecycle() const { return lifecycle_; }
+  // Pauses, saves and says what to reopen (before the app is destroyed).
+  ResumeState suspend();
+
+  // Plane mode, environment and comfort. Each is remembered.
+  void setPlaneMode(bool on);
+  bool planeMode() const { return planeMode_; }
+  void setFollow(bool on);
+  void setEnvironment(Environment e);
+  void stepBrightness(int steps);
+  void setNight(bool on);
+  void togglePeek();
+  // Stick and arrows change the screen's size and distance until Back.
+  void toggleAdjust();
+  void setQuickBar(bool show);
+  const HeadStabilizer& stabilizer() const { return stab_; }
+  void setStabilizerBypass(bool on) { stab_.setBypass(on); }
+  // Scripts: one VIEW line with the comfort and tracking state.
+  void printView();
+  // Scripts: a CSV line per frame with the head and where the screen sits
+  // in view.
+  bool startTrace(const std::string& path);
+  void stopTrace();
+  // The headset's refresh rate, for mpv's frame timing.
+  void setDisplayRate(double hz);
+  bool playing() const { return mode_ == Mode::Play; }
+  // Nothing loading: no pending images, requests or transitions.
+  bool idle() const;
+  browse::Browser* browser() { return browser_.get(); }
+  ui::FocusManager& focus() { return focus_; }
+  TextureCache* textures() { return textures_.get(); }
+  // Saves what the big screen shows (browser or video) at its own
+  // resolution. Desktop and headless only.
+  bool saveScreen(const std::string& path);
+  // Scripts: open an item's page, or play it, by id.
+  void scriptOpen(const std::string& id, bool play);
+  // Scripts: queue an item (movie, episode, season or show) for download.
+  void scriptDownload(const std::string& id);
+  // Scripts: no download queued or running.
+  bool downloadsIdle() const;
+  media::LibraryRepository* library() { return repo_.get(); }
+  // Milliseconds the last update() took, for scripts.
+  double lastWorkMs() const { return lastWorkMs_; }
+
+  // BrowserHost
+  media::Repository* repo() override { return repo_.get(); }
+  net::Transport& transport() override { return *transport_; }
+  MainQueue& mainQueue() override { return mainQueue_; }
+  const std::string& deviceId() override { return deviceId_; }
+  void play(const media::Item& item, bool fromStart) override;
+  void signedIn(const media::Session& s) override;
+  void signOut() override;
+  void signIn() override;
+  double now() const override { return time_; }
+  const media::Session* jellyfinSession() const override { return session_.valid() ? &session_ : nullptr; }
+  void seerrLinked(const media::SeerrSession& s) override;
+  std::vector<std::string> seerrAddresses() const override;
+
+ private:
+  enum class Mode { Browse, Starting, Play };
+  struct PointerCtx {
+    ui::PointerRouter router;
+    enum class Target { None, Panel, Screen, Corner, Browser } target = Target::None;
+    HostedPanel* panel = nullptr;
+    int corner = -1;
+    bool selectWas = false, grabWas = false;
+    bool pendingClick = false;
+    Vec3 pressDir;
+    float pressT = 0;
+    bool manipulating = false;
+    Vec3 hitPoint, hitNormal;
+    float hitT = 0;
+    bool hasHit = false;
+    Vec3 lastDir, prevDir;
+    bool moved = false;  // the ray turned this frame
+    double lastMove = -100;
+    bool isActive = false;
+    bool drawRay = true;
+    bool selectDown = false;
+    bool browserPress = false;  // the press went to a browser node
+    Vec3 origin, dir;
+    PointerSource source = PointerSource::Controller;
+    Ray pressRay;
+    bool active() const { return isActive; }
+  };
+
+  void handlePointer(const PointerState& p, PointerCtx& ctx, float dt);
+  void updateTracking(const InputFrame& in, float dt);
+  void adjustScreen(Vec2 stick, float dt);
+  void markSurfacesDirty();
+  Vec3 tint() const;
+  void writeTrace(const InputFrame& in);
+  void lightFrom(GLuint texture);
+  void handleKey(NavKey k);
+  void handleBrowseKey(NavKey k);
+  void layoutPanels();
+  void buildScene();
+  void showControls(bool show);
+  void touchActivity() { lastActivity_ = time_; }
+  void ensureScreenSurface();
+  void ensureBrowserSurface();
+  void updateFocusScopes();
+  std::vector<ui::PointerRouter*> routers();
+  // Browser pixels for a point on the screen, from its surface coordinates.
+  Vec2 browserPx(Vec2 local) const;
+  bool scrollBrowserAt(Vec2 px, Vec2 delta);
+
+  // `key` names the local store when there is no session (offline only).
+  void openRepository(const media::Session& s, const std::string& key = {});
+  void repositoryModeChanged();
+  void startPlayback(media::Playable p);
+  void stopPlayback();
+  void updatePlayback(float dt);
+  void playNext();
+  void showUpNext(bool show);
+  bool previewAt(double t, ui::Preview& out);
+
+  AppOptions opts_;
+  SurfaceFactory* surfaces_ = nullptr;
+  std::unique_ptr<VideoBackend> video_;
+  FontSystem fonts_;
+  Painter painter_;
+  std::unique_ptr<PlayerUI> ui_;
+  ui::FocusManager focus_;
+  Config config_;
+  std::string configPath_;
+  PanelHost panels_;
+  HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
+  HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr;
+
+  // Tracking and plane mode
+  HeadStabilizer stab_;
+  YawFollow follow_;
+  bool planeMode_ = false, followOn_ = true;
+  int follows_ = 0;
+  float anchorTau_ = 0.12f;  // how fast a recenter catches up
+  Pose glideFrom_;           // plane mode follow: an eased glide
+  float glideT_ = -1;
+  Vec3 offset_;              // app world to runtime space
+  RayFilter rayFilters_[3];
+  std::FILE* trace_ = nullptr;
+  Lifecycle lifecycle_ = Lifecycle::Focused;
+  bool pauseOnLoad_ = false;
+  double resumeAt_ = -1;
+
+  // Environment and comfort
+  Environment env_ = Environment::Void;
+  float brightness_ = 1.0f;
+  bool night_ = false;
+  bool peekToggle_ = false, peekHeld_ = false;
+  bool passthroughAvailable_ = false;
+  ui::Smoothed passthrough_{0, 0.16f};
+  ui::Smoothed ambient_{1, 0.8f};
+  bool adjusting_ = false;
+  double hoverHoldUntil_ = 0;
+  bool handsSeen_ = false;
+  double handsLastSeen_ = -100;
+  TintPass tintPass_;
+  ScreenLight screenLight_;
+  double lastLightAt_ = 0;
+  bool lightValid_ = false;
+
+  // Library
+  MainQueue mainQueue_;
+  std::unique_ptr<net::Transport> transport_;
+  media::CacheStore store_;
+  std::unique_ptr<media::ImageLoader> images_;
+  std::unique_ptr<TextureCache> textures_;
+  std::unique_ptr<media::SystemVolumes> volumeSource_;
+  std::unique_ptr<media::VolumeList> volumes_;
+  std::unique_ptr<media::LibraryRepository> repo_;
+  net::BlockedTransport* blocked_ = nullptr;  // --offline
+  std::unique_ptr<browse::Browser> browser_;
+  std::unique_ptr<Surface> browserSurface_;
+  bool browserSampled_ = false;
+  media::Session session_;
+  bool devSession_ = false;
+  std::string sessionPath_, seerrPath_, deviceId_, cacheRoot_, dataRoot_;
+  bool devSeerr_ = false;  // the Seerr session came from the development file
+  Mode mode_ = Mode::Browse;
+  bool quickShown_ = false;  // quick bar while browsing
+
+  // Playback of a library item
+  std::unique_ptr<media::PlaybackSession> playback_;
+  std::string pendingPlay_;
+  bool pendingFromStart_ = false;
+  double startingSince_ = 0;
+  media::Item nextItem_;
+  bool hasNext_ = false;
+  bool upNextShown_ = false, upNextDismissed_ = false;
+  double endedAt_ = -1;
+
+  ScreenPlacement placement_;
+  ScreenPlacement shownPlacement_;  // eases toward placement_
+  ScreenManipulator manip_;
+  int manipPointer_ = -1;
+  int activePreset_ = -1;
+  Pose anchor_, anchorTarget_;
+  bool anchorValid_ = false;
+  ui::Smoothed curve_{0, 0.12f};
+  ScreenGeometry geom_;
+  float aspect_ = 16.f / 9.f;
+
+  std::unique_ptr<Surface> screenSurface_;
+  bool screenSampled_ = false;
+  bool forceVideoRender_ = false;
+  bool videoRendered_ = false;
+  bool videoFrameShown_ = false;  // a frame of the current file reached the screen
+
+  ui::Smoothed controlsFade_{0, 0.11f};
+  ui::Smoothed upNextFade_{0, 0.11f};
+  ui::Smoothed dockFade_{0, 0.15f};
+  ui::Smoothed badgeFade_{0, 0.25f};
+  bool controlsShown_ = false;
+  double lastActivity_ = 0;
+  int hoverCorner_ = -1;
+  bool screenHovered_ = false;
+
+  PointerCtx pointers_[3];
+  // Stick to key repeats
+  int stickDir_ = -1;
+  double stickNext_ = 0;
+
+  SceneFrame scene_;
+  double time_ = 0;
+  Pose head_;
+  bool quit_ = false;
+  bool animating_ = false;
+  bool configDirty_ = false;
+  double configSaveAt_ = 0;
+  PlayerState lastState_;
+  int subPosUser_ = 100;     // where the user put subtitles
+  int subPosApplied_ = -1;   // what mpv has, lifted while controls show
+  double lastWorkMs_ = 0;
+};
+
+}  // namespace mt

@@ -1,0 +1,1012 @@
+// A few fast checks: screen math, config round trip, focus navigation,
+// Jellyfin JSON mapping, the repository's cache-then-refresh answers,
+// virtual list scrolling, the store migration, volume listing, the download
+// queue (range resume, pause, restart, no space), the sync rule, Seerr
+// JSON mapping, request states and the merged search, the head stabiliser
+// and plane mode follow, and small input and playback rules. No network,
+// no GPU.
+#include <sqlite3.h>
+#include <sys/stat.h>
+
+#include <condition_variable>
+#include <fstream>
+#include <sstream>
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+
+#include "core/config.h"
+#include "core/tasks.h"
+#include "media/jellyfin_api.h"
+#include "media/downloads.h"
+#include "media/jellyfin_repository.h"
+#include "media/offline_store.h"
+#include "media/seerr_api.h"
+#include "media/sync.h"
+#include "media/volumes.h"
+#include "scene/screen.h"
+#include "scene/tracking.h"
+#include "input/gestures.h"
+#include "video/decode_policy.h"
+#include "video/display_rate.h"
+#include "app/player_ui.h"
+#include "ui/collections.h"
+#include "ui/focus.h"
+
+using namespace mt;
+
+static int g_failed = 0, g_checks = 0;
+
+#define CHECK(cond)                                                    \
+  do {                                                                 \
+    ++g_checks;                                                        \
+    if (!(cond)) {                                                     \
+      ++g_failed;                                                      \
+      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+    }                                                                  \
+  } while (0)
+
+static bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+static bool near(Vec3 a, Vec3 b, float eps = 1e-3f) { return length(a - b) <= eps; }
+
+static Ray rayAt(float yawDeg, float pitchDeg) {
+  return {{0, 0, 0}, Quat::yawPitch(radians(yawDeg), radians(pitchDeg)).rotate({0, 0, -1})};
+}
+
+static void testFacing() {
+  // A screen placed by faceViewer shows its front (+Z) to the origin.
+  for (Vec3 c : {Vec3{0, 0, -2}, Vec3{1.5f, 0.3f, -2}, Vec3{-3, -1, 0.5f}, Vec3{0, 2, -0.1f}}) {
+    Quat q = faceViewer(c, {});
+    Vec3 n = q.rotate({0, 0, 1});
+    CHECK(near(n, normalize(-c)));
+  }
+  // Presets face the viewer too.
+  for (Preset p : {Preset::Seat, Preset::Cinema, Preset::Bed}) {
+    ScreenPlacement s = presetPlacement(p, false);
+    CHECK(near(s.orientation.rotate({0, 0, 1}), normalize(-s.center)));
+  }
+  // Bed: overhead, top of the picture toward the crown (+Z when lying back).
+  ScreenPlacement bed = presetPlacement(Preset::Bed, false);
+  CHECK(near(bed.orientation.rotate({0, 1, 0}), {0, 0, 1}));
+}
+
+static void testMove() {
+  ScreenPlacement p;  // default: 2.4 m ahead
+  Pose anchor;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  Ray r = rayAt(5, 3);
+  auto h = g.hit(r);
+  CHECK(h.has_value());
+  ScreenManipulator m;
+  m.beginMove(p, anchor, r, h->t);
+  ScreenPlacement before = p;
+  m.updateMove(p, anchor, r, 0, 0.016f);
+  CHECK(near(p.center, before.center));  // no motion, no change
+
+  // Turning the ray by 20 degrees swings the screen around the viewer,
+  // keeping its distance and keeping the grabbed point under the ray.
+  Ray r2 = rayAt(25, 3);
+  m.updateMove(p, anchor, r2, 0, 0.016f);
+  CHECK(near(length(p.center), length(before.center), 0.02f));
+  CHECK(near(p.orientation.rotate({0, 0, 1}), normalize(-p.center), 1e-3f));
+  ScreenGeometry g2 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  auto h2 = g2.hit(r2);
+  CHECK(h2.has_value() && near(h2->local.x, h->local.x, 0.01f) && near(h2->local.y, h->local.y, 0.01f));
+
+  // Thumbstick forward for a second pushes it away.
+  float d0 = length(p.center);
+  for (int i = 0; i < 60; ++i) m.updateMove(p, anchor, r2, 1.0f, 1.0f / 60);
+  CHECK(length(p.center) > d0 * 1.5f);
+  m.end();
+}
+
+static void testResize() {
+  ScreenPlacement p;
+  Pose anchor;
+  float aspect = 16.f / 9.f;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, aspect, 0);
+  // Aim at the top-right corner.
+  Vec3 corner = g.point(g.width * 0.5f - 0.01f, g.height * 0.5f - 0.01f);
+  Ray r{{0, 0, 0}, normalize(corner)};
+  auto h = g.hit(r);
+  CHECK(h && g.cornerAt(h->local) == 1);
+  ScreenManipulator m;
+  m.beginResize(p, g, 1, h->local);
+  // Drag outward to where the corner would be at 1.5x size.
+  Vec3 target = g.point(g.width * 0.75f - 0.015f, g.height * 0.75f - 0.015f);
+  m.updateResize(p, g, {{0, 0, 0}, normalize(target)});
+  CHECK(near(p.width, 2.8f * 1.5f, 0.02f));
+  CHECK(near(p.center, {0, 0, -2.4f}));  // center stays
+  m.end();
+}
+
+static void testCurvedHit() {
+  ScreenPlacement p;
+  Pose anchor;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, 1);
+  for (float x : {-1.2f, -0.4f, 0.f, 0.9f}) {
+    Vec3 pt = g.point(x, 0.3f);
+    auto h = g.hit({{0, 0, 0}, normalize(pt)});
+    CHECK(h && near(h->local.x, x) && near(h->local.y, 0.3f));
+  }
+}
+
+static void testRecenter() {
+  Pose head{{0.1f, 0.2f, 0.3f}, Quat::yawPitch(radians(40), radians(20))};
+  Pose a = anchorFromHead(head);
+  CHECK(near(a.position, head.position));
+  Vec3 f = a.forward();
+  CHECK(near(f.y, 0) && near(std::atan2(-f.x, -f.z), radians(40)));
+  // Lying back, looking up: forward follows away from the crown.
+  Pose lying{{0, 0, 0}, Quat::yawPitch(0, radians(89))};
+  Vec3 lf = anchorFromHead(lying).forward();
+  CHECK(near(lf, {0, 0, -1}, 0.05f));
+}
+
+static void testConfig() {
+  std::string dir = (std::filesystem::temp_directory_path() / "matinee-test").string();
+  std::filesystem::create_directories(dir);
+  std::string path = dir + "/settings.conf";
+  ScreenPlacement p = presetPlacement(Preset::Cinema, true);
+  p.width = 11.25f;
+  Config c;
+  p.save(c);
+  c.setFloat("subs.scale", 1.3f);
+  CHECK(c.save(path));
+  Config d;
+  CHECK(d.load(path));
+  ScreenPlacement q;
+  q.load(d);
+  CHECK(near(q.center, p.center) && near(q.width, p.width) && q.curved);
+  CHECK(near(q.orientation.rotate({0, 0, 1}), p.orientation.rotate({0, 0, 1})));
+  CHECK(near(d.getFloat("subs.scale"), 1.3f));
+  // Garbage falls back to defaults instead of putting the screen nowhere.
+  Config bad;
+  bad.set("screen.width", "2");
+  bad.set("screen.z", "nan");
+  ScreenPlacement r;
+  r.load(bad);
+  CHECK(near(r.center, ScreenPlacement{}.center));
+  std::filesystem::remove_all(dir);
+}
+
+static void testFocus() {
+  using ui::Dir;
+  // Transport row, scrub bar above, quick bar below.
+  std::vector<Rect> r = {
+      {100, 100, 800, 20},   // 0 scrub
+      {420, 150, 60, 60},    // 1 back
+      {500, 150, 60, 60},    // 2 play
+      {580, 150, 60, 60},    // 3 forward
+      {820, 150, 60, 60},    // 4 audio
+      {350, 260, 90, 90},    // 5 seat
+      {450, 260, 90, 90},    // 6 cinema
+      {550, 260, 90, 90},    // 7 bed
+  };
+  CHECK(ui::findNeighbor(r, 2, Dir::Right) == 3);
+  CHECK(ui::findNeighbor(r, 3, Dir::Right) == 4);
+  CHECK(ui::findNeighbor(r, 2, Dir::Up) == 0);
+  CHECK(ui::findNeighbor(r, 2, Dir::Down) == 7 || ui::findNeighbor(r, 2, Dir::Down) == 6);
+  CHECK(ui::findNeighbor(r, 6, Dir::Up) == 2 || ui::findNeighbor(r, 6, Dir::Up) == 1);
+  CHECK(ui::findNeighbor(r, 4, Dir::Right) == -1);
+  CHECK(ui::findNeighbor(r, 7, Dir::Right) == -1);  // no diagonal jump to audio
+  CHECK(ui::findNeighbor(r, 5, Dir::Left) == -1);
+}
+
+static void testJellyfinMapping() {
+  using namespace media;
+  auto j = nlohmann::json::parse(R"({
+    "Id": "m1", "Type": "Movie", "Name": "A Film", "ProductionYear": 2019, "RunTimeTicks": 72000000000,
+    "ProviderIds": {"Tmdb": "603", "Imdb": "tt1"},
+    "OfficialRating": "PG-13", "CommunityRating": 7.25, "Genres": ["Drama", "War"],
+    "ImageTags": {"Primary": "p1", "Logo": "l1"}, "BackdropImageTags": ["b1"],
+    "UserData": {"Played": false, "PlaybackPositionTicks": 18000000000, "PlayedPercentage": 25.0},
+    "People": [{"Id": "x1", "Name": "Lead", "Role": "Hero", "Type": "Actor", "PrimaryImageTag": "t1"}],
+    "MediaSources": [{"Id": "ms1", "Container": "mkv", "SupportsDirectPlay": true, "MediaStreams": [
+      {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 1600, "VideoRange": "HDR"},
+      {"Index": 3, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "IsExternal": true}]}],
+    "Trickplay": {"ms1": {"320": {"Width": 320, "Height": 133, "TileWidth": 10, "TileHeight": 10,
+                                   "ThumbnailCount": 450, "Interval": 10000}}}
+  })");
+  Item m = jf::parseItem(j);
+  CHECK(m.kind == ItemKind::Movie && m.name == "A Film" && m.year == 2019 && m.tmdbId == "603");
+  CHECK(near(float(m.runtime), 7200.f) && near(float(m.user.position), 1800.f) && m.user.inProgress());
+  CHECK(m.primary.valid() && m.backdrop.tag == "b1" && m.logo.kind == ImageKind::Logo);
+  CHECK(m.people.size() == 1 && m.people[0].image.itemId == "x1");
+  CHECK(m.sources.size() == 1 && m.sources[0].streams[1].external && m.sources[0].directPlay);
+  CHECK(m.trickplay.valid() && m.trickplay.tileColumns == 10 && near(float(m.trickplay.interval), 10.f));
+
+  // Episodes borrow the show's backdrop and logo, and keep its poster.
+  auto e = nlohmann::json::parse(R"({
+    "Id": "e1", "Type": "Episode", "Name": "Pilot", "IndexNumber": 1, "ParentIndexNumber": 2,
+    "SeriesId": "s1", "SeriesName": "Show", "SeriesPrimaryImageTag": "sp",
+    "ParentBackdropItemId": "s1", "ParentBackdropImageTags": ["sb"], "ParentLogoItemId": "s1",
+    "ParentLogoImageTag": "slogo", "ImageTags": {"Primary": "ep"}, "UserData": {"Played": true}
+  })");
+  Item ep = jf::parseItem(e);
+  CHECK(ep.kind == ItemKind::Episode && episodeCode(ep) == "S2 E1");
+  CHECK(ep.backdrop.itemId == "s1" && ep.logo.tag == "slogo" && ep.seriesPrimary.tag == "sp" && ep.user.played);
+
+  // The model round-trips through the local store format.
+  Item back;
+  CHECK(deserialize(serialize(m), back) && back.name == m.name && back.sources.size() == 1 &&
+        back.trickplay.count == 450);
+
+  LibraryQuery q;
+  q.libraryId = "lib";
+  q.collectionType = "movies";
+  q.sort = SortBy::Year;
+  q.descending = true;
+  q.genre = "Sci-Fi & Fantasy";
+  q.decade = 1990;
+  q.watched = WatchFilter::Unwatched;
+  std::string path = jf::libraryPath(q, "u");
+  CHECK(path.find("includeItemTypes=Movie&") != std::string::npos);
+  CHECK(path.find("sortOrder=Descending") != std::string::npos);
+  CHECK(path.find("genres=Sci-Fi%20%26%20Fantasy") != std::string::npos);
+  CHECK(path.find("years=1990%2C1991") != std::string::npos && path.find("1999") != std::string::npos);
+  CHECK(path.find("filters=IsUnplayed") != std::string::npos);
+}
+
+// Seerr shapes as in seerr-api.yml and server/models (3.5).
+static void testSeerrMapping() {
+  using namespace media;
+  auto page = nlohmann::json::parse(R"({"page": 1, "totalPages": 1, "results": [
+    {"id": 603, "mediaType": "movie", "title": "A Film", "releaseDate": "1999-03-31", "voteAverage": 8.2,
+     "posterPath": "/p.jpg", "backdropPath": "/b.jpg", "overview": "x",
+     "mediaInfo": {"status": 5, "jellyfinMediaId": "jf1", "tvdbId": null, "downloadStatus": []}},
+    {"id": 1399, "mediaType": "tv", "name": "A Show", "firstAirDate": "2011-04-17", "posterPath": "/s.jpg"},
+    {"id": 7, "mediaType": "person", "name": "Someone", "knownFor": []},
+    {"id": 9, "mediaType": "collection", "title": "A Set"}]})");
+  std::vector<Item> r = seerr::parseResults(page);
+  CHECK(r.size() == 2 && r[0].id == "tmdb:movie:603" && r[0].year == 1999 && isRequestItem(r[0]));
+  CHECK(r[0].primary.itemId == "tmdb" && r[0].primary.tag == "/p.jpg" && !isPlayable(r[0]));
+  CHECK(r[0].request.status == RequestStatus::Available && r[0].request.libraryId == "jf1");
+  CHECK(r[1].kind == ItemKind::Series && r[1].request.status == RequestStatus::None);
+
+  auto movie = nlohmann::json::parse(R"({"id": 603, "title": "A Film", "runtime": 136, "releaseDate": "1999-03-31",
+    "genres": [{"id": 1, "name": "Action"}],
+    "releases": {"results": [{"iso_3166_1": "DE", "release_dates": [{"certification": "16"}]},
+                             {"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "R"}]}]},
+    "credits": {"cast": [{"id": 5, "name": "Lead", "character": "Hero", "profilePath": "/c.jpg"}], "crew": []}})");
+  Item m = seerr::parseMovie(movie);
+  CHECK(m.officialRating == "R" && near(float(m.runtime), 136 * 60.f) && m.genres.size() == 1);
+  CHECK(m.people.size() == 1 && m.people[0].role == "Hero" && m.people[0].image.kind == ImageKind::Thumb);
+
+  // Seasons: specials left out; state from media seasons, then from open requests.
+  auto tv = nlohmann::json::parse(R"({"id": 1399, "name": "A Show", "status": "Returning Series",
+    "externalIds": {"tvdbId": 121361},
+    "seasons": [{"seasonNumber": 0, "episodeCount": 3}, {"seasonNumber": 1, "episodeCount": 10, "name": "Season 1"},
+                {"seasonNumber": 2, "episodeCount": 10}, {"seasonNumber": 3, "episodeCount": 8}],
+    "mediaInfo": {"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}],
+                  "requests": [{"id": 4, "status": 1, "seasons": [{"seasonNumber": 2, "status": 1}]}]}})");
+  Item show = seerr::parseTv(tv);
+  CHECK(show.tvdbId == "121361" && show.status == "Continuing" && show.request.status == RequestStatus::Partial);
+  CHECK(show.request.seasons.size() == 3 && show.childCount == 3);
+  CHECK(show.request.seasons[0].status == RequestStatus::Available);
+  CHECK(show.request.seasons[1].status == RequestStatus::Pending && show.request.seasons[1].name == "Season 2");
+  CHECK(show.request.seasons[2].status == RequestStatus::None);
+  std::vector<Item> seasons = seerr::parseSeasonItems(tv);
+  CHECK(seasons.size() == 3 && seasons[1].id == "tmdb:tv:1399:s2" && seasons[1].childCount == 10);
+
+  CHECK(seerr::tmdbSize(ImageKind::Primary, 240) == "w342" && seerr::tmdbSize(ImageKind::Backdrop, 1920) == "original");
+  CHECK(seerr::sessionCookie({"_csrf=1; Path=/", "connect.sid=s%3Aab.cd; Path=/; HttpOnly"}) == "connect.sid=s%3Aab.cd");
+  auto me = nlohmann::json::parse(R"({"id": 3, "permissions": 32})");
+  auto quota = nlohmann::json::parse(R"({"movie": {"limit": 5, "days": 7, "used": 5, "remaining": 0, "restricted": true},
+                                         "tv": {"limit": 0, "used": 2, "restricted": false}})");
+  RequestAccess a = seerr::parseAccess(me, quota);
+  CHECK(a.movies && a.shows && a.moviesLeft == 0 && a.movieLimit == 5 && a.showsLeft == -1);
+}
+
+// What a title's state reads as, from media status, requests and downloads.
+static void testRequestStates() {
+  using namespace media;
+  auto state = [](const char* text) { return seerr::parseMediaInfo(nlohmann::json::parse(text)); };
+  CHECK(seerr::parseMediaInfo(nlohmann::json()).status == RequestStatus::None);
+  CHECK(state(R"({"status": 2})").status == RequestStatus::Pending);
+  CHECK(state(R"({"status": 3})").status == RequestStatus::Approved);
+  RequestInfo d = state(R"({"status": 3, "downloadStatus": [{"size": 1000, "sizeLeft": 750}, {"size": 1000, "sizeLeft": 750}]})");
+  CHECK(d.status == RequestStatus::Downloading && near(d.progress, 0.25f));
+  CHECK(state(R"({"status": 3, "requests": [{"id": 1, "status": 4}]})").status == RequestStatus::Failed);
+  CHECK(state(R"({"status": 1, "requests": [{"id": 1, "status": 2}, {"id": 2, "status": 3}]})").status ==
+        RequestStatus::Declined);
+  CHECK(state(R"({"status": 7, "requests": [{"id": 1, "status": 5}]})").status == RequestStatus::None);
+  CHECK(state(R"({"status": 5, "jellyfinMediaId": "x"})").libraryId == "x");
+
+  auto req = nlohmann::json::parse(R"({"id": 9, "status": 2, "type": "movie", "createdAt": "2026-11-01T10:00:00.000Z",
+                                       "media": {"tmdbId": 603, "status": 5, "jellyfinMediaId": "jf1"}})");
+  RequestInfo ri = seerr::parseRequestState(req);
+  CHECK(ri.status == RequestStatus::Available && ri.libraryId == "jf1" && ri.requested > 1700000000);
+  req["status"] = 3;
+  CHECK(seerr::parseRequestState(req).status == RequestStatus::Declined);
+
+  using K = RequestOutcome::Kind;
+  CHECK(seerr::parseRequestAnswer(201, R"({"id": 1, "status": 1, "media": {"status": 2}})").info.status ==
+        RequestStatus::Pending);
+  CHECK(seerr::parseRequestAnswer(403, R"({"message": "Movie Quota exceeded."})").kind == K::Quota);
+  CHECK(seerr::parseRequestAnswer(403, R"({"message": "You do not have permission to make movie requests."})").kind ==
+        K::NoPermission);
+  CHECK(seerr::parseRequestAnswer(403, R"({"status": 403, "error": "You do not have permission to access this endpoint"})")
+            .kind == K::SignedOut);
+  CHECK(seerr::parseRequestAnswer(409, R"({"message": "Request for this media already exists."})").kind == K::Exists);
+  CHECK(seerr::parseRequestAnswer(202, R"({"message": "No seasons available to request"})").kind == K::Nothing);
+}
+
+// Library first; a Seerr title the library has (by TMDB id, TVDB id or
+// Seerr's link to the library item) shows once.
+static void testSearchMerge() {
+  using namespace media;
+  auto lib = [](const char* id, ItemKind k, const char* tmdb, const char* tvdb) {
+    SearchResult r;
+    r.item.id = id;
+    r.item.kind = k;
+    r.item.tmdbId = tmdb;
+    r.item.tvdbId = tvdb;
+    return r;
+  };
+  auto ext = [](ItemKind k, const char* tmdb, const char* tvdb, const char* libraryId) {
+    Item it;
+    it.kind = k;
+    it.tmdbId = tmdb;
+    it.tvdbId = tvdb;
+    it.id = requestItemId(k, tmdb);
+    it.request.libraryId = libraryId;
+    return it;
+  };
+  std::vector<SearchResult> library = {lib("a", ItemKind::Movie, "1", ""), lib("b", ItemKind::Series, "", "7"),
+                                       lib("c", ItemKind::Episode, "", ""), lib("d", ItemKind::Movie, "", "")};
+  std::vector<Item> found = {ext(ItemKind::Movie, "1", "", ""),    // same TMDB id
+                             ext(ItemKind::Series, "2", "7", ""),  // same TVDB id
+                             ext(ItemKind::Movie, "3", "", "d"),   // Seerr links it to "d"
+                             ext(ItemKind::Series, "1", "", ""),   // a show with a movie's id: kept
+                             ext(ItemKind::Movie, "4", "", "")};
+  std::vector<SearchResult> out = seerr::mergeSearch(library, found);
+  CHECK(out.size() == 6);
+  CHECK(out[0].item.id == "a" && out[3].item.id == "d" && out[3].source == SearchResult::Source::Library);
+  CHECK(out[4].item.id == "tmdb:tv:1" && out[4].source == SearchResult::Source::Request);
+  CHECK(out[5].item.id == "tmdb:movie:4");
+}
+
+// Answers requests from a table; fails everything while `down` is set.
+class FakeTransport : public net::Transport {
+ public:
+  std::atomic<int> calls{0};
+  std::atomic<bool> down{false};
+  net::Response send(const net::Request& r) override {
+    ++calls;
+    net::Response res;
+    if (down) {
+      res.error = "Couldn't connect to server";
+      return res;
+    }
+    res.status = 200;
+    if (r.url.find("/Items/m1") != std::string::npos)
+      res.body = R"({"Id":"m1","Type":"Movie","Name":"Fresh name"})";
+    else
+      res.status = 404;
+    return res;
+  }
+};
+
+static void testRepositoryCache() {
+  using namespace media;
+  MainQueue main;
+  FakeTransport t;
+  CacheStore store;
+  CHECK(store.open(":memory:"));
+  Session s;
+  s.serverUrl = "http://fake";
+  s.userId = "u";
+  s.accessToken = "t";
+  JellyfinRepository repo(s, &store, &t, &main, 2);
+  std::vector<Result<Item>> got;
+  auto run = [&](size_t want) {
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (got.size() < want && std::chrono::steady_clock::now() < until) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  };
+  auto cb = [&](const Result<Item>& r) { got.push_back(r); };
+
+  // Empty store: one fresh answer, which lands in the store.
+  repo.item("m1", cb);
+  run(1);
+  CHECK(got.size() == 1 && got[0].ok && !got[0].cached && got[0].final && got[0].value.name == "Fresh name");
+  // Now the store answers first, then the server.
+  got.clear();
+  repo.item("m1", cb);
+  run(2);
+  CHECK(got.size() == 2 && got[0].cached && !got[0].final && got[0].value.name == "Fresh name");
+  CHECK(got[1].ok && !got[1].cached && got[1].final);
+  // Server gone: the cached copy still comes, then a failure marked cached.
+  t.down = true;
+  got.clear();
+  repo.item("m1", cb);
+  run(2);
+  CHECK(got.size() == 2 && got[0].ok && got[0].cached && !got[1].ok && got[1].cached && got[1].final);
+  CHECK(!repo.reachable());
+
+  // Sessions are saved owner-only.
+  std::string dir = (std::filesystem::temp_directory_path() / "matinee-test-session").string();
+  std::filesystem::create_directories(dir);
+  CHECK(saveSession(dir + "/session.json", s));
+  struct stat st {};
+  CHECK(stat((dir + "/session.json").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+  Session back;
+  CHECK(loadSession(dir + "/session.json", back) && back.accessToken == "t");
+  std::filesystem::remove_all(dir);
+  CHECK(normalizeServerUrl(" host:8096/ ") == "http://host:8096");
+}
+
+static void testVirtualList() {
+  using namespace ui;
+  FontSystem fonts;  // layout of plain nodes needs no fonts loaded
+  Node root;
+  auto* list = root.add<VirtualList>(Vec2{200, 300}, 20, 0);
+  list->width = 1000;
+  list->height = 340;
+  list->padding = Insets{100, 20, 100, 20};
+  int created = 0;
+  list->create = [&] {
+    ++created;
+    auto n = std::make_unique<Node>();
+    n->focusable = true;
+    return n;
+  };
+  list->bind = [](Node*, int) {};
+  list->setCount(100);
+  layout(root, {0, 0, 1000, 400}, fonts);
+  root.animate(0.016f);
+  // Only what shows (about 4 items) plus the margin gets built.
+  CHECK(created > 0 && created <= 8);
+  Node* first = list->built(0);
+  CHECK(first && near(first->frame.x, 100));
+
+  // Focus moves right past the view: the list scrolls, builds ahead and
+  // keeps the focused item.
+  FocusManager focus;
+  focus.setScopes({{&root, {0, 0}, 1, false}});
+  focus.setFocus(first);
+  for (int i = 0; i < 6; ++i) {
+    CHECK(focus.move(Dir::Right));
+    for (int f = 0; f < 120; ++f) {
+      root.animate(1.0f / 60);
+      if (root.layoutDirty) layout(root, {0, 0, 1000, 400}, fonts);
+    }
+  }
+  CHECK(list->focusedIndex() == 6);
+  Node* f = focus.focused();
+  CHECK(f && list->indexOf(f) == 6);
+  // Fully in view, inside the reveal margin.
+  CHECK(f && f->frame.x >= list->revealMargin - 1 && f->frame.right() <= 1000 - list->revealMargin + 1);
+  CHECK(created <= 14);  // nodes are reused, not made per item (6 moves, ~4 visible)
+  // Shrinking the count keeps a valid focus index.
+  list->setCount(3);
+  CHECK(list->focusedIndex() == 2);
+}
+
+static std::string tempDir(const char* name) {
+  std::string dir = (std::filesystem::temp_directory_path() / name).string();
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+static std::string readFile(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+// A version 1 store (phase 2) opens as version 2 with its cache intact.
+// The one file called `name` under `dir`, or "".
+static std::string findFile(const std::string& dir, const std::string& name) {
+  std::error_code ec;
+  for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+    if (it->path().filename() == name) return it->path().string();
+  return {};
+}
+
+static void testStoreMigration() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-migrate");
+  std::string path = dir + "/meta.db";
+  sqlite3* db = nullptr;
+  sqlite3_open(path.c_str(), &db);
+  sqlite3_exec(db,
+               "CREATE TABLE entries(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);"
+               "INSERT INTO entries VALUES('home', '{}', 1); PRAGMA user_version=1;",
+               nullptr, nullptr, nullptr);
+  sqlite3_close(db);
+  CacheStore store;
+  CHECK(store.open(path));
+  std::string v;
+  CHECK(store.get("home", v) && v == "{}");
+  int version = 0;
+  store.with([&](sqlite3* d) {
+    sqlite3_stmt* st = nullptr;
+    sqlite3_prepare_v2(d, "PRAGMA user_version", -1, &st, nullptr);
+    if (sqlite3_step(st) == SQLITE_ROW) version = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+  });
+  CHECK(version == CacheStore::kSchemaVersion);
+  DownloadRow r;
+  r.itemId = "e1";
+  r.kind = ItemKind::Episode;
+  r.volume = "internal";
+  r.item.name = "Pilot";
+  offline_store::saveDownload(store, r);
+  r.state = DownloadState::Done;
+  offline_store::saveDownload(store, r);  // upsert keeps one row
+  auto rows = offline_store::loadDownloads(store);
+  CHECK(rows.size() == 1 && rows[0].state == DownloadState::Done && rows[0].item.name == "Pilot");
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+class FakeVolumes : public media::VolumeSource {
+ public:
+  std::string table;
+  int64_t freeBytes = int64_t(1) << 40;
+  std::string mounts() override { return table; }
+  bool space(const std::string&, int64_t& total, int64_t& free) override {
+    total = int64_t(2) << 40;
+    free = freeBytes;
+    return true;
+  }
+};
+
+static void testVolumes() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-volumes");
+  std::string sd = dir + "/run/media/deck/MY CARD", usb = dir + "/run/media/deck/sda1";
+  std::filesystem::create_directories(sd);
+  std::filesystem::create_directories(usb);
+  std::string sdEsc = dir + "/run/media/deck/MY\\040CARD";
+  FakeVolumes src;
+  src.table = "proc /proc proc rw 0 0\n"
+              "/dev/nvme0n1p2 / ext4 rw 0 0\n"
+              "tmpfs " + dir + "/run/media/deck/tmp tmpfs rw 0 0\n"
+              "/dev/mmcblk0p1 " + sdEsc + " exfat rw 0 0\n"
+              "/dev/sda1 " + usb + " vfat rw 0 0\n";
+  VolumeList vols(&src, dir + "/internal");
+  vols.removablePrefixes = {dir + "/run/media/"};
+  auto list = vols.list();
+  CHECK(list.size() == 3 && list[0].id == VolumeList::kInternal && list[0].available);
+  CHECK(list.size() == 3 && list[1].label == "microSD card \xC2\xB7 MY CARD" && list[1].path == sd + "/matinee");
+  CHECK(list.size() == 3 && list[2].label == "USB drive" && list[2].removable);
+  // Preparing a card writes a marker; it keeps its id wherever it mounts.
+  Volume card = list[1];
+  CHECK(vols.prepare(card) && card.id.rfind("card-", 0) == 0);
+  Volume found;
+  CHECK(vols.find(card.id, found) && found.path == sd + "/matinee");
+  // Card out: its folder is still there, but it is not mounted.
+  src.table = "/dev/sda1 " + usb + " vfat rw 0 0\n";
+  CHECK(!vols.find(card.id, found));
+  CHECK(vols.list().size() == 2);
+  std::filesystem::remove_all(dir);
+}
+
+// Serves one movie: metadata, art, a subtitle and the file, with ranges.
+// It can drop the connection once at a byte offset, or hold the transfer
+// at an offset until released (or cancelled).
+class FakeMedia : public net::Transport {
+ public:
+  std::string blob;
+  std::atomic<int64_t> dropAt{-1};
+  std::atomic<bool> hold{false};
+  std::atomic<int64_t> holdAt{0};
+  std::mutex mu;
+  std::vector<std::string> ranges;  // Range header of each stream request
+
+  net::Response send(const net::Request& r) override {
+    net::Response res;
+    const std::string& u = r.url;
+    if (u.find("/Items/m1?") != std::string::npos) {
+      res.status = 200;
+      res.body = R"({"Id":"m1","Type":"Movie","Name":"Clip","RunTimeTicks":600000000,"ImageTags":{"Primary":"p1"},
+        "MediaSources":[{"Id":"m1","Container":"mkv","Size":)" + std::to_string(blob.size()) + R"(,
+        "MediaStreams":[{"Index":2,"Type":"Subtitle","Codec":"subrip","Language":"eng","IsExternal":true}]}]})";
+    } else if (u.find("/Images/") != std::string::npos) {
+      res.status = 200;
+      res.body = "\xFF\xD8 not really a jpeg";
+    } else if (u.find("/Subtitles/") != std::string::npos) {
+      res.status = 200;
+      res.body = "1\n00:00:01,000 --> 00:00:02,000\nhello\n";
+    } else if (u.find("/stream") != std::string::npos) {
+      std::string range;
+      for (auto& h : r.headers)
+        if (h.rfind("Range: ", 0) == 0) range = h.substr(7);
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        ranges.push_back(range);
+      }
+      int64_t size = int64_t(blob.size()), start = 0;
+      if (!range.empty()) start = std::atoll(range.c_str() + 6);
+      int status = start > 0 ? 206 : 200;
+      std::string cr = "bytes " + std::to_string(start) + "-" + std::to_string(size - 1) + "/" + std::to_string(size);
+      if (r.onStart && !r.onStart(status, start > 0 ? cr : "", size - start)) {
+        res.error = "aborted";
+        res.aborted = true;
+        return res;
+      }
+      for (int64_t pos = start; pos < size;) {
+        if (dropAt >= 0 && pos >= dropAt) {
+          dropAt = -1;
+          res.error = "Connection reset by peer";
+          return res;
+        }
+        while (hold && pos >= holdAt && !(r.cancel && *r.cancel))
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (r.cancel && *r.cancel) {
+          res.error = "aborted";
+          res.aborted = true;
+          return res;
+        }
+        int64_t n = std::min<int64_t>(64 << 10, size - pos);
+        if (dropAt >= 0) n = std::min<int64_t>(n, std::max<int64_t>(1, dropAt - pos));
+        if (hold) n = std::min<int64_t>(n, std::max<int64_t>(1, holdAt - pos));
+        if (!r.onData(blob.data() + pos, size_t(n))) {
+          res.error = "write failed";
+          res.aborted = true;
+          return res;
+        }
+        pos += n;
+      }
+      res.status = status;
+    } else {
+      res.status = 404;
+    }
+    return res;
+  }
+  std::string lastRange() {
+    std::lock_guard<std::mutex> lock(mu);
+    return ranges.empty() ? "?" : ranges.back();
+  }
+};
+
+static void testDownloads() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-downloads");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  FakeMedia t;
+  t.blob.resize(3 << 20);
+  for (size_t i = 0; i < t.blob.size(); ++i) t.blob[i] = char((i * 7919) >> 3);
+  Item m;
+  m.id = "m1";
+  m.kind = ItemKind::Movie;
+  DownloadManager::Server srv{"http://fake", "u", "d", "Authorization: x"};
+  std::string media = dir + "/internal";
+  auto waitFor = [&](const std::function<bool()>& pred) {
+    for (int i = 0; i < 1500 && !pred(); ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return pred();
+  };
+  {
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
+    dm.retryDelay = 0.02;
+    dm.setServer(srv);
+    // The connection drops part way: it resumes from there with a range.
+    t.dropAt = (1 << 20) + 123;
+    dm.add(m);
+    CHECK(waitFor([&] { return dm.info(m).state == DownloadState::Done; }));
+    CHECK(t.ranges.size() == 2 && t.ranges[0].empty() && t.ranges[1] == "bytes=1048699-");
+    Playable p;
+    CHECK(dm.localPlayable("m1", p) && p.subtitles.size() == 1 && p.subtitles[0].language == "eng");
+    CHECK(readFile(p.url) == t.blob && findFile(media, "media.mkv.part").empty());
+    CHECK(readFile(p.subtitles[0].url).find("hello") != std::string::npos);
+    CHECK(!dm.artPath(ImageRef{"m1", ImageKind::Primary, "p1", 0}).empty());
+
+    // Remove: files and artwork go.
+    dm.remove(m);
+    CHECK(waitFor([&] { return dm.idle() && findFile(media, "media.mkv").empty(); }));
+    CHECK(dm.info(m).state == DownloadState::None && dm.artPath(ImageRef{"m1", ImageKind::Primary, "p1", 0}).empty());
+
+    // Pause mid-transfer keeps the part file; resume asks for the rest.
+    t.hold = true;
+    t.holdAt = 2 << 20;
+    dm.add(m);
+    CHECK(waitFor([&] { return dm.info(m).bytes >= (2 << 20); }));
+    dm.pause(m, true);
+    CHECK(waitFor([&] { return dm.info(m).state == DownloadState::Paused; }));
+    CHECK(std::filesystem::file_size(findFile(media, "media.mkv.part")) == size_t(2 << 20));
+    t.hold = false;
+    dm.pause(m, false);
+    CHECK(waitFor([&] { return dm.info(m).state == DownloadState::Done; }));
+    CHECK(t.lastRange() == "bytes=2097152-" && readFile(findFile(media, "media.mkv")) == t.blob);
+    dm.remove(m);
+    CHECK(waitFor([&] { return dm.idle(); }));
+
+    // Quit mid-transfer.
+    t.hold = true;
+    t.holdAt = 1 << 20;
+    dm.add(m);
+    CHECK(waitFor([&] { return dm.info(m).bytes >= (1 << 20); }));
+  }
+  {
+    // Next start: still queued, resumes from the synced length.
+    t.hold = false;
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
+    CHECK(dm.info(m).state == DownloadState::Queued);
+    dm.setServer(srv);
+    CHECK(waitFor([&] { return dm.info(m).state == DownloadState::Done; }));
+    CHECK(t.lastRange() == "bytes=1048576-" && readFile(findFile(media, "media.mkv")) == t.blob);
+    dm.remove(m);
+    CHECK(waitFor([&] { return dm.idle(); }));
+    // Not enough room: fails before writing anything.
+    src.freeBytes = 1 << 20;
+    dm.add(m);
+    CHECK(waitFor([&] { return dm.info(m).state == DownloadState::Failed; }));
+    CHECK(dm.info(m).error == "Not enough space" && findFile(media, "media.mkv.part").empty());
+  }
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+static void testSync() {
+  using namespace media;
+  // The conflict rule.
+  LocalState l{"a", 600, false, 2000, true};
+  ServerUserData s{false, 100, 1000};
+  SyncPlan p = planSync(l, s);
+  CHECK(p.send && !p.played && near(float(p.position), 600));  // local is newer
+  s.lastPlayed = 3000;
+  p = planSync(l, s);
+  CHECK(!p.send && near(float(p.position), 100));  // server is newer
+  s = {true, 0, 1000};
+  p = planSync(l, s);
+  CHECK(p.send && p.played && near(float(p.position), 600));  // never un-watched; rewatch point kept
+  l = {"a", 0, false, 500, true};
+  p = planSync(l, s);
+  CHECK(!p.send && p.played);  // an older "unwatched" does not undo the server
+  l = {"a", 0, true, 4000, true};
+  s = {false, 300, 1000};
+  p = planSync(l, s);
+  CHECK(p.send && p.played && p.position == 0);  // finished offline
+  CHECK(isoFromMs(parseIsoMs("2026-12-04T20:12:33.1234567Z")) == "2026-12-04T20:12:33.123Z");
+
+  // Local progress survives closing the store, dirty until synced.
+  std::string dir = tempDir("matinee-test-sync");
+  {
+    CacheStore store;
+    store.open(dir + "/meta.db");
+    LocalStates states(&store);
+    states.save("x", 42, false);
+  }
+  CacheStore store;
+  store.open(dir + "/meta.db");
+  LocalStates states(&store);
+  LocalState got;
+  CHECK(states.get("x", got) && got.dirty && near(float(got.position), 42));
+  states.markSynced("x", got.updated - 1);  // changed since: stays dirty
+  CHECK(states.dirty().size() == 1);
+  states.markSynced("x", got.updated);
+  CHECK(states.dirty().empty());
+  Item it;
+  it.id = "x";
+  it.runtime = 100;
+  states.apply(it, false);
+  CHECK(it.user.inProgress() && near(float(it.user.playedPercent), 42));
+  store.close();
+  std::filesystem::remove_all(dir);
+
+  // Subtitles follow the server's preference: an external English track
+  // when the file has none embedded.
+  Playable pl;
+  MediaSource src;
+  MediaStream embedded;
+  embedded.type = "Subtitle";
+  embedded.codec = "ass";
+  embedded.language = "jpn";
+  src.streams.push_back(embedded);
+  pl.item.sources.push_back(src);
+  pl.subtitles.push_back({"/s.srt", "", "eng", "subrip", false, false});
+  chooseSubtitles(pl, {"eng", "Always"});
+  CHECK(pl.selectSubtitle == 0 && pl.subtitleLanguage == "eng" && !pl.subtitlesOff);
+  chooseSubtitles(pl, {"eng", "None"});
+  CHECK(pl.subtitlesOff && pl.selectSubtitle < 0);
+}
+
+
+// Synthetic head streams: the screen, as the runtime would draw it from its
+// own head pose, must stay put in view and change smoothly.
+static void testStabilizer() {
+  static constexpr float dt = 1.0f / 90;
+  static const Vec3 screen{0, 0, -2.4f};  // app world, anchored at the start
+  struct Run {
+    HeadStabilizer s;
+    Vec3 last;
+    bool first = true;
+    float maxStep = 0, maxDev = 0;
+    bool finiteAll = true;
+    void feed(const TrackedPose& tp) {
+      s.update(tp, dt);
+      // Where the runtime shows the screen, relative to the head it renders
+      // from (translation only; turning the head is meant to move it).
+      Vec3 inEye = screen + s.offset() - s.runtimeHead().position;
+      finiteAll &= std::isfinite(inEye.x) && std::isfinite(inEye.y) && std::isfinite(inEye.z) && finite(s.head());
+      if (!first) maxStep = std::max(maxStep, length(inEye - last));
+      maxDev = std::max(maxDev, length(inEye - screen));
+      last = inEye;
+      first = false;
+    }
+  };
+  auto pose = [](Vec3 p, float yawDeg = 0) {
+    TrackedPose t;
+    t.pose = {p, Quat::axisAngle({0, 1, 0}, radians(yawDeg))};
+    return t;
+  };
+  const float nan = std::nanf("");
+
+  // Drift while only inferred, a jump while "tracked", a dropout with
+  // garbage and NaNs, then tracking back 10 cm away.
+  {
+    Run r;
+    for (int i = 0; i < 90; ++i) r.feed(pose({0, 0, 0}));
+    for (int i = 0; i < 450; ++i) {  // 0.5 m slide over 5 s, inferred
+      TrackedPose t = pose({0.5f * i / 450, 0, 0});
+      t.positionTracked = false;
+      r.feed(t);
+    }
+    CHECK(r.s.fallback());  // bad for over 3 s: orientation only
+    for (int i = 0; i < 90; ++i) r.feed(pose({0.5f, 0, 0}));
+    r.feed(pose({1.3f, 0, 0.4f}));  // 0.9 m in one frame
+    for (int i = 0; i < 90; ++i) r.feed(pose({1.3f, 0, 0.4f}));
+    for (int i = 0; i < 180; ++i) {  // dropout: invalid, garbage, NaN
+      TrackedPose t = pose(i % 3 ? Vec3{0, 0, 0} : Vec3{nan, nan, nan});
+      t.positionValid = false;
+      if (i % 7 == 0) t.pose.orientation = {nan, 0, 0, 1};
+      r.feed(t);
+    }
+    for (int i = 0; i < 900; ++i) r.feed(pose({1.4f, 0, 0.4f}));
+    CHECK(!r.s.fallback());
+    CHECK(r.finiteAll);
+    CHECK(r.maxStep < 0.003f);  // no visible jump in any frame
+    CHECK(r.maxDev < 0.15f);    // never far from where it was
+    CHECK(r.s.rejectedJumps() >= 1);
+  }
+  // A small dropout eases back to world-locked; the screen moves less than
+  // the ease-out speed allows.
+  {
+    Run r;
+    for (int i = 0; i < 90; ++i) r.feed(pose({0, 0, 0}));
+    for (int i = 0; i < 45; ++i) {
+      TrackedPose t = pose({0, 0, 0});
+      t.positionValid = false;
+      r.feed(t);
+    }
+    for (int i = 0; i < 400; ++i) r.feed(pose({0.06f, 0, 0}));
+    CHECK(near(r.s.offset(), {0, 0, 0}, 1e-3f));
+    CHECK(r.maxStep < HeadStabilizer::kEaseOutSpeed * dt + 1e-4f);
+  }
+  // Plane mode: leaning and drifting never move the screen in view.
+  {
+    Run r;
+    r.s.setPlaneMode(true);
+    for (int i = 0; i < 900; ++i) {
+      float t = i * dt;
+      r.feed(pose({0.2f * std::sin(t), 0.05f * t, -0.1f * t}, 10 * std::sin(t * 0.7f)));
+    }
+    CHECK(r.maxDev < 1e-3f);
+    CHECK(r.finiteAll);
+  }
+
+  // Slow vehicle turn (3 degrees/s) while sitting still: the screen follows
+  // now and then, never far behind.
+  {
+    YawFollow f;
+    float head = 0, screenYaw = 0, worst = 0;
+    int follows = 0;
+    for (int i = 0; i < 90 * 60; ++i) {
+      head += radians(3) * dt;
+      if (f.update(head, screenYaw, dt)) {
+        screenYaw = head;
+        ++follows;
+      }
+      worst = std::max(worst, std::fabs(wrapAngle(head - screenYaw)));
+    }
+    CHECK(follows >= 4);
+    CHECK(worst < f.zone + radians(3) * (f.dwell + 0.5f));
+  }
+  // Looking at a neighbour (a quick turn, then holding still) does not drag
+  // the screen along for a while; looking back resets it.
+  {
+    YawFollow f;
+    float head = 0;
+    bool moved = false;
+    for (int i = 0; i < 45; ++i) moved |= f.update(head, 0, dt);
+    for (int i = 0; i < 45; ++i) {
+      head += radians(60) * 1.5f * dt;  // 60 degrees in half a second
+      moved |= f.update(head, 0, dt);
+    }
+    for (int i = 0; i < 90 * 5; ++i) moved |= f.update(head, 0, dt);
+    CHECK(!moved);
+    for (int i = 0; i < 90 * 4; ++i) moved |= f.update(head, 0, dt);
+    CHECK(moved);  // after the long dwell it does come along
+  }
+}
+
+// Small rules around input and playback: tap or hold, the ray filter, the
+// headset refresh rate for a film, and when Up Next shows.
+static void testInputAndPlaybackRules() {
+  TapHold b(0.5);
+  CHECK(b.update(true, 0) == TapHold::Event::None);
+  CHECK(b.update(false, 0.2) == TapHold::Event::Tap);
+  b.update(true, 1.0);
+  CHECK(b.update(true, 1.6) == TapHold::Event::Hold);
+  CHECK(b.update(false, 1.8) == TapHold::Event::None);
+
+  // Tremor (0.3 degrees at 8 Hz) is damped; a deliberate turn arrives.
+  RayFilter f;
+  float worst = 0;
+  for (int i = 0; i < 180; ++i) {
+    float a = radians(0.3f) * std::sin(i / 90.f * 8 * 2 * kPi);
+    Vec3 out = f.update(Quat::axisAngle({0, 1, 0}, a).rotate({0, 0, -1}), 1.f / 90);
+    if (i > 45) worst = std::max(worst, std::fabs(std::atan2(-out.x, -out.z)));
+  }
+  CHECK(degrees(worst) < 0.15f);
+  Vec3 out;
+  for (int i = 0; i < 30; ++i) out = f.update(Quat::axisAngle({0, 1, 0}, radians(20)).rotate({0, 0, -1}), 1.f / 90);
+  CHECK(std::fabs(degrees(std::atan2(-out.x, -out.z)) - 20) < 1.0f);
+  Vec3 up = tiltRay({0, 0, -1}, {1, 0, 0}, 30);
+  CHECK(near(up, {0, 0.5f, -0.8660f}));
+
+  std::vector<float> rates{72, 80, 90, 120, 144};
+  CHECK(chooseRefreshRate(rates, 23.976) == 72);
+  CHECK(chooseRefreshRate(rates, 30) == 90);
+  CHECK(chooseRefreshRate(rates, 25) == 0 + 90);  // no multiple offered
+  CHECK(chooseRefreshRate(rates, 0) == 90);
+  CHECK(chooseRefreshRate({}, 24) == 0);
+
+  // Decode policy: 10-bit streams must not come out of an 8-bit decoder,
+  // and a failure sticks to its codec and profile.
+  CHECK(deepProfile("Main 10") && deepProfile("High 10") && deepProfile("Profile 2"));
+  CHECK(!deepProfile("Main") && !deepProfile("High") && !deepProfile("Profile 0"));
+  CHECK(eightBitFormat("nv12") && !eightBitFormat("yuv420p10") && !eightBitFormat("p010"));
+  DecodePolicy pol;
+  pol.recordFailure(DecodePolicy::key("hevc", "Main 10"));
+  CHECK(pol.failed("hevc/Main 10") && !pol.failed(DecodePolicy::key("hevc", "Main")));
+
+  std::vector<Chapter> ch{{0, "Opening Credits"}, {90, "Part A"}, {1300, "Ending"}, {1390, "Preview"}};
+  CHECK(near(float(upNextLead(ch, 1420, 30)), 120));
+  CHECK(near(float(upNextLead({{0, "Intro"}, {600, "Chapter 2"}}, 1420, 30)), 30));
+  CHECK(near(float(upNextLead({{5200, "End Credits"}}, 5400, 30)), 200));
+}
+
+int main() {
+  testInputAndPlaybackRules();
+  testStabilizer();
+  testFacing();
+  testMove();
+  testResize();
+  testCurvedHit();
+  testRecenter();
+  testConfig();
+  testFocus();
+  testJellyfinMapping();
+  testRepositoryCache();
+  testVirtualList();
+  testStoreMigration();
+  testVolumes();
+  testDownloads();
+  testSync();
+  testSeerrMapping();
+  testRequestStates();
+  testSearchMerge();
+  std::printf("%d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}

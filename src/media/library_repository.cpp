@@ -1,0 +1,821 @@
+#include "media/library_repository.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <random>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+
+#include "core/log.h"
+#include "media/jellyfin_api.h"
+#include "media/seerr_api.h"
+
+namespace mt::media {
+
+using nlohmann::json;
+
+namespace {
+
+constexpr int kProbeConnectMs = 2000, kProbeTotalMs = 3000;
+constexpr int kHomeWaitMs = 400;     // first home answer waits this long for the server check
+constexpr int kWatchSeconds = 20;    // offline: look for the server this often
+
+int64_t steadyMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+std::string randomHex(int n) {
+  static std::mutex mu;
+  static std::mt19937_64 rng{std::random_device{}()};
+  std::lock_guard<std::mutex> lock(mu);
+  const char* hex = "0123456789abcdef";
+  std::string s;
+  for (int i = 0; i < n; ++i) s += hex[rng() & 15];
+  return s;
+}
+
+bool defaultRoute4() {
+  std::ifstream f("/proc/net/route");
+  std::string line;
+  std::getline(f, line);  // header
+  while (std::getline(f, line)) {
+    std::istringstream ws(line);
+    std::string iface, dest, gw;
+    unsigned flags = 0;
+    if (!(ws >> iface >> dest >> gw >> std::hex >> flags)) continue;
+    if (iface != "lo" && dest == "00000000" && (flags & 1)) return true;
+  }
+  return false;
+}
+
+bool defaultRoute6() {
+  std::ifstream f("/proc/net/ipv6_route");
+  std::string dest, plen, src, splen, next, metric, ref, use, flags, iface;
+  while (f >> dest >> plen >> src >> splen >> next >> metric >> ref >> use >> flags >> iface) {
+    if (iface == "lo" || plen != "00") continue;
+    if (dest == std::string(32, '0') && next != std::string(32, '0')) return true;
+  }
+  return false;
+}
+
+// "tmdb:movie:603" -> Movie, "603"; "tmdb:tv:1399:s2" -> Series, "1399", 2.
+bool parseRequestId(const std::string& id, ItemKind& kind, std::string& tmdbId, int* season = nullptr) {
+  if (!isRequestId(id)) return false;
+  std::string rest = id.substr(5);
+  if (rest.rfind("movie:", 0) == 0) {
+    kind = ItemKind::Movie;
+    rest = rest.substr(6);
+  } else if (rest.rfind("tv:", 0) == 0) {
+    kind = ItemKind::Series;
+    rest = rest.substr(3);
+  } else {
+    return false;
+  }
+  size_t colon = rest.find(':');
+  tmdbId = rest.substr(0, colon);
+  if (season) {
+    *season = -1;
+    if (colon != std::string::npos && rest.compare(colon + 1, 1, "s") == 0) *season = std::atoi(rest.c_str() + colon + 2);
+  }
+  return !tmdbId.empty();
+}
+
+}  // namespace
+
+bool LibraryRepository::hasNetworkRoute() { return defaultRoute4() || defaultRoute6(); }
+
+LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transport* transport, MainQueue* main,
+                                     VolumeList* volumes)
+    : opts_(std::move(o)), store_(store), transport_(transport), main_(main), volumes_(volumes) {
+  prefs_ = opts_.prefs;
+  states_ = std::make_unique<LocalStates>(store_);
+  downloads_ = std::make_unique<DownloadManager>(store_, transport_, main_, volumes_, opts_.artDir,
+                                                 opts_.folderPrefix);
+  if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
+  offlineRepo_ = std::make_unique<OfflineRepository>(downloads_.get(), states_.get(), main_);
+  if (opts_.session.valid()) {
+    online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_);
+    authHeader_ = jf::authHeader("Linux", opts_.session.deviceId, JellyfinRepository::kVersion,
+                                 opts_.session.accessToken);
+  }
+  sessionOk_ = online_ != nullptr;
+  if (opts_.seerr.valid()) setSeerr(&opts_.seerr);
+}
+
+LibraryRepository::~LibraryRepository() {
+  seerr_.reset();
+  *alive_ = false;
+  *cancel_ = true;
+  stop_ = true;
+  cv_.notify_all();
+  watchCv_.notify_all();
+  if (watcher_.joinable()) watcher_.join();
+  bg_.clear();
+}
+
+// ---------------------------------------------------------------- mode
+
+void LibraryRepository::start() {
+  bool canProbe = online_ && opts_.networkAllowed;
+  if (!canProbe) {
+    // Nothing to reach: downloads only.
+    offline_ = true;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      probeState_ = Probe::Unreachable;
+    }
+    LOGI("library: offline (%s)", opts_.networkAllowed ? "no session" : "network off");
+    return;
+  }
+  if (!hasNetworkRoute()) {
+    offline_ = downloads_->any();
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      probeState_ = Probe::Unreachable;
+    }
+    LOGI("library: no network route%s", offline_ ? ", offline" : "");
+  } else {
+    startProbe();
+  }
+  watcher_ = std::thread([this] { watch(); });
+}
+
+void LibraryRepository::startProbe() {
+  if (probing_.exchange(true)) return;
+  std::weak_ptr<bool> alive = alive_;
+  bg_.post([this, alive] {
+    SubtitlePrefs prefs;
+    Probe p = probe(prefs);
+    // Apply first, then wake a waiting home answer, so the main thread
+    // sees the new mode before it answers.
+    main_->post([this, alive, p, prefs] {
+      if (auto a = alive.lock(); a && *a) applyProbe(p, prefs);
+    });
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      probeState_ = p;
+    }
+    cv_.notify_all();
+    probing_ = false;
+  });
+}
+
+LibraryRepository::Probe LibraryRepository::probe(SubtitlePrefs& prefs) {
+  if (!hasNetworkRoute()) return Probe::Unreachable;
+  net::Request r;
+  r.url = opts_.session.serverUrl + "/Users/" + opts_.session.userId;
+  r.headers = {authHeader_, "Accept: application/json"};
+  r.connectTimeoutMs = kProbeConnectMs;
+  r.timeoutMs = kProbeTotalMs;
+  r.cancel = cancel_;
+  auto t0 = steadyMs();
+  net::Response res = transport_->send(r);
+  LOGI("library: server check %d %s (%lld ms)", res.status, res.error.c_str(), (long long)(steadyMs() - t0));
+  if (res.status == 401 || res.status == 403) return Probe::Unauthorized;
+  if (!res.ok()) return Probe::Unreachable;
+  json j = json::parse(res.body, nullptr, false);
+  if (j.is_object())
+    if (auto c = j.find("Configuration"); c != j.end() && c->is_object()) {
+      prefs.language = c->value("SubtitleLanguagePreference", "");
+      prefs.mode = c->value("SubtitleMode", "");
+    }
+  return Probe::Ok;
+}
+
+void LibraryRepository::applyProbe(Probe p, const SubtitlePrefs& prefs) {
+  if (p == Probe::Ok) {
+    serverOk_ = true;
+    bool wasSession = sessionOk_;
+    sessionOk_ = true;
+    if (!prefs.mode.empty() || !prefs.language.empty()) {
+      prefs_ = prefs;
+      if (onPrefs) onPrefs(prefs);
+    }
+    if (offline_ && !manual_) {
+      goOnline();
+    } else {
+      downloads_->setServer(server());
+      scheduleSync(0);
+      if (!wasSession && onModeChange) onModeChange();
+    }
+    return;
+  }
+  serverOk_ = false;
+  bool expired = p == Probe::Unauthorized && sessionOk_;
+  if (p == Probe::Unauthorized) {
+    LOGW("library: the session is no longer valid");
+    sessionOk_ = false;
+  }
+  if (!offline_ && downloads_->any()) {
+    goOffline(false);
+  } else {
+    downloads_->setServer({});
+    if (expired && onModeChange) onModeChange();
+  }
+}
+
+void LibraryRepository::goOffline(bool manual) {
+  bool was = offline_;
+  offline_ = true;
+  manual_ = manual;
+  ++gen_;
+  ++ownVersion_;
+  // By choice the network is fine: downloads carry on.
+  downloads_->setServer(manual && serverOk_ ? server() : DownloadManager::Server{});
+  LOGI("library: offline%s", manual ? " (by choice)" : "");
+  if (onModeChange && (!was || manual)) onModeChange();
+}
+
+void LibraryRepository::goOnline() {
+  offline_ = false;
+  manual_ = false;
+  ++gen_;
+  ++ownVersion_;
+  downloads_->setServer(server());
+  scheduleSync(0);
+  LOGI("library: online");
+  if (onModeChange) onModeChange();
+}
+
+void LibraryRepository::setOffline(bool on) {
+  if (on) {
+    if (!offline_ || !manual_) goOffline(true);
+    return;
+  }
+  if (!online_ || !opts_.networkAllowed) return;
+  if (serverOk_ && sessionOk_) {
+    goOnline();
+  } else {
+    manual_ = false;
+    startProbe();
+  }
+}
+
+DownloadManager::Server LibraryRepository::server() const {
+  DownloadManager::Server s;
+  if (!online_ || !opts_.networkAllowed) return s;
+  s.url = opts_.session.serverUrl;
+  s.userId = opts_.session.userId;
+  s.deviceId = opts_.session.deviceId;
+  s.authHeader = authHeader_;
+  return s;
+}
+
+void LibraryRepository::watch() {
+  std::unique_lock<std::mutex> lock(mu_);
+  int64_t nextLook = steadyMs() + kWatchSeconds * 1000;
+  while (!stop_) {
+    // Sleep until a sync is due or it is time to look for the server.
+    int64_t due = syncAt_;
+    int64_t until = due > 0 ? std::min(due, nextLook) : nextLook;
+    watchCv_.wait_for(lock, std::chrono::milliseconds(std::max<int64_t>(0, until - steadyMs())));
+    if (stop_) break;
+    int64_t now = steadyMs();
+    lock.unlock();
+    if (now >= nextLook) {
+      nextLook = now + kWatchSeconds * 1000;
+      // Radios off: no route, no socket, no cost.
+      if (offline_ && !manual_ && sessionOk_ && hasNetworkRoute()) startProbe();
+    }
+    if (!offline_ || manual_) {
+      int64_t at = syncAt_;
+      if ((at > 0 && now >= at) || (now >= nextLook - kWatchSeconds * 1000 && serverOk_ && !states_->dirty().empty()))
+        syncPass();
+    }
+    lock.lock();
+  }
+}
+
+void LibraryRepository::scheduleSync(int delayMs) {
+  if (!online_ || !opts_.networkAllowed) return;
+  int64_t at = steadyMs() + delayMs;
+  int64_t cur = syncAt_;
+  if (cur == 0 || at < cur) syncAt_ = at;
+  watchCv_.notify_all();
+}
+
+void LibraryRepository::syncNow() {
+  syncAt_ = steadyMs();
+  watchCv_.notify_all();
+}
+
+// Replays local progress to the server (see media/sync.h for the rule),
+// then refreshes the downloaded items' user data.
+void LibraryRepository::syncPass() {
+  if (!online_ || syncing_.exchange(true)) return;
+  syncAt_ = 0;
+  const Session& s = opts_.session;
+  auto send = [&](const std::string& method, const std::string& path, const std::string& body) {
+    net::Request r;
+    r.method = method;
+    r.url = s.serverUrl + path;
+    r.headers = {authHeader_, "Accept: application/json"};
+    if (!body.empty()) r.headers.push_back("Content-Type: application/json");
+    r.body = body;
+    r.timeoutMs = 10000;
+    r.cancel = cancel_;
+    return transport_->send(r);
+  };
+  int sent = 0, kept = 0;
+  bool reached = true;
+  for (const LocalState& l : states_->dirty()) {
+    net::Response res = send("GET", "/UserItems/" + l.itemId + "/UserData?userId=" + s.userId, "");
+    if (!res.error.empty() || res.status == 0 || res.status >= 500) {
+      reached = res.status != 0 && res.error.empty();
+      break;
+    }
+    if (res.status == 404 || res.status == 400) {
+      states_->markSynced(l.itemId, l.updated);  // gone from the server
+      continue;
+    }
+    json j = json::parse(res.body, nullptr, false);
+    if (!j.is_object()) break;
+    ServerUserData sd;
+    sd.played = j.value("Played", false);
+    sd.position = jf::ticksToSeconds(j.value("PlaybackPositionTicks", int64_t(0)));
+    if (auto d = j.find("LastPlayedDate"); d != j.end() && d->is_string()) sd.lastPlayed = parseIsoMs(*d);
+    SyncPlan plan = planSync(l, sd);
+    if (plan.send) {
+      json body = {{"Played", plan.played}, {"PlaybackPositionTicks", jf::secondsToTicks(plan.position)}};
+      if (l.updated > sd.lastPlayed) body["LastPlayedDate"] = isoFromMs(l.updated);
+      net::Response pr = send("POST", "/UserItems/" + l.itemId + "/UserData?userId=" + s.userId, body.dump());
+      if (!pr.ok()) {
+        LOGW("sync: could not update an item (%d %s)", pr.status, pr.error.c_str());
+        if (pr.status == 0) {
+          reached = false;
+          break;
+        }
+        continue;
+      }
+      ++sent;
+    } else {
+      ++kept;
+    }
+    states_->markSynced(l.itemId, l.updated);
+  }
+  // Fresh user data for what is downloaded, so offline pages start from
+  // the server's state next time.
+  std::vector<DownloadEntry> entries = downloads_->entries();
+  std::vector<std::string> ids;
+  for (auto& e : entries) ids.push_back(e.item.id);
+  for (auto& m : downloads_->meta())
+    if (m.kind == ItemKind::Series) ids.push_back(m.id);
+  int refreshed = 0;
+  for (size_t i = 0; reached && i < ids.size(); i += 50) {
+    std::string list;
+    for (size_t k = i; k < ids.size() && k < i + 50; ++k) list += (list.empty() ? "" : ",") + ids[k];
+    net::Response res = send("GET", "/Items?userId=" + s.userId + "&ids=" + list + "&fields=" + jf::kListFields, "");
+    if (!res.ok()) break;
+    json j = json::parse(res.body, nullptr, false);
+    if (j.is_discarded()) break;
+    for (auto& it : jf::parseItems(j)) {
+      LocalState l;
+      if (states_->get(it.id, l) && l.dirty) continue;
+      downloads_->updateItem(it);
+      states_->forget(it.id);
+      ++refreshed;
+    }
+  }
+  if (sent || kept) LOGI("SYNC sent %d, already current %d, refreshed %d", sent, kept, refreshed);
+  syncing_ = false;
+  if (!reached) {
+    scheduleSync(kWatchSeconds * 1000);
+    return;
+  }
+  std::weak_ptr<bool> alive = alive_;
+  main_->post([this, alive] {
+    if (auto a = alive.lock(); a && *a) ++ownVersion_;
+  });
+}
+
+// ---------------------------------------------------------------- routing
+
+Repository& LibraryRepository::src() {
+  if (offline_ || !online_) return *offlineRepo_;
+  return *online_;
+}
+
+const Repository& LibraryRepository::src() const {
+  if (offline_ || !online_) return *offlineRepo_;
+  return *online_;
+}
+
+template <class T>
+Callback<T> LibraryRepository::guard(Callback<T> cb, std::function<void(T&)> fix) {
+  uint64_t gen = gen_;
+  bool wasOnline = !offline_ && online_;
+  std::weak_ptr<bool> alive = alive_;
+  return [this, alive, gen, cb, fix, wasOnline](const Result<T>& r) {
+    auto a = alive.lock();
+    if (!a || !*a || gen != gen_) return;  // from the other mode
+    if (wasOnline && r.final && !r.ok && !offline_ && downloads_->any() && !online_->reachable()) startProbe();
+    if (!fix || !r.ok) return cb(r);
+    Result<T> copy = r;
+    fix(copy.value);
+    cb(copy);
+  };
+}
+
+void LibraryRepository::home(Callback<Home> cb) {
+  auto fix = [this](Home& h) {
+    if (offline_) return;
+    for (auto& f : h.featured) overlay(f);
+    for (auto& row : h.rows)
+      for (auto& it : row.items) overlay(it);
+  };
+  bool pending;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    pending = probeState_ == Probe::Pending;
+  }
+  if (!offline_ && online_ && pending && downloads_->any()) {
+    // Give the server check a moment, so a dead network opens on the
+    // downloads instead of flipping a moment later.
+    std::weak_ptr<bool> alive = alive_;
+    bg_.post([this, alive, cb, fix] {
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        cv_.wait_for(lock, std::chrono::milliseconds(kHomeWaitMs), [this] { return probeState_ != Probe::Pending || stop_; });
+      }
+      main_->post([this, alive, cb, fix] {
+        auto a = alive.lock();
+        if (!a || !*a) return;
+        bool still;
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          still = probeState_ == Probe::Pending;
+        }
+        // No answer yet: a dead network looks like this. Open on the
+        // downloads; if the server answers later, the page moves online.
+        if (still && !offline_ && downloads_->any()) {
+          LOGI("library: no answer yet, opening the downloads");
+          goOffline(false);
+        }
+        src().home(guard<Home>(cb, fix));
+      });
+    });
+    return;
+  }
+  src().home(guard<Home>(cb, fix));
+}
+
+template <class T>
+void LibraryRepository::fail(const Callback<T>& cb, const std::string& error) {
+  std::weak_ptr<bool> alive = alive_;
+  Result<T> r;
+  r.error = error;
+  main_->post([alive, cb, r] {
+    if (auto a = alive.lock(); a && *a) cb(r);
+  });
+}
+
+void LibraryRepository::item(const std::string& id, Callback<Item> cb) {
+  ItemKind kind;
+  std::string tmdbId;
+  if (parseRequestId(id, kind, tmdbId)) {
+    if (!canRequest()) return fail(cb, "Seerr not available");
+    return seerr_->item(kind, tmdbId, guard<Item>(cb));
+  }
+  bool on = !offline_ && online_;
+  src().item(id, guard<Item>(cb, [this, on](Item& it) {
+    if (!on) return;
+    if (downloads_->has(it.id)) downloads_->updateItem(it);
+    overlay(it);
+  }));
+}
+
+void LibraryRepository::seasons(const std::string& seriesId, Callback<std::vector<Item>> cb) {
+  ItemKind kind;
+  std::string tmdbId;
+  if (parseRequestId(seriesId, kind, tmdbId)) {
+    if (!canRequest()) return fail(cb, "Seerr not available");
+    return seerr_->seasons(tmdbId, guard<std::vector<Item>>(cb));
+  }
+  src().seasons(seriesId, guard<std::vector<Item>>(cb));
+}
+
+void LibraryRepository::episodes(const std::string& seriesId, const std::string& seasonId,
+                                 Callback<std::vector<Item>> cb) {
+  ItemKind kind;
+  std::string tmdbId;
+  int season = -1;
+  if (parseRequestId(seasonId, kind, tmdbId, &season)) {
+    if (!canRequest() || season < 0) return fail(cb, "Seerr not available");
+    return seerr_->episodes(tmdbId, season, guard<std::vector<Item>>(cb));
+  }
+  src().episodes(seriesId, seasonId, guard<std::vector<Item>>(cb, [this](std::vector<Item>& v) {
+    if (!offline_)
+      for (auto& it : v) overlay(it);
+  }));
+}
+
+void LibraryRepository::nextUp(const std::string& seriesId, Callback<Item> cb) {
+  if (isRequestId(seriesId)) return fail(cb, "not in the library");
+  src().nextUp(seriesId, guard<Item>(cb, [this](Item& it) {
+    if (!offline_) overlay(it);
+  }));
+}
+
+void LibraryRepository::nextEpisode(const Item& episode, Callback<Item> cb) {
+  // A downloaded episode plays on into the next downloaded one when
+  // offline; online the server says what is next.
+  src().nextEpisode(episode, guard<Item>(cb));
+}
+
+void LibraryRepository::libraryPage(const LibraryQuery& q, Callback<ItemPage> cb) {
+  src().libraryPage(q, guard<ItemPage>(cb, [this](ItemPage& p) {
+    if (!offline_)
+      for (auto& it : p.items) overlay(it);
+  }));
+}
+
+void LibraryRepository::genres(const std::string& libraryId, Callback<std::vector<std::string>> cb) {
+  src().genres(libraryId, guard<std::vector<std::string>>(cb));
+}
+
+void LibraryRepository::search(const std::string& text, Callback<std::vector<SearchResult>> cb) {
+  if (!canRequest()) return src().search(text, guard<std::vector<SearchResult>>(cb));
+  // Library and Seerr in parallel. Library answers show as soon as they
+  // come; Seerr's join them when they arrive. Main thread only, no lock.
+  struct Shared {
+    std::vector<SearchResult> lib;
+    std::vector<Item> seerr;
+    bool libOk = false, libFinal = false, seerrDone = false;
+    std::string error;
+  };
+  auto sh = std::make_shared<Shared>();
+  auto emit = [sh, cb] {
+    Result<std::vector<SearchResult>> r;
+    r.value = seerr::mergeSearch(sh->lib, sh->seerr);
+    r.ok = sh->libOk || !sh->seerr.empty();
+    r.final = sh->libFinal && sh->seerrDone;
+    r.cached = !r.final;
+    r.error = sh->error;
+    cb(r);
+  };
+  src().search(text, guard<std::vector<SearchResult>>([sh, emit](const Result<std::vector<SearchResult>>& r) {
+    if (r.ok) {
+      sh->lib = r.value;
+      sh->libOk = true;
+    } else if (r.final && !r.cached) {
+      sh->error = r.error;
+    }
+    if (r.final) sh->libFinal = true;
+    if (r.ok || r.final) emit();
+  }));
+  seerr_->search(text, guard<std::vector<Item>>([sh, emit](const Result<std::vector<Item>>& r) {
+    if (r.ok) sh->seerr = r.value;
+    sh->seerrDone = true;
+    if (sh->libOk || sh->libFinal) emit();
+  }));
+}
+
+void LibraryRepository::finishPlayable(Playable& p, bool fromServer) {
+  // Local progress the server does not have yet wins.
+  states_->apply(p.item, !p.local || !offline_);
+  if (!fromServer) {
+    const Item& it = p.item;
+    p.startPosition = 0;
+    if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+      p.startPosition = it.user.position;
+  } else {
+    LocalState l;
+    if (states_->get(p.item.id, l) && l.dirty && !l.played && l.position > 10) p.startPosition = l.position;
+  }
+  chooseSubtitles(p, prefs_);
+}
+
+void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
+  // A downloaded file plays from disk, online or not.
+  Playable local;
+  if (downloads_->localPlayable(item.id, local)) {
+    // Online, the page's copy has the server's latest user data.
+    if (!offline_ && online_) local.item.user = item.user;
+    local.playSessionId = randomHex(32);
+    finishPlayable(local, false);
+    Result<Playable> r;
+    r.ok = true;
+    r.value = std::move(local);
+    std::weak_ptr<bool> alive = alive_;
+    main_->post([alive, cb, r] {
+      if (auto a = alive.lock(); a && *a) cb(r);
+    });
+    return;
+  }
+  if (offline_ || !online_) return offlineRepo_->playable(item, cb);
+  online_->playable(item, guard<Playable>(cb, [this](Playable& p) { finishPlayable(p, true); }));
+}
+
+ImageRequest LibraryRepository::image(const ImageRef& ref, int maxWidth) const {
+  if (ref.itemId == "tmdb") {
+    if (seerr_) return seerr_->image(ref, maxWidth);
+    return {};
+  }
+  return src().image(ref, maxWidth);
+}
+
+ImageRequest LibraryRepository::trickplayTile(const Playable& p, int tile) const {
+  if (p.local) return offlineRepo_->trickplayTile(p, tile);
+  return src().trickplayTile(p, tile);
+}
+
+void LibraryRepository::reportStart(const Playable& p, double position, bool paused) {
+  if (!offline_ && online_) online_->reportStart(p, position, paused);
+}
+
+void LibraryRepository::reportProgress(const Playable& p, double position, bool paused) {
+  savePosition(p, position);
+  if (!offline_ && online_) online_->reportProgress(p, position, paused);
+}
+
+void LibraryRepository::reportStop(const Playable& p, double position) {
+  savePosition(p, position);
+  if (!offline_ && online_) {
+    online_->reportStop(p, position);
+    scheduleSync(3000);
+  }
+  ++ownVersion_;
+}
+
+void LibraryRepository::savePosition(const Playable& p, double position) {
+  LocalState l;
+  bool played = states_->get(p.item.id, l) ? l.played : p.item.user.played;
+  states_->save(p.item.id, position, played);
+}
+
+void LibraryRepository::setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) {
+  states_->save(itemId, 0, played);
+  if (!offline_ && online_) {
+    online_->setPlayed(itemId, played, cb);
+    scheduleSync(3000);
+  } else {
+    offlineRepo_->setPlayed(itemId, played, nullptr);
+    if (cb) {
+      Result<UserState> r;
+      r.ok = true;
+      r.value.played = played;
+      std::weak_ptr<bool> alive = alive_;
+      main_->post([alive, cb, r] {
+        if (auto a = alive.lock(); a && *a) cb(r);
+      });
+    }
+  }
+}
+
+uint64_t LibraryRepository::userDataVersion() const {
+  uint64_t v = ownVersion_ + states_->version() + seerrBase_ + (seerr_ ? seerr_->version() : 0);
+  if (offline_ || !online_) return v + downloads_->libraryVersion();
+  return v + online_->userDataVersion();
+}
+
+bool LibraryRepository::reachable() const { return !offline_ && online_ && online_->reachable(); }
+
+bool LibraryRepository::busy() const {
+  return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || !bg_.idle();
+}
+
+void LibraryRepository::flush(int ms) {
+  if (online_) online_->flush(ms);
+}
+
+// ---------------------------------------------------------------- downloads
+
+bool LibraryRepository::canDownload() const {
+  return online_ && sessionOk_ && opts_.networkAllowed && serverOk_ && (!offline_ || manual_);
+}
+
+void LibraryRepository::download(const Item& item) {
+  if (canDownload()) downloads_->add(item);
+}
+
+void LibraryRepository::pauseDownload(const Item& item, bool pause) { downloads_->pause(item, pause); }
+
+void LibraryRepository::removeDownload(const Item& item) { downloads_->remove(item); }
+
+int LibraryRepository::removeWatchedDownloads() {
+  return downloads_->removeIf([this](const DownloadEntry& e) {
+    if (e.state != DownloadState::Done) return false;
+    Item it = e.item;
+    states_->apply(it, false);
+    return it.user.played;
+  });
+}
+
+DownloadInfo LibraryRepository::downloadInfo(const Item& item) const { return downloads_->info(item); }
+
+std::vector<DownloadEntry> LibraryRepository::downloadEntries() const {
+  std::vector<DownloadEntry> v = downloads_->entries();
+  for (auto& e : v) {
+    states_->apply(e.item, false);
+    e.watched = e.item.user.played;
+  }
+  return v;
+}
+
+StorageInfo LibraryRepository::storage() const {
+  StorageInfo s;
+  downloads_->refreshVolumes();
+  s.volumes = volumes_->list();
+  std::string cur = downloads_->volume();
+  bool found = false;
+  for (auto& v : s.volumes)
+    if (v.id == cur) {
+      s.current = v;
+      found = true;
+    }
+  if (!found) {
+    // The chosen card is out.
+    s.current.id = cur;
+    s.current.label = "Card not found";
+    s.current.removable = true;
+    s.current.available = false;
+    s.volumes.push_back(s.current);
+  }
+  for (auto& e : downloads_->entries())
+    if (e.volumeId == cur) s.used += e.done + e.extra;
+  return s;
+}
+
+void LibraryRepository::setDownloadVolume(const std::string& id) {
+  Volume v;
+  if (volumes_->find(id, v) && volumes_->prepare(v)) {
+    downloads_->setVolume(v.id);
+    downloads_->refreshVolumes();
+    if (onVolumeChange) onVolumeChange(v.id);
+  }
+}
+
+// ---------------------------------------------------------------- requests
+
+void LibraryRepository::setSeerr(const SeerrSession* s) {
+  if (seerr_) seerrBase_ += seerr_->version();
+  seerr_.reset();
+  ++seerrBase_;  // screens refresh: rows, search and pages change
+  if (!s || !s->valid()) return;
+  seerr_ = std::make_unique<SeerrRepository>(*s, store_, transport_, main_);
+  // An expired session links again with the Jellyfin session, as the
+  // first link did, without asking. Worker thread.
+  seerr_->relink = [this](SeerrSession& fresh) {
+    if (!online_ || !opts_.networkAllowed) return false;
+    SeerrServer server = probeSeerr(*transport_, fresh.url);
+    if (!server.ok || !server.quickConnect) return false;
+    std::string error;
+    SeerrSession out;
+    if (!linkSeerr(*transport_, server, opts_.session, out, error)) {
+      LOGW("seerr: could not link again (%s)", error.c_str());
+      return false;
+    }
+    fresh = out;
+    return true;
+  };
+  seerr_->onSession = [this](const SeerrSession* fresh) {
+    if (!fresh) ++ownVersion_;  // gone: Seerr parts leave the screens
+    if (onSeerrSession) onSeerrSession(fresh);
+  };
+}
+
+bool LibraryRepository::canRequest() const {
+  return seerr_ && !seerr_->signedOut() && online_ && opts_.networkAllowed && !offline_;
+}
+
+void LibraryRepository::discover(Callback<std::vector<Row>> cb) {
+  if (!canRequest()) return fail(cb, "Seerr not available");
+  seerr_->discover(guard<std::vector<Row>>(cb));
+}
+
+void LibraryRepository::requests(Callback<std::vector<Item>> cb) {
+  if (!canRequest()) return fail(cb, "Seerr not available");
+  seerr_->requests(guard<std::vector<Item>>(cb));
+}
+
+void LibraryRepository::requestAccess(Callback<RequestAccess> cb) {
+  if (!canRequest()) return fail(cb, "Seerr not available");
+  seerr_->access(guard<RequestAccess>(cb));
+}
+
+void LibraryRepository::requestView(const Item& item, Callback<Item> cb) {
+  if (!canRequest() || item.tmdbId.empty() || (item.kind != ItemKind::Movie && item.kind != ItemKind::Series))
+    return fail(cb, "Seerr not available");
+  seerr_->item(item.kind, item.tmdbId, guard<Item>(cb));
+}
+
+void LibraryRepository::request(const Item& item, const std::vector<int>& seasons, Callback<RequestOutcome> cb) {
+  if (!canRequest() || item.tmdbId.empty()) {
+    Result<RequestOutcome> r;
+    r.ok = true;
+    r.value.kind = RequestOutcome::Kind::Failed;
+    r.value.message = "Seerr not available";
+    std::weak_ptr<bool> alive = alive_;
+    main_->post([alive, cb, r] {
+      if (auto a = alive.lock(); a && *a) cb(r);
+    });
+    return;
+  }
+  seerr_->request(item, seasons, guard<RequestOutcome>(cb));
+}
+
+}  // namespace mt::media

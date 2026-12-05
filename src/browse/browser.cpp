@@ -1,0 +1,370 @@
+#include "browse/browser.h"
+
+#include <cmath>
+
+#include "browse/screens.h"
+
+namespace mt::browse {
+
+using namespace ui;
+
+// ---------------------------------------------------------------- nodes
+
+// One screen's root: draws its subtree faded and shifted during transitions.
+class Browser::ScreenRoot : public Node {
+ public:
+  float opacity = 1, offsetX = 0;
+  void draw(Painter& p) override {
+    if (!visible || opacity <= 0.002f) return;
+    p.pushOpacity(opacity);
+    p.pushOffset({std::round(offsetX), 0});
+    Node::draw(p);
+    p.popOffset();
+    p.popOpacity();
+  }
+};
+
+// The panel root: background, screens, then the blackout and spinner.
+class Browser::Root : public Node {
+ public:
+  Browser* b = nullptr;
+  void draw(Painter& p) override {
+    p.rect({0, 0, float(kWidth), float(kHeight)}, 0, look::bg());
+    Node::draw(p);
+    float k = b->blackout_.value;
+    if (k > 0.002f) p.rect({0, 0, float(kWidth), float(kHeight)}, 0, Color{0, 0, 0, k});
+    if (b->loading_) drawSpinner(p, {kWidth * 0.5f, kHeight * 0.5f}, 34, b->spin_, Color::hex(0xF2F4F7DD));
+  }
+};
+
+// ---------------------------------------------------------------- Screen
+
+Screen::Screen(Browser& b) : b_(b) { root_ = b.makeScreenRoot(); }
+
+Screen::~Screen() {
+  *alive_ = false;
+  b_.dropScreenRoot(root_);
+}
+
+media::Repository* Screen::repo() { return b_.host().repo(); }
+
+// ---------------------------------------------------------------- Browser
+
+Browser::Browser(BrowserHost* host, FocusManager* focus) : host_(host), focus_(focus) {
+  addNodeObserver(this);
+  auto root = std::make_unique<Root>();
+  root->b = this;
+  rootNode_ = root.get();
+  rootNode_->parent = &panel.root;
+  panel.root.children.push_back(std::move(root));
+  rootNode_->width = kWidth;
+  rootNode_->height = kHeight;
+  transition_.duration = 0;
+}
+
+Browser::~Browser() {
+  removeNodeObserver(this);
+  focus_->forgetWithin(&panel.root);
+  leaving_.reset();
+  stack_.clear();
+}
+
+void Browser::nodeDestroyed(Node* n) {
+  // A screen being popped is briefly a null entry here.
+  for (auto& s : stack_)
+    if (s && s->savedFocus == n) s->savedFocus = nullptr;
+}
+
+Node* Browser::makeScreenRoot() {
+  ScreenRoot* r = rootNode_->add<ScreenRoot>();
+  r->width = kWidth;
+  r->height = kHeight;
+  return r;
+}
+
+void Browser::dropScreenRoot(Node* n) {
+  focus_->forgetWithin(n);
+  rootNode_->removeChild(n);
+}
+
+void Browser::startTransition(bool forward) {
+  forward_ = forward;
+  transition_.start(0, 1, 0.26f);
+}
+
+void Browser::push(std::unique_ptr<Screen> s) {
+  if (Screen* t = top()) {
+    t->savedFocus = focus_->focused();
+    covered_ = t;
+  }
+  leaving_.reset();
+  stack_.push_back(std::move(s));
+  Screen* n = stack_.back().get();
+  n->build();
+  n->built = true;
+  focus_->setFocus(nullptr);
+  startTransition(true);
+  panel.root.invalidateLayout();
+}
+
+bool Browser::back() {
+  if (Screen* t = top(); t && t->back()) return true;
+  if (stack_.size() <= 1) return false;
+  focus_->forgetWithin(stack_.back()->root());
+  leaving_ = std::move(stack_.back());
+  stack_.pop_back();
+  covered_ = nullptr;
+  Screen* t = top();
+  t->root()->setVisible(true);
+  t->resumed();
+  focus_->setFocus(nullptr);
+  restoreFocus();
+  startTransition(false);
+  panel.root.invalidateLayout();
+  return true;
+}
+
+void Browser::reset(std::unique_ptr<Screen> s) {
+  focus_->setFocus(nullptr);
+  leaving_.reset();
+  covered_ = nullptr;
+  stack_.clear();
+  stack_.push_back(std::move(s));
+  stack_.back()->build();
+  stack_.back()->built = true;
+  startTransition(true);
+  panel.root.invalidateLayout();
+}
+
+void Browser::showHome() { reset(makeHomeScreen(*this)); }
+void Browser::showSignIn() { reset(makeSignInScreen(*this)); }
+void Browser::openItem(const media::Item& item) {
+  if (item.kind == media::ItemKind::Library) return openLibrary(item);
+  push(makeDetailScreen(*this, item));
+}
+void Browser::openLibrary(const media::Item& lib) { push(makeLibraryScreen(*this, lib)); }
+void Browser::openSearch() { push(makeSearchScreen(*this)); }
+void Browser::openDownloads(const media::Item* show) { push(makeDownloadsScreen(*this, show)); }
+void Browser::openRequests() { push(makeRequestsScreen(*this)); }
+void Browser::openLinkSeerr() { push(makeLinkSeerrScreen(*this)); }
+
+Node* Browser::focusRoot() const {
+  Screen* t = top();
+  return t ? t->focusRoot() : nullptr;
+}
+
+Node* Browser::defaultFocus() {
+  Screen* t = top();
+  return t ? t->initialFocus() : nullptr;
+}
+
+void Browser::restoreFocus() {
+  Screen* t = top();
+  if (!t) return;
+  Node* f = t->savedFocus && t->savedFocus->shown() ? t->savedFocus : t->initialFocus();
+  if (f) focus_->setFocus(f);
+}
+
+void Browser::setBlackout(float target, bool snap) {
+  if (snap)
+    blackout_.snap(target);
+  else
+    blackout_.set(target);
+  panel.root.invalidate();
+}
+
+void Browser::setLoading(bool on) {
+  if (on == loading_) return;
+  loading_ = on;
+  panel.root.invalidate();
+}
+
+void Browser::text(const std::string& s) {
+  if (Screen* t = top()) t->text(s);
+}
+
+void Browser::erase() {
+  if (Screen* t = top()) t->erase();
+}
+
+bool Browser::update(float dt, FontSystem& fonts) {
+  bool moving = false;
+  if (transition_.step(dt)) moving = true;
+  float k = ease::outCubic(transition_.running() ? transition_.value() : 1.f);
+  Screen* t = top();
+  auto* tr = t ? static_cast<ScreenRoot*>(t->root()) : nullptr;
+  Screen* other = forward_ ? covered_ : leaving_.get();
+  auto* orr = other ? static_cast<ScreenRoot*>(other->root()) : nullptr;
+  if (tr) {
+    tr->setVisible(true);
+    tr->opacity = k;
+    tr->offsetX = (forward_ ? 48.f : -48.f) * (1 - k);
+  }
+  if (orr) {
+    orr->opacity = 1 - k;
+    orr->offsetX = (forward_ ? -48.f : 48.f) * k;
+  }
+  if (!transition_.running()) {
+    if (leaving_) leaving_.reset();
+    if (covered_) {
+      covered_->root()->setVisible(false);
+      covered_ = nullptr;
+    }
+  }
+  if (moving) panel.root.invalidate();
+  // Hide screens under the top one.
+  for (size_t i = 0; i + 1 < stack_.size(); ++i)
+    if (stack_[i].get() != covered_) stack_[i]->root()->setVisible(false);
+
+  if (t) {
+    media::Repository* repo = host_->repo();
+    if (repo && t->built && t->dataVersion != repo->userDataVersion()) {
+      bool first = t->dataVersion == 0;
+      t->dataVersion = repo->userDataVersion();
+      if (!first) t->refresh();
+    }
+    t->update(dt);
+  }
+  if (blackout_.step(dt)) {
+    moving = true;
+    panel.root.invalidate();
+  }
+  if (loading_) {
+    spin_ += dt;
+    panel.root.invalidate();
+    moving = true;
+  }
+  moving |= panel.update(dt, fonts) && panel.animating();
+  // Keep focus somewhere on the page.
+  if (t && (!focus_->focused() || !focus_->reachable(focus_->focused()))) {
+    if (Node* f = t->initialFocus(); f && f->shown()) focus_->setFocus(f);
+  }
+  return moving;
+}
+
+// ---------------------------------------------------------------- look
+
+int look::bucketWidth(float px) {
+  static const int widths[] = {120, 160, 240, 320, 400, 480, 640, 800, 960, 1280, 1920};
+  for (int w : widths)
+    if (w >= px) return w;
+  return 1920;
+}
+
+// ---------------------------------------------------------------- ActionButton
+
+ActionButton::ActionButton(Icon icon, std::string label, Kind kind)
+    : icon_(icon), label_(std::move(label)), kind_(kind) {
+  focusable = true;
+}
+
+void ActionButton::setLabel(const std::string& l) {
+  if (l == label_) return;
+  label_ = l;
+  shapedValid_ = false;
+  invalidateLayout();
+}
+
+Vec2 ActionButton::measureContent(FontSystem& fonts) {
+  bool small = kind_ == Kind::Pill || kind_ == Kind::Tab;
+  int px = small ? 24 : 27;
+  if (!shapedValid_) {
+    shaped_ = fonts.shape(label_, px, kind_ == Kind::Tab ? FontWeight::SemiBold : FontWeight::Medium);
+    shapedValid_ = true;
+  }
+  float h = small ? 58 : 76;
+  float iconW = icon_ != Icon::None ? 34 : 0;
+  float textW = label_.empty() ? 0 : shaped_.width;
+  float padX = label_.empty() ? (h - iconW) * 0.5f : (small ? 26 : 34);
+  float w = padX * 2 + iconW + textW + (iconW > 0 && textW > 0 ? 14 : 0);
+  return {std::ceil(std::max(w, h)), h};
+}
+
+void ActionButton::drawSelf(Painter& p) {
+  // Disabled: the same button, faded.
+  if (!enabled) p.pushOpacity(0.4f);
+  drawButton(p);
+  if (!enabled) p.popOpacity();
+}
+
+void ActionButton::drawButton(Painter& p) {
+  const Theme& th = theme();
+  float f = focusAnim, h = hoverAnim, pr = pressAnim;
+  float scale = 1.0f + 0.06f * f - 0.04f * pr;
+  Vec2 c = frame.center();
+  Rect r{c.x - frame.w * 0.5f * scale, c.y - frame.h * 0.5f * scale, frame.w * scale, frame.h * scale};
+  float radius = r.h * 0.5f;
+  Color rest = kind_ == Kind::Primary ? Color::hex(0xFFFFFF2E)
+               : kind_ == Kind::Tab   ? Color::hex(0xFFFFFF00)
+                                      : Color::hex(0xFFFFFF17);
+  if (selected_ && kind_ == Kind::Tab) rest = Color::hex(0xFFFFFF1F);
+  Color bg = mix(rest, Color::hex(0xFFFFFF33), h * (1 - f));
+  if (bg.a > 0) p.rect(r, radius, bg);
+  if (f > 0.001f) {
+    p.shadow(r.offset(0, 6), radius, 22, th.shadow.withAlpha(f * 0.9f));
+    p.rect(r, radius, th.focus.withAlpha(f * f * f));
+  }
+  Color fg = mix(kind_ == Kind::Tab && !selected_ ? th.textDim : th.text, th.textOnFocus, f);
+  bool hasText = !label_.empty();
+  float iconW = icon_ != Icon::None ? 34 * scale : 0;
+  float contentW = iconW + (hasText ? shaped_.width + (iconW > 0 ? 14 * scale : 0) : 0);
+  float x = c.x - contentW * 0.5f;
+  if (ring_ >= 0 && icon_ != Icon::None) {
+    // Download progress around the icon: a faint track and an arc from the
+    // top, clockwise.
+    Vec2 ic{x + iconW * 0.5f, c.y};
+    float rr = 18 * scale, k = clampf(ring_, 0, 1);
+    p.arc(ic, rr, 3.4f * scale, 0, kPi, fg.withAlpha(0.3f));
+    if (k > 0.004f) p.arc(ic, rr, 3.4f * scale, -kPi * 0.5f + k * kPi, std::max(k * kPi, 0.12f), mix(th.accent, fg, f));
+    drawIcon(p, icon_, ic, 20 * scale, fg);
+  } else if (icon_ != Icon::None) {
+    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 30 * scale, fg);
+  }
+  if (hasText) {
+    float tx = x + (iconW > 0 ? iconW + 14 * scale : 0);
+    float baseline = c.y + (shaped_.ascender + shaped_.descender) * 0.5f;
+    p.text(shaped_, {std::round(tx), std::round(baseline)}, fg);
+  }
+  if (progress_ >= 0) {
+    Rect bar{r.x + radius, r.bottom() - 12 * scale, r.w - 2 * radius, 5 * scale};
+    p.rect(bar, 2.5f * scale, mix(Color::hex(0xFFFFFF40), Color::hex(0x0000002E), f));
+    p.rect({bar.x, bar.y, std::max(bar.h, bar.w * clampf(progress_, 0, 1)), bar.h}, 2.5f * scale,
+           mix(th.accent, Color::hex(0x101215FF), f));
+  }
+}
+
+// ---------------------------------------------------------------- Popup
+
+Popup::Popup(const std::string& title, const std::vector<std::string>& options, int selected,
+             std::function<void(int)> onPick, const std::vector<std::string>& details) {
+  const Theme& th = theme();
+  fill = th.popup;
+  border = th.panelBorder;
+  radius = 26;
+  shadowBlur = 30;
+  axis = Axis::Column;
+  padding = Insets{14, 18, 14, 14};
+  gap = 4;
+  align = Align::Stretch;
+  width = 560;
+  auto* header = add<Label>(title, th.textSmall, FontWeight::SemiBold);
+  header->color = th.textDim;
+  header->padding = Insets{16, 4, 16, 8};
+  auto* list = add<ScrollList>();
+  list->align = Align::Stretch;
+  list->maxHeight = 640;
+  for (int i = 0; i < int(options.size()); ++i) {
+    auto* item = list->add<ListItem>(options[i], i < int(details.size()) ? details[i] : "", i == selected);
+    item->onActivate = [onPick, i] { onPick(i); };
+    if (i == selected || !selectedNode_) selectedNode_ = item;
+  }
+}
+
+// ---------------------------------------------------------------- spinner
+
+void drawSpinner(Painter& p, Vec2 c, float r, float phase, Color col) {
+  p.arc(c, r, 5, 0, kPi, col.withAlpha(0.15f));
+  p.arc(c, r, 5, -phase * 4.2f, 1.1f + 0.5f * std::sin(phase * 2.3f), col);
+}
+
+}  // namespace mt::browse

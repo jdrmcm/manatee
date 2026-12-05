@@ -1,0 +1,279 @@
+// What the UI knows about media: items, rows, pages, search results and
+// playable sources. Nothing here says where the data came from, so the
+// online (Jellyfin) and offline (local store) repositories return the same
+// types. These types also round-trip through JSON for the local store.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace mt::media {
+
+enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video };
+enum class ImageKind { Primary, Backdrop, Thumb, Logo };
+
+// An image in repository terms. The repository turns it into something
+// the image loader can fetch.
+struct ImageRef {
+  std::string itemId;
+  ImageKind kind = ImageKind::Primary;
+  std::string tag;  // changes when the artwork changes
+  int index = 0;    // backdrop number
+  bool valid() const { return !itemId.empty() && !tag.empty(); }
+};
+
+struct UserState {
+  bool played = false;
+  double position = 0;       // resume point, seconds
+  double playedPercent = 0;  // 0..100
+  int unplayedCount = -1;    // series and seasons, -1 if unknown
+  bool favorite = false;
+  bool inProgress() const { return !played && position > 0; }
+};
+
+struct Person {
+  std::string id, name, role, type;
+  ImageRef image;
+};
+
+struct MediaStream {
+  int index = -1;
+  std::string type;  // Video, Audio, Subtitle
+  std::string codec, language, title, videoRange;
+  bool external = false, isDefault = false, forced = false;
+  int width = 0, height = 0, channels = 0;
+};
+
+struct MediaSource {
+  std::string id, container;
+  int64_t size = 0;
+  int64_t bitrate = 0;
+  bool directPlay = false;
+  std::vector<MediaStream> streams;
+};
+
+// Scrub preview tiles: sheets of `tileColumns` x `tileRows` thumbnails,
+// one every `interval` seconds.
+struct TrickplayInfo {
+  std::string mediaSourceId;
+  int width = 0, height = 0;  // one thumbnail
+  int tileColumns = 0, tileRows = 0;
+  int count = 0;
+  double interval = 0;
+  bool valid() const { return width > 0 && height > 0 && tileColumns > 0 && tileRows > 0 && interval > 0; }
+};
+
+// ---------------------------------------------------------------- requests
+
+// Where a title stands with the request service (Seerr).
+enum class RequestStatus { None, Pending, Approved, Downloading, Partial, Available, Declined, Failed };
+
+// One season of a show as the request service sees it.
+struct SeasonState {
+  int number = 0;
+  std::string name;
+  int episodes = 0;
+  RequestStatus status = RequestStatus::None;
+};
+
+struct RequestInfo {
+  RequestStatus status = RequestStatus::None;
+  float progress = -1;               // 0..1 while the server downloads, -1 if unknown
+  std::string libraryId;             // the library's item id once it is there
+  std::vector<SeasonState> seasons;  // shows
+  int64_t requested = 0;             // Unix seconds the user asked for it (requests view)
+  bool stale = false;                // kept from an earlier answer; the service did not answer now
+};
+
+struct Item {
+  std::string id;
+  ItemKind kind = ItemKind::Other;
+  std::string name, overview, tagline, officialRating;
+  std::string originalTitle;  // in its own language, when the server has it
+  double communityRating = 0, criticRating = 0;
+  int year = 0;
+  std::string premiereDate, endDate, status;  // ISO dates; status for series
+  double runtime = 0;                          // seconds
+  std::vector<std::string> genres;
+  std::vector<Person> people;
+  // Episodes and seasons
+  std::string seriesId, seriesName, seasonId, seasonName;
+  int index = -1, parentIndex = -1;  // episode and season numbers
+  // Artwork. Episodes fall back to their series for backdrop and logo.
+  ImageRef primary, backdrop, thumb, logo, seriesPrimary;
+  float primaryAspect = 0;  // width / height, 0 if unknown
+  UserState user;
+  int childCount = 0;
+  std::string collectionType;  // libraries: movies, tvshows, ...
+  std::vector<MediaSource> sources;
+  TrickplayInfo trickplay;
+  // Provider ids, matching library items to request service titles.
+  std::string tmdbId, tvdbId;
+  RequestInfo request;
+};
+
+// Titles from the request service that are not in the library have ids
+// like "tmdb:movie:603" or "tmdb:tv:1399"; their artwork refs use the item
+// id "tmdb" and the TMDB file path as the tag.
+bool isRequestItem(const Item& i);
+bool isRequestId(const std::string& id);
+std::string requestItemId(ItemKind kind, const std::string& tmdbId);
+
+enum class RowKind { ContinueWatching, NextUp, RecentlyAdded, Library, Discover };
+
+struct Row {
+  std::string id, title;
+  RowKind kind = RowKind::Library;
+  std::string libraryId;  // Library rows: "see all" target
+  std::vector<Item> items;
+};
+
+struct Home {
+  std::vector<Item> featured;   // hero banner
+  std::vector<Row> rows;
+  std::vector<Item> libraries;  // ItemKind::Library
+};
+
+enum class SortBy { Name, Added, Year, Rating };
+enum class WatchFilter { All, Unwatched, Watched, InProgress };
+
+struct LibraryQuery {
+  std::string libraryId;
+  std::string collectionType;
+  SortBy sort = SortBy::Name;
+  bool descending = false;
+  std::string genre;
+  int decade = 0;  // 1990 for the 1990s, 0 for any year
+  WatchFilter watched = WatchFilter::All;
+  int start = 0, limit = 60;
+  // Identifies the filter and sort, not the page.
+  std::string key() const;
+};
+
+struct ItemPage {
+  std::vector<Item> items;
+  int start = 0, total = 0;
+};
+
+// One search hit. Library results can play; request service results (not
+// in the library) carry their request state in `item.request`.
+struct SearchResult {
+  enum class Source { Library, Request };
+  Source source = Source::Library;
+  Item item;
+};
+
+// What the signed-in user may ask the request service for.
+struct RequestAccess {
+  bool movies = false, shows = false;
+  int moviesLeft = -1, showsLeft = -1;  // quota left, -1 for no limit
+  int movieLimit = 0, showLimit = 0;    // per `movieDays` / `showDays` days
+  int movieDays = 0, showDays = 0;
+  bool partialRequests = true;  // seasons can be asked for one by one
+};
+
+// The answer to a request.
+struct RequestOutcome {
+  enum class Kind { Ok, NoPermission, Quota, Exists, Nothing, Blocked, SignedOut, Failed };
+  Kind kind = Kind::Failed;
+  std::string message;  // the service's own words
+  RequestInfo info;     // with Ok: the new state
+};
+
+struct ExternalSubtitle {
+  std::string url, title, language, codec;
+  bool isDefault = false, forced = false;
+};
+
+// The user's subtitle choice on the server: a language ("eng") and a mode
+// (Default, Always, OnlyForced, None, Smart).
+struct SubtitlePrefs {
+  std::string language, mode;
+};
+
+// Everything the player needs to start an item.
+struct Playable {
+  Item item;
+  std::string mediaSourceId, playSessionId;
+  std::string url;                   // http(s) URL or local path
+  std::vector<std::string> headers;  // sent with the stream and subtitle requests
+  std::vector<ExternalSubtitle> subtitles;
+  double startPosition = 0;          // resume point, seconds
+  TrickplayInfo trickplay;
+  // Subtitle choice from SubtitlePrefs: an external track to turn on (-1
+  // none), a language for the player to prefer among embedded tracks, or
+  // subtitles off.
+  int selectSubtitle = -1;
+  std::string subtitleLanguage;
+  bool subtitlesOff = false;
+  bool local = false;  // plays a downloaded file
+};
+
+// Picks subtitles for `p` (fills selectSubtitle, subtitleLanguage and
+// subtitlesOff) from the item's streams and external files.
+void chooseSubtitles(Playable& p, const SubtitlePrefs& prefs);
+
+// ---------------------------------------------------------------- downloads
+
+enum class DownloadState { None, Queued, Downloading, Paused, Done, Failed, Unavailable };
+
+// Download state of one item, or of everything asked for under a season or
+// show (`items` downloads, `done` of them complete).
+struct DownloadInfo {
+  DownloadState state = DownloadState::None;
+  float progress = 0;  // 0..1
+  int items = 0, done = 0;
+  int64_t bytes = 0, total = 0;
+  std::string error;
+};
+
+// One download as the downloads view shows it.
+struct DownloadEntry {
+  Item item;  // metadata as downloaded; series and season ids for grouping
+  DownloadState state = DownloadState::Queued;
+  std::string error;
+  int64_t total = 0, done = 0;  // bytes of the media file
+  int64_t extra = 0;            // subtitles, trickplay
+  double rate = 0;              // bytes per second while downloading
+  std::string volumeId;
+  int64_t added = 0, completed = 0;  // Unix seconds
+  bool watched = false;
+};
+
+// A place downloads can go: internal storage or a mounted card.
+struct Volume {
+  std::string id;     // "internal", or the id written in the card's marker file
+  std::string path;   // where downloads go on it
+  std::string label;  // "Internal storage", "microSD card", a volume label
+  bool removable = false, available = false;
+  bool fat = false;             // FAT32: no file over 4 GB
+  int64_t total = 0, free = 0;  // bytes
+};
+
+struct StorageInfo {
+  Volume current;               // where new downloads go
+  std::vector<Volume> volumes;  // to pick from, current included
+  int64_t used = 0;             // bytes of downloads on `current`
+};
+
+// Display helpers shared by every front end.
+std::string runtimeText(double seconds);                // "1 h 52 min"
+std::string episodeCode(const Item& e);                 // "S2 E5"
+bool isPlayable(const Item& i);
+
+// Local store format (JSON text). False if the text does not parse.
+std::string serialize(const Home& v);
+std::string serialize(const Item& v);
+std::string serialize(const ItemPage& v);
+std::string serialize(const std::vector<Item>& v);
+std::string serialize(const std::vector<std::string>& v);
+std::string serialize(const std::vector<Row>& v);
+bool deserialize(const std::string& s, Home& v);
+bool deserialize(const std::string& s, Item& v);
+bool deserialize(const std::string& s, ItemPage& v);
+bool deserialize(const std::string& s, std::vector<Item>& v);
+bool deserialize(const std::string& s, std::vector<std::string>& v);
+bool deserialize(const std::string& s, std::vector<Row>& v);
+
+}  // namespace mt::media

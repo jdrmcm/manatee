@@ -1,0 +1,300 @@
+#include "app/script.h"
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+#include "app/app.h"
+#include "core/log.h"
+
+namespace mt {
+
+bool ScriptRunner::parse(const std::string& text) {
+  std::string norm = text;
+  for (char& c : norm)
+    if (c == ';') c = '\n';
+  std::stringstream lines(norm);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::stringstream ws(line);
+    Cmd c;
+    if (!(ws >> c.op) || c.op[0] == '#') continue;
+    std::string a;
+    while (ws >> a) c.args.push_back(a);
+    cmds_.push_back(std::move(c));
+  }
+  return true;
+}
+
+double ScriptRunner::timeout(double now) const {
+  if (!active()) return 1e9;
+  if (moving_ || waitingLoad_ || sampling_ || waitingIdle_) return 0.01;
+  if (waitingDownloads_) return 0.25;
+  return std::max(0.0, waitUntil_ - now);
+}
+
+static bool keyByName(const std::string& n, NavKey& k) {
+  static const std::pair<const char*, NavKey> map[] = {
+      {"up", NavKey::Up}, {"down", NavKey::Down}, {"left", NavKey::Left}, {"right", NavKey::Right},
+      {"accept", NavKey::Accept}, {"back", NavKey::Back}, {"menu", NavKey::Menu},
+      {"recenter", NavKey::Recenter}, {"playpause", NavKey::PlayPause}, {"peek", NavKey::Peek}};
+  for (auto& [name, key] : map)
+    if (n == name) {
+      k = key;
+      return true;
+    }
+  return false;
+}
+
+void ScriptRunner::step(double now, ScriptHost& host) {
+  App& app = host.scriptApp();
+  if (sampling_) {
+    avsyncMax_ = std::max(avsyncMax_, std::fabs(app.video().stats().avsync));
+  }
+  if (moving_) {
+    double t = moveDur_ > 0 ? std::min(1.0, (now - moveStart_) / moveDur_) : 1.0;
+    float e = float(t * t * (3 - 2 * t));
+    cur_[0] = from_[0] + (to_[0] - from_[0]) * e;
+    cur_[1] = from_[1] + (to_[1] - from_[1]) * e;
+    host.scriptPoint(cur_[0], cur_[1]);
+    if (t < 1.0) return;
+    moving_ = false;
+  }
+  if (waitingLoad_) {
+    const PlayerState& s = app.video().state();
+    if (!s.error.empty()) {
+      LOGE("script: load failed");
+      host.scriptQuit();
+      return;
+    }
+    if (!(s.loaded && s.videoWidth > 0 && s.duration > 0)) return;
+    waitingLoad_ = false;
+  }
+  if (waitingIdle_) {
+    // Idle (no loads, no animation) for a moment, or give up at the deadline.
+    if (app.idle()) {
+      if (idleSince_ < 0) idleSince_ = now;
+    } else {
+      idleSince_ = -1;
+    }
+    if ((idleSince_ >= 0 && now - idleSince_ >= 0.3) || now >= idleDeadline_) {
+      if (now >= idleDeadline_) LOGW("script: wait-idle timed out");
+      waitingIdle_ = false;
+    } else {
+      return;
+    }
+  }
+  if (waitingDownloads_) {
+    if (app.downloadsIdle() || now >= downloadsDeadline_) {
+      if (now >= downloadsDeadline_) LOGW("script: wait-downloads timed out");
+      waitingDownloads_ = false;
+    } else {
+      return;
+    }
+  }
+  while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_) {
+    const Cmd& c = cmds_[pc_++];
+    auto f = [&](size_t i, float def = 0) { return i < c.args.size() ? std::stof(c.args[i]) : def; };
+    if (c.op == "wait") {
+      waitUntil_ = now + f(0, 1);
+    } else if (c.op == "wait-loaded") {
+      waitingLoad_ = true;
+    } else if (c.op == "wait-idle") {
+      waitingIdle_ = true;
+      idleSince_ = -1;
+      idleDeadline_ = now + f(0, 20);
+    } else if (c.op == "type") {
+      std::string t;
+      for (size_t i = 0; i < c.args.size(); ++i) t += (i ? " " : "") + c.args[i];
+      host.scriptText(t);
+    } else if (c.op == "erase") {
+      host.scriptText(std::string(size_t(f(0, 1)), '\b'));
+    } else if (c.op == "open") {
+      if (!c.args.empty()) app.scriptOpen(c.args[0], false);
+    } else if (c.op == "play-item") {
+      if (!c.args.empty()) app.scriptOpen(c.args[0], true);
+    } else if (c.op == "download") {
+      if (!c.args.empty()) app.scriptDownload(c.args[0]);
+    } else if (c.op == "wait-downloads") {
+      waitingDownloads_ = true;
+      downloadsDeadline_ = now + f(0, 600);
+    } else if (c.op == "download-pause" || c.op == "download-resume") {
+      if (auto* lib = app.library()) lib->pauseDownload(media::Item{}, c.op == "download-pause");
+    } else if (c.op == "download-remove") {
+      if (auto* lib = app.library(); lib && !c.args.empty()) {
+        media::Item it;
+        it.id = c.args[0];
+        lib->removeDownload(it);
+      }
+    } else if (c.op == "downloads") {
+      if (auto* lib = app.library())
+        for (auto& e : lib->downloadEntries())
+          std::printf("DOWNLOAD %s state=%d done=%lld total=%lld extra=%lld rate=%.0f error=%s\n",
+                      e.item.id.c_str(), int(e.state), (long long)e.done, (long long)e.total, (long long)e.extra,
+                      e.rate, e.error.empty() ? "-" : e.error.c_str());
+      std::fflush(stdout);
+    } else if (c.op == "offline") {
+      if (auto* lib = app.library()) lib->setOffline(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "open-downloads") {
+      if (app.browser()) app.browser()->openDownloads();
+    } else if (c.op == "open-search") {
+      if (app.browser()) app.browser()->openSearch();
+    } else if (c.op == "open-requests") {
+      if (app.browser()) app.browser()->openRequests();
+    } else if (c.op == "link-seerr") {
+      if (app.browser()) app.browser()->openLinkSeerr();
+    } else if (c.op == "seerr") {
+      if (auto* lib = app.library())
+        std::printf("SEERR linked=%d can_request=%d\n", int(lib->requestsLinked()), int(lib->canRequest()));
+      std::fflush(stdout);
+    } else if (c.op == "sync") {
+      if (auto* lib = app.library()) lib->syncNow();
+    } else if (c.op == "mode") {
+      if (auto* lib = app.library())
+        std::printf("MODE %s signed_in=%d can_download=%d downloads=%d\n", lib->offline() ? "offline" : "online",
+                    int(lib->signedIn()), int(lib->canDownload()), int(lib->hasDownloads()));
+      else
+        std::printf("MODE none\n");
+      std::fflush(stdout);
+    } else if (c.op == "shot-screen") {
+      // Read back after the next frame draws.
+      app.saveScreen(c.args.empty() ? "screen.png" : c.args[0]);
+    } else if (c.op == "perf-start") {
+      host.scriptPerf(true);
+    } else if (c.op == "perf-stop") {
+      host.scriptPerf(false);
+    } else if (c.op == "point") {
+      cur_[0] = f(0, 0.5f);
+      cur_[1] = f(1, 0.5f);
+      host.scriptPoint(cur_[0], cur_[1]);
+    } else if (c.op == "move") {
+      from_[0] = cur_[0];
+      from_[1] = cur_[1];
+      to_[0] = f(0, 0.5f);
+      to_[1] = f(1, 0.5f);
+      moveDur_ = f(2, 0.5f);
+      moveStart_ = now;
+      moving_ = true;
+    } else if (c.op == "down" || c.op == "up") {
+      bool grab = !c.args.empty() && c.args[0] == "grab";
+      host.scriptButton(grab, c.op == "down");
+    } else if (c.op == "click") {
+      host.scriptButton(false, true);
+      // Release on the next frame so the app sees both edges.
+      cmds_.insert(cmds_.begin() + long(pc_), Cmd{"up", {}});
+      waitUntil_ = now + 0.05;
+    } else if (c.op == "key") {
+      NavKey k;
+      if (!c.args.empty() && keyByName(c.args[0], k))
+        host.scriptKey(k);
+      else
+        LOGW("script: unknown key");
+    } else if (c.op == "wheel") {
+      host.scriptWheel(f(0, 1));
+    } else if (c.op == "stick") {
+      host.scriptStick(f(0), f(1));
+    } else if (c.op == "head") {
+      host.scriptHead(f(0), f(1));
+    } else if (c.op == "shot") {
+      host.scriptScreenshot(c.args.empty() ? "matinee.png" : c.args[0]);
+      waitUntil_ = now + 0.1;  // let the frame with the shot render first
+    } else if (c.op == "seek") {
+      app.video().seek(f(0), true);
+    } else if (c.op == "pause") {
+      app.video().setPaused(true);
+    } else if (c.op == "play") {
+      app.video().setPaused(false);
+    } else if (c.op == "preset") {
+      std::string p = c.args.empty() ? "" : c.args[0];
+      app.applyPreset(p == "cinema" ? Preset::Cinema : p == "bed" ? Preset::Bed : Preset::Seat);
+    } else if (c.op == "curve") {
+      app.toggleCurve();
+    } else if (c.op == "recenter") {
+      app.recenter();
+    } else if (c.op == "mark") {
+      PlaybackStats s = app.video().stats();
+      dropMark_ = s.frameDrops;
+      decDropMark_ = s.decoderDrops;
+      delayedMark_ = s.delayedFrames;
+      markTime_ = app.video().state().position;
+      avsyncMax_ = 0;
+      sampling_ = true;
+    } else if (c.op == "stats") {
+      PlaybackStats s = app.video().stats();
+      const PlayerState& st = app.video().state();
+      std::printf(
+          "STATS played=%.2fs vo_drops=%lld decoder_drops=%lld delayed=%lld avsync=%.4fs avsync_max=%.4fs "
+          "total_avsync_change=%.4fs container_fps=%.3f estimated_fps=%.3f display_fps=%.3f hwdec=%s codec=%s "
+          "pixfmt=%s hwpixfmt=%s size=%dx%d paused=%d\n",
+          st.position - markTime_, (long long)(s.frameDrops - dropMark_),
+          (long long)(s.decoderDrops - decDropMark_), (long long)(s.delayedFrames - delayedMark_), s.avsync,
+          avsyncMax_, s.totalAvsyncChange, s.containerFps, s.estimatedFps, s.displayFps, s.hwdec.c_str(),
+          s.videoCodec.c_str(), s.pixelFormat.c_str(), s.hwPixelFormat.c_str(), st.videoWidth, st.videoHeight,
+          int(st.paused));
+      std::fflush(stdout);
+    } else if (c.op == "uptime") {
+      std::printf("UPTIME %.0f ms\n", uptimeMs());
+      std::fflush(stdout);
+    } else if (c.op == "tracks") {
+      const PlayerState& st = app.video().state();
+      std::printf("TRACKS");
+      for (auto& t : st.tracks)
+        std::printf(" %s:%lld%s%s%s", t.type.c_str(), (long long)t.id, t.external ? ":external" : "",
+                    t.selected ? ":selected" : "", t.lang.empty() ? "" : (":" + t.lang).c_str());
+      std::printf(" position=%.1f duration=%.1f\n", st.position, st.duration);
+      std::fflush(stdout);
+    } else if (c.op == "plane") {
+      app.setPlaneMode(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "follow") {
+      app.setFollow(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "env") {
+      std::string e = c.args.empty() ? "" : c.args[0];
+      app.setEnvironment(e == "cinema"        ? Environment::Cinema
+                         : e == "passthrough" ? Environment::Passthrough
+                                              : Environment::Void);
+    } else if (c.op == "bright") {
+      app.stepBrightness(int(f(0, 1)));
+    } else if (c.op == "night") {
+      app.setNight(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "peek") {
+      std::string a = c.args.empty() ? "tap" : c.args[0];
+      if (a == "tap")
+        app.togglePeek();
+      else
+        host.scriptPeek(a == "on");
+    } else if (c.op == "adjust") {
+      app.toggleAdjust();
+    } else if (c.op == "view") {
+      app.printView();
+    } else if (c.op == "trace") {
+      if (!app.startTrace(c.args.empty() ? "trace.csv" : c.args[0])) LOGW("script: cannot write the trace");
+    } else if (c.op == "trace-stop") {
+      app.stopTrace();
+    } else if (c.op == "stabilize") {
+      app.setStabilizerBypass(!c.args.empty() && c.args[0] == "off");
+    } else if (c.op == "fault") {
+      host.scriptFault(c.args);
+    } else if (c.op == "session") {
+      host.scriptSession(c.args.empty() ? "focused" : c.args[0]);
+      // A lost session makes a new App: stop here and pick up next step.
+      if (!c.args.empty() && c.args[0] == "lost") return;
+    } else if (c.op == "pointer") {
+      host.scriptPointerSource(!c.args.empty() && c.args[0] == "hand" ? PointerSource::Hand : PointerSource::Mouse);
+    } else if (c.op == "pstick") {
+      host.scriptPointerStick(f(0), f(1));
+    } else if (c.op == "rss") {
+      std::ifstream st("/proc/self/status");
+      std::string line;
+      while (std::getline(st, line))
+        if (line.rfind("VmRSS:", 0) == 0) std::printf("RSS %s\n", line.c_str() + 6);
+      std::fflush(stdout);
+    } else if (c.op == "quit") {
+      host.scriptQuit();
+    } else {
+      LOGW("script: unknown command %s", c.op.c_str());
+    }
+  }
+}
+
+}  // namespace mt

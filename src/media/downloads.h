@@ -1,0 +1,147 @@
+// Download queue: original files, no transcode, with subtitles, artwork and
+// trickplay sheets, for the offline library.
+//
+// A few transfers run at once (2 by default); the rest wait in the order
+// they were asked for. The media file is written to "<name>.part" and
+// renamed when complete. Every 32 MB the part file is synced to disk and
+// the synced length saved, so a resume after a kill or power loss starts
+// from bytes known to be good, with an HTTP range request. A dropped
+// connection retries with a growing delay; nothing polls in between.
+//
+// State lives in the local store (media/offline_store.h); the manager keeps
+// a copy in memory for the UI. Calls from the main thread never wait on the
+// network or the disk.
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/tasks.h"
+#include "media/cache_store.h"
+#include "media/offline_store.h"
+#include "media/volumes.h"
+#include "net/http.h"
+
+namespace mt::media {
+
+class DownloadManager {
+ public:
+  struct Server {
+    std::string url, userId, deviceId, authHeader;
+    bool valid() const { return !url.empty(); }
+  };
+
+  // `folderPrefix` keeps different servers and users apart on a volume.
+  // `artDir` holds artwork on internal storage, so pages keep their
+  // pictures while a card is out. Everything given must outlive the
+  // manager.
+  DownloadManager(CacheStore* store, net::Transport* transport, MainQueue* main, VolumeList* volumes,
+                  std::string artDir, std::string folderPrefix, int concurrency = 2);
+  ~DownloadManager();
+
+  // Where to download from. An empty server holds the queue (offline).
+  void setServer(const Server& s);
+  // Volume for new downloads.
+  void setVolume(const std::string& id);
+  std::string volume() const;
+  // Bytes kept free on a volume.
+  int64_t reserveBytes = 256ll << 20;
+  // First retry after a dropped connection, seconds; doubles up to 5 min.
+  double retryDelay = 5.0;
+
+  // Movie or episode: that one. Season or show: asks the server for its
+  // episodes, then queues each.
+  void add(const Item& item);
+  void pause(const Item& item, bool pause);
+  void remove(const Item& item);
+  // Removes downloads `watched` says yes to. Returns how many.
+  int removeIf(const std::function<bool(const DownloadEntry&)>& watched);
+
+  DownloadInfo info(const Item& item) const;
+  std::vector<DownloadEntry> entries() const;
+  bool has(const std::string& itemId) const;
+  bool any() const;
+  // Show and season metadata kept for offline pages.
+  std::vector<Item> meta() const;
+  // Replaces the stored copy of a downloaded item's metadata (fresher user
+  // data from the server).
+  void updateItem(const Item& item);
+
+  // A complete download on a mounted volume: fills the local file,
+  // subtitles and trickplay. False otherwise (`why` says).
+  bool localPlayable(const std::string& itemId, Playable& out, std::string* why = nullptr) const;
+  std::string artPath(const ImageRef& ref) const;  // empty if not stored
+  std::string trickplayPath(const std::string& itemId, int tile) const;
+
+  // Re-reads the mount table (a card came or went).
+  void refreshVolumes();
+  bool volumeMounted(const std::string& id) const;
+
+  uint64_t version() const { return version_; }
+  // Goes up only when the set of finished downloads changes.
+  uint64_t libraryVersion() const { return libraryVersion_; }
+  // No transfer running or queued to run now. For tests.
+  bool idle() const;
+  bool waitIdle(int ms);
+
+  // Art and side files for one item, relative names. Public for tests.
+  static std::string artName(const ImageRef& ref);
+
+ private:
+  struct Job;
+  void load();
+  void pump();               // starts queued jobs; lock held
+  void run(std::shared_ptr<Job> job);
+  void addOne(const Item& item);
+  void addGroup(const Item& item);
+  void save(const DownloadRow& r);
+  void bump(bool throttle = false);
+  void finishRemove(const DownloadRow& row);
+  void collectGarbage();
+  void control();            // retry timer and mount watcher thread
+  void kick();
+  bool fetchMeta(const std::string& id, const Server& srv, Job& job, Item& out, int* status = nullptr);
+  bool fetchExtras(DownloadRow& row, Job& job, const Server& srv, const std::string& folderPath);
+  bool fetchFile(const std::string& url, const std::string& path, const Server& srv, Job& job,
+                 int64_t* bytes = nullptr);
+  enum class Transfer { Done, Retry, Failed, Stopped, DiskFull, NoSpace };
+  Transfer fetchMedia(DownloadRow& row, Job& job, const Server& srv, const std::string& folderPath, bool fat,
+                      std::string& error);
+  DownloadEntry entryOf(const Job& j) const;
+  DownloadState shownState(const Job& j) const;
+
+  CacheStore* store_;
+  net::Transport* transport_;
+  MainQueue* main_;
+  VolumeList* volumes_;
+  std::string artDir_, prefix_;
+  int concurrency_;
+
+  mutable std::mutex mu_;
+  std::map<std::string, std::shared_ptr<Job>> jobs_;
+  std::map<std::string, Item> meta_;
+  std::map<std::string, Volume> mounted_;
+  Server server_;
+  std::string volume_ = VolumeList::kInternal;
+  int64_t nextOrder_ = 1;
+  int running_ = 0;
+  bool stopping_ = false;
+  std::atomic<uint64_t> version_{1};
+  std::atomic<uint64_t> libraryVersion_{1};
+  std::atomic<int64_t> lastNotify_{0};
+  std::atomic<bool> notifyPending_{false};
+
+  std::thread control_;
+  int wakeFd_ = -1;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  TaskPool io_{1, "mt-dl-io"};
+  TaskPool pool_;  // last: its threads stop before the members they use go
+};
+
+}  // namespace mt::media

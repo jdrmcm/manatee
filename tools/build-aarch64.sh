@@ -1,0 +1,74 @@
+#!/bin/sh
+# Builds matinee for Linux aarch64 (the Steam Frame) in a Debian 13
+# container: the cross compiler and arm64 libraries come from Debian, so the
+# host needs only Docker. Output:
+#   build-aarch64/            the build tree
+#   dist-aarch64/bin/matinee  the program
+#   dist-aarch64/share/       fonts
+#   dist-aarch64/lib/         the libraries it needs beyond glibc and the
+#                             graphics driver (with BUNDLE=1), libavcodec
+#                             rebuilt with patches/ffmpeg (V4L2 decoding)
+#   dist-aarch64/matinee.sh   runs it with those libraries
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+docker build -q -t matinee-aarch64 "$here/tools/aarch64" >/dev/null
+docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -v "$here:/src" -w /src matinee-aarch64 sh -c '
+  set -e
+  cmake -S . -B build-aarch64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE=/opt/aarch64-toolchain.cmake \
+    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF >/dev/null
+  ninja -C build-aarch64
+  rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/matinee dist-aarch64/lib
+  cp -p build-aarch64/matinee dist-aarch64/bin/
+  cp -rp assets/. dist-aarch64/share/matinee/
+  cat > dist-aarch64/matinee.sh <<"SH"
+#!/bin/sh
+here=$(cd "$(dirname "$0")" && pwd)
+LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/bin/matinee" "$@"
+SH
+  chmod +x dist-aarch64/matinee.sh
+  if [ "$BUNDLE" = 1 ]; then
+    # Every library the program needs, found by walking DT_NEEDED, except
+    # glibc and the graphics driver stack, which must come from the device.
+    # The driver also loads Wayland, X11/xcb, expat, zlib and friends; an
+    # older second copy of those on LD_LIBRARY_PATH breaks it (SteamOS Mesa
+    # needs wl_fixes_interface, which Debian 13 libwayland-client lacks).
+    skip="^(libc|libm|libdl|librt|libpthread|libresolv|ld-linux-aarch64|libEGL|libGL|libGLX|libGLdispatch|libGLESv2|libgbm|libdrm|libvulkan|libva|libva-drm|libva-x11|libva-wayland|libvdpau|libstdc\+\+|libgcc_s|libwayland-[a-z]*|libX11|libX11-xcb|libXau|libXdmcp|libXext|libXxf86vm|libxcb|libxcb-[a-z0-9]*|libxshmfence|libexpat|libffi|libz|libzstd|libdbus-1|libsystemd|libudev|libcap|libsensors)\.so"
+    todo="dist-aarch64/bin/matinee"
+    while [ -n "$todo" ]; do
+      next=""
+      for f in $todo; do
+        for n in $(aarch64-linux-gnu-readelf -d "$f" | sed -n "s/.*NEEDED.*\[\(.*\)\]/\1/p"); do
+          echo "$n" | grep -Eq "$skip" && continue
+          [ -e "dist-aarch64/lib/$n" ] && continue
+          p=$(ls /usr/lib/aarch64-linux-gnu/$n /lib/aarch64-linux-gnu/$n /usr/lib/aarch64-linux-gnu/*/$n 2>/dev/null | head -1)
+          [ -n "$p" ] || { echo "not found: $n"; continue; }
+          cp -pL "$p" "dist-aarch64/lib/$n"
+          next="$next dist-aarch64/lib/$n"
+        done
+      done
+      todo=$next
+    done
+    # libavcodec from the FFmpeg release Debian ships, with the V4L2
+    # decoder fixes in patches/ffmpeg, replaces the Debian copy. Built once
+    # per release and patch set.
+    ver=$(dpkg-query -W -f="\${source:Upstream-Version}" libavcodec-dev:arm64)
+    sum=$(cat patches/ffmpeg/*.patch | md5sum | cut -c1-8)
+    ff=build-aarch64/ffmpeg-$ver
+    if [ ! -f "$ff/.built-$sum" ]; then
+      rm -rf "$ff" && mkdir -p build-aarch64
+      curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$ver.tar.xz" | tar -xJ -C build-aarch64
+      for p in patches/ffmpeg/*.patch; do patch -d "$ff" -p1 -s < "$p"; done
+      (cd "$ff" && PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig ./configure --enable-cross-compile --arch=aarch64 --target-os=linux \
+        --cross-prefix=aarch64-linux-gnu- --pkg-config=pkg-config --prefix=/usr \
+        --enable-shared --disable-static --disable-programs --disable-doc \
+        --disable-avformat --disable-avdevice --disable-avfilter --disable-swscale \
+        --disable-swresample --enable-gpl --enable-libdav1d --enable-v4l2-m2m &&
+        make -j"$(nproc)" libavcodec/libavcodec.so.61) >"$ff.log" 2>&1 || { tail -20 "$ff.log"; exit 1; }
+      touch "$ff/.built-$sum"
+    fi
+    aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libavcodec.so.61 "$ff/libavcodec/libavcodec.so.61"
+    echo "libavcodec: FFmpeg $ver with $(ls patches/ffmpeg | wc -l) patches"
+  fi
+  file dist-aarch64/bin/matinee
+  echo "libraries bundled: $(ls dist-aarch64/lib | wc -l), $(du -sh dist-aarch64 | cut -f1) in all"'

@@ -1,0 +1,141 @@
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "core/log.h"
+#include "core/paths.h"
+#include "platform/frontend.h"
+
+namespace {
+
+void usage() {
+  std::puts(
+      "usage: matinee [options] [file or URL]\n"
+      "\n"
+      "With no file, opens the library (sign-in on first run).\n"
+      "\n"
+      "  --desktop          window with a virtual head (default)\n"
+      "  --xr               OpenXR\n"
+      "  --headless         offscreen rendering, no window (for scripts)\n"
+      "  --script TEXT      scripted input, commands separated by ';'\n"
+      "  --script-file PATH scripted input from a file\n"
+      "  --size WxH         window or offscreen size (default 1600x900)\n"
+      "  --mute             no audio output (ao=null)\n"
+      "  --hwdec MODE       mpv hwdec mode (default: v4l2m2m-copy,auto-safe with a\n"
+      "                     V4L2 decoder, else auto-safe)\n"
+      "  --gles             use a GLES 3 context on the desktop\n"
+      "  --start SECONDS    start position\n"
+      "  --config-dir PATH  settings folder (default $XDG_CONFIG_HOME/matinee)\n"
+      "  --cache-dir PATH   artwork and metadata cache (default <config-dir>/cache\n"
+      "                     with --config-dir, else $XDG_CACHE_HOME/matinee)\n"
+      "  --dev-session [P]  sign in with a development session file\n"
+      "                     (default $XDG_CONFIG_HOME/matinee/dev-session.json)\n"
+      "  --offline          no network at all: downloads only\n"
+      "  --no-passthrough   desktop: act as a headset without passthrough\n"
+      "  --mpv K=V,K=V      extra mpv options\n"
+      "  --verbose          debug logging\n"
+      "\n"
+      "Environment: MATINEE_HEADLESS=1, MATINEE_SCRIPT=..., MATINEE_MUTE=1,\n"
+      "MATINEE_DEV_SESSION=1 or a path");
+}
+
+bool envFlag(const char* name) {
+  const char* v = std::getenv(name);
+  return v && *v && std::strcmp(v, "0") != 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  mt::FrontendOptions o;
+  enum { Desktop, Xr } mode = Desktop;
+  o.headless = envFlag("MATINEE_HEADLESS");
+  o.app.video.mute = envFlag("MATINEE_MUTE");
+  if (const char* s = std::getenv("MATINEE_SCRIPT")) o.script = s;
+  auto defaultDevSession = [] { return mt::configDir() + "/dev-session.json"; };
+  if (const char* s = std::getenv("MATINEE_DEV_SESSION"); s && *s && std::strcmp(s, "0") != 0)
+    o.app.devSession = std::strcmp(s, "1") == 0 ? defaultDevSession() : std::string(s);
+
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto next = [&]() -> std::string {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "missing value for %s\n", a.c_str());
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+    if (a == "-h" || a == "--help") {
+      usage();
+      return 0;
+    } else if (a == "--desktop") {
+      mode = Desktop;
+    } else if (a == "--xr") {
+      mode = Xr;
+    } else if (a == "--headless") {
+      o.headless = true;
+    } else if (a == "--script") {
+      o.script = next();
+    } else if (a == "--script-file") {
+      std::ifstream f(next());
+      std::stringstream ss;
+      ss << f.rdbuf();
+      o.script = ss.str();
+    } else if (a == "--size") {
+      std::string v = next();
+      if (std::sscanf(v.c_str(), "%dx%d", &o.width, &o.height) != 2) {
+        std::fprintf(stderr, "bad --size\n");
+        return 2;
+      }
+    } else if (a == "--mute") {
+      o.app.video.mute = true;
+    } else if (a == "--hwdec") {
+      o.app.video.hwdec = next();
+    } else if (a == "--gles") {
+      o.gles = true;
+    } else if (a == "--start") {
+      o.app.start = std::atof(next().c_str());
+    } else if (a == "--config-dir") {
+      o.app.configDir = next();
+    } else if (a == "--cache-dir") {
+      o.app.cacheDir = next();
+    } else if (a == "--dev-session") {
+      // Optional path argument.
+      if (i + 1 < argc && argv[i + 1][0] != '-' && std::strstr(argv[i + 1], ".json"))
+        o.app.devSession = argv[++i];
+      else
+        o.app.devSession = defaultDevSession();
+    } else if (a == "--offline") {
+      o.app.offline = true;
+    } else if (a == "--no-passthrough") {
+      o.noPassthrough = true;
+    } else if (a == "--mpv") {
+      o.app.video.extra = next();
+    } else if (a == "--verbose") {
+      mt::setLogLevel(mt::LogLevel::Debug);
+    } else if (!a.empty() && a[0] == '-') {
+      std::fprintf(stderr, "unknown option %s\n", a.c_str());
+      usage();
+      return 2;
+    } else {
+      o.app.media = a;
+    }
+  }
+  if (mode == Xr) {
+#if MATINEE_HAS_XR
+    return mt::runXr(o);
+#else
+    std::fprintf(stderr, "built without OpenXR\n");
+    return 1;
+#endif
+  }
+#if MATINEE_HAS_DESKTOP
+  return mt::runDesktop(o);
+#else
+  std::fprintf(stderr, "built without the desktop front end\n");
+  return 1;
+#endif
+}

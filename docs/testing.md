@@ -1,0 +1,466 @@
+# Testing
+
+## Unit tests
+
+```sh
+ninja -C build && ./build/matinee_tests
+```
+
+They cover screen math (facing, move, push, resize, curved hit test,
+recenter), the settings round trip, focus navigation, Jellyfin JSON to
+model mapping and library query paths, the repository's store-then-server
+answers (with a fake transport, including the server going away), session
+file permissions, virtual list scrolling and node reuse, the store
+migration from version 1, volume listing from a fake mount table (escaped
+names, markers, a card taken out), the download queue against a fake
+transport (a dropped connection resumed with a range, pause and resume,
+quitting mid-transfer and resuming on the next start, not enough space),
+and the sync rule, local progress surviving a reopen, the subtitle
+choice, and for Seerr: JSON mapping (results, movie and show details,
+seasons, quota), request states (media status, requests, download
+progress, request answers) and the merged search with its duplicates
+left out. The head stabiliser gets synthetic pose streams (drift while
+only inferred, a 0.9 m jump while tracked, a dropout with garbage and
+NaNs, return 10 cm away, leaning in plane mode, a slow vehicle turn, a
+deliberate glance) and must keep the screen within 3 mm per frame and
+15 cm overall; plus tap and hold, the ray filter, the refresh rate choice
+and the Up Next lead from chapters. They run in about 0.1 s and need no
+GPU or network.
+
+Under AddressSanitizer and UndefinedBehaviorSanitizer:
+
+```sh
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+ninja -C build-asan && ./build-asan/matinee_tests
+```
+
+## Scripted runs
+
+`--headless` renders offscreen through EGL with no window. `--script` (or
+`MATINEE_SCRIPT`) drives input. Always pass `--mute` (mpv `ao=null`) and a
+scratch `--config-dir` so runs do not touch real settings.
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt --size 1600x900 media/tracks.mkv \
+  --script "wait-loaded; point 0.5 0.77; click; wait 1; shot /tmp/mt/paused.png; quit"
+```
+
+Commands, separated by `;` or new lines:
+
+| Command | Effect |
+|---|---|
+| `wait S` | wait S seconds |
+| `wait-loaded` | wait until the file is open and has a video size |
+| `point X Y` | put the mouse at X, Y (0..1 across the view) |
+| `move X Y S` | glide the mouse there over S seconds |
+| `down [grab]`, `up [grab]` | press or release select (or grab) |
+| `click` | press and release select |
+| `wheel N` | wheel notches (push away while grabbing) |
+| `stick X Y` | right stick, pushes or pulls while grabbing |
+| `key NAME` | up, down, left, right, accept, back, menu, recenter, playpause |
+| `head YAW PITCH` | turn the virtual head, degrees |
+| `shot PATH` | save the next frame as PNG (XR: a flat picture, from the left eye with a wider field, of every layer sent to the compositor; passthrough shows black) |
+| `shot-screen PATH` | save what the big screen shows (browser or video) at its own resolution |
+| `wait-idle [S]` | wait until nothing loads or moves for 0.3 s (give up after S, default 20) |
+| `type TEXT` | type into the focused text field |
+| `erase [N]` | delete N characters |
+| `open ID` | open an item's page (`offline:movies`, `offline:shows` open the offline grids) |
+| `play-item ID` | play an item |
+| `download ID` | download an item (movie, episode, season or show) |
+| `wait-downloads [S]` | wait until nothing is queued or downloading (give up after S, default 600) |
+| `downloads` | print a `DOWNLOAD` line per download: id, state, bytes, rate, error |
+| `download-pause`, `download-resume` | pause or resume every download |
+| `download-remove ID` | remove one download |
+| `open-downloads` | open the downloads view |
+| `open-search` | open search |
+| `open-requests` | open the Seerr requests view |
+| `link-seerr` | open the Link Seerr step |
+| `seerr` | print a `SEERR` line: linked, can request |
+| `offline on\|off` | downloads only by choice, or back online |
+| `sync` | run a progress sync pass now |
+| `mode` | print a `MODE` line: online or offline, signed in, can download |
+| `tracks` | print a `TRACKS` line: tracks, position, duration |
+| `uptime` | print milliseconds since the process started |
+| `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
+| `seek T`, `pause`, `play` | playback |
+| `preset seat\|cinema\|bed`, `curve`, `recenter` | screen |
+| `mark` | start a measurement |
+| `stats` | print a `STATS` line: drops, A/V sync since `mark`, decoder, paused |
+| `env void\|cinema\|passthrough` | environment |
+| `bright N` | brightness up or down N steps of 10% |
+| `night on\|off` | warm tint |
+| `peek on\|off\|tap` | peek button held, released, or tapped (toggle) |
+| `plane on\|off`, `follow on\|off` | plane mode, follow or lock |
+| `adjust` | stick and arrows change size and distance until Back |
+| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, tracking |
+| `fault drift X Y Z S` | head position slides by X Y Z m over S s, flagged not tracked |
+| `fault jump X Y Z` | position jumps at once, still flagged tracked |
+| `fault lost S` | position invalid for S s (garbage values) |
+| `fault nan S` | NaN position and orientation for S s |
+| `fault turn DEG S` | the vehicle turns DEG degrees over S s (reported yaw drifts) |
+| `fault snap`, `fault clear` | offset back to zero; all faults off |
+| `stabilize off\|on` | pass the runtime's head straight through (to compare) |
+| `trace PATH`, `trace-stop` | CSV per frame: raw and stabilised head, offset, screen center in the runtime's eye frame |
+| `session focused\|visible\|hidden\|lost` | lifecycle; `lost` tears the app down and starts it again |
+| `pointer hand\|mouse` | the mouse acts as a hand (pinch only, dock shows) |
+| `pstick X Y` | the pointer's own stick (scrolls what the ray is on) |
+| `rss` | print the process's resident memory |
+| `quit` | exit |
+
+In XR mode scripts handle keys, timing, stats, `session lost` and quit
+only. `--no-passthrough` makes the desktop act as a runtime without
+`ALPHA_BLEND`. `MATINEE_NO_SYSTEM_FONTS=1` ignores installed CJK fonts, as
+on a headset without them.
+
+## Tracking faults
+
+The desktop front end applies `TrackingSim` to its virtual head: the app
+gets the faulted pose and flags, and the scene is drawn from where the
+runtime would draw it (the last valid pose while position is invalid). A
+trace shows where the screen sits in that view:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt --size 1600x900 media/h264-1080p.mp4 \
+  --script "wait-loaded; trace /tmp/mt/t.csv; fault drift 0.6 0 -0.3 5; wait 6; fault jump 0 0.4 0.8; \
+            wait 1; fault lost 2; wait 3; fault nan 0.5; wait 6; trace-stop; quit"
+```
+
+## Library runs
+
+`--dev-session [PATH]` (or `MATINEE_DEV_SESSION=1` or a path) signs in with
+a development session file instead of the sign-in screen. The default path
+is `$XDG_CONFIG_HOME/matinee/dev-session.json`, with the keys
+`jellyfin_url`, `user_id`, `access_token` and `device_id`. It is never
+written to. With `seerr_url` and either `seerr_cookie` (the `connect.sid`
+value) or `seerr_api_key` it also links Seerr with that session; with
+`seerr_url` alone, the address fills the Link Seerr step.
+
+With `--config-dir` the cache goes to `<config-dir>/cache` unless
+`--cache-dir` says otherwise, so a fresh config dir is a cold start:
+
+```sh
+./build/matinee --headless --mute --dev-session --config-dir /tmp/mt-cold --size 1600x900 \
+  --script "wait-idle 30; uptime; shot-screen /tmp/mt-cold/home.png; quit"
+```
+
+The log prints `READY home <ms> (cache|server)` when the first rows show.
+
+`tools/fake_jellyfin.py` stands in for a server: it approves Quick Connect
+codes after a few polls (to test the signed-in path) and, with `--media` and
+`--tiles`, serves one movie with trickplay sheets (to test scrub previews):
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 &
+./build/matinee --headless --mute --config-dir /tmp/mt-fake \
+  --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; shot-screen /tmp/mt-fake/a.png; quit"
+```
+
+With `--library` it serves a small library instead: a movie, a show with
+two seasons of two episodes (all playing `--media`), artwork, external
+subtitles, a user with subtitle preferences, and user data that playback
+and `POST /UserItems/{id}/UserData` change (each change is logged as a
+`USERDATA` line). Options for download tests:
+
+| Option | Effect |
+|---|---|
+| `--big-mb N` | add a movie of N MB of generated bytes |
+| `--rate KB` | send streams at most KB kilobytes per second |
+| `--drop-after B` | close each stream connection after B bytes |
+| `--scratch DIR` | where the generated file goes |
+
+Every stream honours range requests and logs the range it was asked for.
+
+Only test against a real server with read-only use in mind: playback runs
+report progress and can change an item's played state and resume point.
+
+Codes from a client other than this app (Seerr) wait for `POST
+/QuickConnect/Authorize` from a signed-in user, as on a real server.
+`--authorize-off` refuses that call and approves such codes after a few
+polls instead, as if someone approved them by hand. The library movie and
+show carry TMDB and TVDB ids that match the fake Seerr's catalog.
+
+## Seerr runs
+
+`tools/fake_seerr.py` stands in for Seerr 3.5. It signs in through the
+Jellyfin server given with `--jellyfin` (Jellyfin Quick Connect, as Seerr
+does) and serves an invented catalog with artwork through
+`/imageproxy/tmdb`, search, discovery, movie and show details, seasons,
+requests and quota. Requests move on by themselves: pending, approved after
+`--approve-after` seconds (6), downloading with progress for
+`--download-seconds` (30), then available and linked to the fake
+Jellyfin's movie or show. Two titles go wrong on purpose: Copper Sky is
+declined, Static fails. Each sign-in, expiry and request is logged as a
+`SEERR` line.
+
+| Option | Effect |
+|---|---|
+| `--movie-quota N` | N movie requests per 7 days |
+| `--no-request` | new users may not request |
+| `--no-partial` | shows can only be asked for whole |
+| `--auto-approve` | new users' requests skip pending |
+| `--expire-after S` | sessions end S seconds after sign-in (the app links again quietly) |
+| `--import-user` | the fake Jellyfin user has a Seerr account before signing in (for the API key, `fake-seerr-api-key`) |
+
+Seerr's default port is 5055; the link step guesses it for a Jellyfin
+address that is an IP address, a bare host name or port 8096. The whole flow, from an
+empty config:
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --media media/tracks.mkv &
+python3 tools/fake_seerr.py --port 5055 --jellyfin http://127.0.0.1:8097 &
+./build/matinee --headless --mute --config-dir /tmp/mt-seerr \
+  --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 10; key accept; wait 3; seerr; \
+            open tmdb:movie:910001; wait-idle 5; key accept; wait 1; shot-screen /tmp/mt-seerr/requested.png; quit"
+```
+
+The first `key accept` sends the Jellyfin address (the fake approves the
+sign-in code by itself); the second presses Link on the Link Seerr step. `open` takes `tmdb:movie:<id>` and
+`tmdb:tv:<id>` for titles not in the library. Restarting the fake Seerr
+forgets its sessions, so the next run of the app shows the quiet relink in
+the log (`seerr: the session expired`, then `seerr: linked again`).
+
+Never run these against a real Seerr or a real Jellyfin you care about:
+linking approves a Quick Connect code on the Jellyfin server and requests
+are real requests.
+
+## Offline runs
+
+`--offline` keeps the app off the network entirely: the transport refuses
+every request and the log ends with `OFFLINE network requests refused: N`.
+
+`tools/netshim.c` simulates a dead network for one run without touching
+system settings. Build it, then load it with `LD_PRELOAD`:
+
+```sh
+cc -shared -fPIC -O2 -o /tmp/mt/netshim.so tools/netshim.c -ldl
+LD_PRELOAD=/tmp/mt/netshim.so NETLOG=/tmp/mt/net.log FAKE_HOST=fakejelly.test FAKE_HOST_MODE=blackhole \
+  ./build/matinee --headless --mute --dev-session /tmp/mt/session.json --config-dir /tmp/mt \
+  --script "wait-idle 6; uptime; mode; quit"
+```
+
+`NETLOG` records every internet socket, connect, sendto and name lookup.
+`FAKE_HOST` makes one hostname resolve to the fake server (`local`), to an
+address that never answers (`blackhole`), to nothing (`fail`), or hang
+(`stall`, `STALL_SECONDS`). A development session pointing at
+`http://fakejelly.test:8097` keeps the same local store across all four,
+so downloads made with `local` are there for the others. The store is
+keyed by server address and user.
+
+A full disk: run the app with a file size limit and the signal ignored,
+so writes fail as they would on a full card:
+
+```sh
+sh -c "trap '' XFSZ; ulimit -f 40000; exec ./build/matinee ..."
+```
+
+A card: `MATINEE_MOUNTS` names a file in `/proc/mounts` format and
+`MATINEE_REMOVABLE_PREFIX` a folder whose subfolders count as removable
+mounts. A line `/dev/mmcblk0p1 /tmp/mt/mnt/run/media/deck/CARD exfat rw 0 0`
+with `MATINEE_REMOVABLE_PREFIX=/tmp/mt/mnt/run/media/` lists a microSD
+card; leaving the line out takes the card out.
+
+## Playback measurements
+
+Measured on the development PC (RTX 4070 Ti, NVIDIA 620.70, Hyprland,
+desktop window at 1600x900, 60 Hz), `media/hevc10-4k.mkv` (HEVC Main10,
+3840x2160, 24 fps, 35 Mbit/s), muted:
+
+```sh
+./build/matinee --mute --config-dir /tmp/mt --size 1600x900 media/hevc10-4k.mkv \
+  --script "wait-loaded; wait 3; mark; wait 45; stats; pause; wait 14; quit"
+```
+
+| | Result |
+|---|---|
+| Decoder | `nvdec`, zero copy (`cuda` frames, `p010`) |
+| Frames dropped by output, 45 s | 0 |
+| Frames dropped by decoder | 0 |
+| Delayed frames | 0 |
+| A/V sync at end / worst sample | 0.1 ms / 0.3 ms |
+| CPU while playing (whole process) | 2.3 % of one core |
+| CPU while paused | 0.4 % of one core |
+
+One earlier 40 s run with `nvidia-smi` polling the GPU at the same time
+dropped 4 frames with a worst A/V sample of 34 ms; a repeat without the
+polling dropped none. Headless runs of the same file, the HDR10 clip, the
+AV1 clip and a GLES 3.2 context also dropped nothing.
+
+A/V sync is measured against mpv's null audio output, which keeps real
+time but is not a sound card.
+
+## Soak
+
+A real stream (direct play, `static=true`, over the internet with TLS) of
+a 175 minute film, HEVC Main10 3840 px wide, 23.976 fps, played from the
+command line (no progress reports), headless, muted, Theater environment,
+for 33 minutes. Every 50 s the controls opened, focus moved and Back closed
+them; every 4 minutes a seek forward of 4 minutes; every 8 minutes a 4 s
+pause. `stats` and `rss` every 50 s, CPU from `/proc` every 30 s.
+
+| | Result |
+|---|---|
+| Decoder | `nvdec` throughout |
+| Frames dropped (output / decoder / delayed) | 1 / 0 / 0 (the one in the first 5 minutes) |
+| A/V sync | 0.1 ms at every sample; worst single sample 17.4 ms (around a seek); total change 0 |
+| Memory (RSS) | 1011 MB at start, 1193 MB at the end; flat (+1.6 MB) over the last 6 minutes |
+| CPU (one core) | median 3.3 %, 2.8 to 5.1 % |
+
+The RSS grew in steps after seeks, as mpv's demuxer cache filled toward
+its 150 MiB ahead and 50 MiB behind; about 0.9 GB of the start figure is
+the NVIDIA driver's mappings. That fits a full cache rather than a leak,
+but a longer run with a small cache would show it more clearly.
+
+## Comfort and battery measurements
+
+Development PC as above, headless at 1600x900, muted, CPU of the whole
+process from `/proc/<pid>/stat` over 30 s after 10 s of settling:
+
+| | CPU (one core) |
+|---|---|
+| Browser idle, Void | 0.4 % |
+| Browser idle, Theater | 0.4 % |
+| 4K HEVC 10-bit playing (`nvdec`), Void | 1.8 % |
+| same, paused | 0.4 % |
+
+Frames drawn in 20 s with nothing happening (`perf-start`, `wait 20`,
+`perf-stop`): 0 on home in Void and in Theater, and 0 on the search screen
+once the caret stopped blinking. `wait-idle` on the search screen settles
+5.3 s after typing.
+
+Tracking faults (`fault` commands, trace of the screen center in the
+runtime's eye frame): drift of 0.6 m over 5 s, a 0.9 m jump, 2 s of invalid
+position and 0.5 s of NaNs moved the screen by 0.0 mm in view over 799
+frames; the orientation-only fallback came on after 3 s and went off 5 s
+after tracking returned. A 90 degree vehicle turn over 30 s in plane mode
+brought the screen back three times, each when it was 29 to 30 degrees
+off, at most 20 degrees/s, ending 1.7 degrees off center. With `stabilize
+off` the same faults move the screen up to 0.88 m in view, 0.89 m in a
+single frame.
+
+## XR
+
+`--xr` needs an OpenXR runtime with `XR_MNDX_egl_enable`.
+
+Nothing in this section has changed since phase 1: XR has still not run.
+Plane mode, passthrough, session states, the refresh rate and the input
+bindings in the XR front end are written against the OpenXR 1.0 spec and
+`XR_FB_display_refresh_rate`, compiled for x86_64 and aarch64, and only
+their shared logic ran (in the desktop front end and the unit tests). See
+`steam-frame-deploy.md` for what to try first on the headset.
+
+Against SteamVR 2.19.6 on the development PC with its null headset driver,
+instance creation, system lookup, extension checks and the GL requirements
+call (GL 4.3 to 4.6) worked. `xrCreateSession` then failed with
+`XR_ERROR_RUNTIME_FAILURE` because the SteamVR compositor could not open a
+headset display and exited. Action bindings, swapchains, frame submission
+and layers have not run against any runtime yet.
+
+## Library measurements
+
+Development PC as above, headless at 1600x900, muted, a Jellyfin 10.11
+server over the internet (TLS), libraries of a few thousand items.
+
+Launch to a usable home (`READY home`: rows on screen), and to everything
+settled (artwork in, background refresh done; `wait-idle` then `uptime`,
+minus its 0.3 s quiet period):
+
+| | Rows on screen | Settled |
+|---|---|---|
+| Cold (empty config and cache), 3 runs | 588 to 660 ms | 1.3 to 1.4 s |
+| Warm (cached metadata and artwork), 3 runs | 177 to 187 ms | 0.8 s |
+
+With the server unreachable the UI is up at once; a cold start shows "Can't
+reach the server" after the 3 s connect timeout, and a warm start shows the
+cached home.
+
+With Seerr linked, discovery rows join home after the library rows. Warm
+starts, 3 runs each, headless, muted:
+
+| | Library rows (`READY home`) | Discovery rows (`READY discover`) |
+|---|---|---|
+| fake Jellyfin and fake Seerr, Seerr linked | 271 to 288 ms | 288 to 305 ms |
+| same, Seerr not linked | 281 to 288 ms | |
+| real Jellyfin (development session) and fake Seerr (API key in a copy of the development file) | 264 to 281 ms | 284 to 301 ms |
+| real Jellyfin, Seerr not linked | 273 to 278 ms | |
+
+On the same day the process took 240 to 280 ms from start to the first
+script step (EGL, fonts, panels), so the home rows show on the first
+frames either way; discovery rows follow about 20 ms later.
+
+Frames while moving focus along a home row (14 steps, 0.15 s apart, about
+2.6 s) and down a library grid while its artwork loads cold (10 steps):
+
+| | Frames | Work per frame avg / p99 / max | Frame interval max | Late frames |
+|---|---|---|---|---|
+| Home row, warm | 156 | 0.60 / 2.09 / 2.28 ms | 18.5 ms | 0 |
+| Library grid, cold | 150 | 0.40 / 1.45 / 1.85 ms | 18.3 ms | 0 |
+
+Work is `App::update`, surface drawing and the scene, with `glFinish` so GPU
+time counts. Late means an interval over 1.5 frames at 60 Hz.
+
+Streaming, direct play through the static stream (no server transcode), 120
+s measured after 5 s of play:
+
+| File | Decoder | Dropped (output / decoder) | A/V sync worst |
+|---|---|---|---|
+| HEVC Main10 HDR, 3840x1600, 24 fps, TrueHD, 12.9 GB | `nvdec`, `p010` | 0 / 0 | 0.5 ms |
+
+A 25 s run of a 1080p H.264 stream with an external SRT subtitle dropped 2
+frames at the output in headless mode (A/V worst 11.7 ms); the subtitle was
+added as an external track.
+
+## Download and offline measurements
+
+Development PC as above, headless, muted, scratch config and download
+folders on tmpfs.
+
+Real server (Jellyfin 10.11), one episode (226 MB, external SRT) and one
+movie (678 MB, external SRT):
+
+| | Result |
+|---|---|
+| Throughput, each file alone or both at once | 57 to 101 MB/s (the movie: 678 MB in 7.3 s) |
+| Pause at 174.7 MB, resume | resumed with `Range`, 503.2 MB more; the file remuxes with no errors |
+| Side files | episode 25 KB, movie 47 KB (subtitle, metadata); artwork 2.5 MB for both |
+
+Launch to the offline home (`READY home ... (offline)`), real library:
+
+| Network | Home on screen |
+|---|---|
+| `--offline` (3 runs) | 196 to 205 ms |
+| server address blackholed (packets dropped) | 622 ms (the 0.4 s wait, then the downloads) |
+
+Warm online start (cached home, server reachable), 3 runs each:
+
+| | Home on screen |
+|---|---|
+| no downloads | 202 to 207 ms |
+| downloads present (waits for the server check, 75 to 166 ms) | 288 to 364 ms |
+
+Fake server, same machine:
+
+| Network | Home on screen | Notes |
+|---|---|---|
+| connection refused | 200 ms | check fails in 1 ms |
+| name does not resolve | 210 ms | |
+| address blackholed | 611 ms | check times out at 2 s, offline already |
+| name lookup hangs | 596 ms | quitting at 0.8 s ends the process 2.3 s after start |
+| no session, downloads present | 237 ms | "Sign in" tab, plays |
+
+With `--offline` the only internet socket in the process is an IPv6
+datagram socket the system libmpv's libcurl opens at start to probe IPv6
+support. It never connects or sends.
+
+Downloads against the fake server: a 256 MB file at 8 MB/s killed with
+SIGKILL after 9 s had 62.8 MB in its part file and 32 MB synced; the next
+start resumed at `bytes=33554432-` and the result matched the source
+(md5). With a connection dropped every 10 MB, a 64 MB file resumed six
+times and matched. A full disk (file size limit) failed the download with
+"Disk full" and left no part file.
+
+Progress: killed with SIGKILL during offline playback, the last saved
+position was 1.0 s old. Offline progress reached the server on the next
+online start (`SYNC sent 2`), with the local save times as
+`LastPlayedDate`.

@@ -1,0 +1,141 @@
+cmake_minimum_required(VERSION 3.24)
+project(matinee VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Editors look for compile_commands.json at the top of the tree.
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  file(CREATE_LINK ${CMAKE_BINARY_DIR}/compile_commands.json ${CMAKE_SOURCE_DIR}/compile_commands.json SYMBOLIC)
+endif()
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
+endif()
+
+option(MATINEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
+option(MATINEE_XR "Build the OpenXR front end" ON)
+option(MATINEE_TESTS "Build unit tests" ON)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
+
+# Network, JSON, storage and image decoding for the library browser.
+pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
+pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
+pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
+find_package(nlohmann_json 3 REQUIRED)
+find_package(Threads REQUIRED)
+
+add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+
+# Server, cache and data code: no GL, OpenXR or UI includes.
+add_library(matinee_media STATIC
+  src/core/config.cpp
+  src/core/log.cpp
+  src/core/paths.cpp
+  src/core/tasks.cpp
+  src/net/http.cpp
+  src/media/model.cpp
+  src/media/jellyfin_api.cpp
+  src/media/cache_store.cpp
+  src/media/session.cpp
+  src/media/jellyfin_repository.cpp
+  src/media/image_loader.cpp
+  src/media/playback_session.cpp
+  src/media/volumes.cpp
+  src/media/offline_store.cpp
+  src/media/sync.cpp
+  src/media/downloads.cpp
+  src/media/offline_repository.cpp
+  src/media/library_repository.cpp
+  src/media/seerr_api.cpp
+  src/media/seerr.cpp
+)
+target_include_directories(matinee_media PUBLIC src)
+target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
+target_link_libraries(matinee_media PUBLIC
+  PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG
+  nlohmann_json::nlohmann_json Threads::Threads)
+
+add_library(matinee_core STATIC
+  src/gfx/gl.cpp
+  src/gfx/shader.cpp
+  src/gfx/painter.cpp
+  src/gfx/font.cpp
+  src/gfx/scene_renderer.cpp
+  src/gfx/post.cpp
+  src/gfx/png_writer.cpp
+  src/gfx/texture_cache.cpp
+  src/ui/node.cpp
+  src/ui/text.cpp
+  src/ui/widgets.cpp
+  src/ui/collections.cpp
+  src/ui/keyboard.cpp
+  src/ui/focus.cpp
+  src/ui/panel.cpp
+  src/video/mpv_backend.cpp
+  src/scene/screen.cpp
+  src/scene/tracking.cpp
+  src/input/gestures.cpp
+  src/input/tracking_sim.cpp
+  src/app/app.cpp
+  src/app/player_ui.cpp
+  src/app/script.cpp
+  src/app/panel_host.cpp
+  src/browse/browser.cpp
+  src/browse/cards.cpp
+  src/browse/home_screen.cpp
+  src/browse/library_screen.cpp
+  src/browse/detail_screen.cpp
+  src/browse/search_screen.cpp
+  src/browse/signin_screen.cpp
+  src/browse/downloads_screen.cpp
+  src/browse/requests_screen.cpp
+  src/browse/seerr_link_screen.cpp
+)
+target_include_directories(matinee_core PUBLIC src)
+
+target_link_libraries(matinee_core PUBLIC
+  matinee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
+  ${CMAKE_DL_LIBS})
+
+set(MATINEE_SOURCES src/main.cpp src/platform/egl_context.cpp)
+set(MATINEE_LIBS matinee_core)
+
+if(MATINEE_DESKTOP)
+  pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+  # Also provides --headless (offscreen through EGL, for scripted runs).
+  list(APPEND MATINEE_SOURCES src/platform/desktop/desktop_frontend.cpp)
+  list(APPEND MATINEE_LIBS PkgConfig::SDL3)
+endif()
+
+if(MATINEE_XR)
+  pkg_check_modules(OPENXR REQUIRED IMPORTED_TARGET openxr)
+  list(APPEND MATINEE_SOURCES
+    src/platform/xr/xr_frontend.cpp
+    src/platform/xr/egl_binding.cpp)
+  list(APPEND MATINEE_LIBS PkgConfig::OPENXR)
+endif()
+
+add_executable(matinee ${MATINEE_SOURCES})
+target_link_libraries(matinee PRIVATE ${MATINEE_LIBS})
+target_compile_definitions(matinee PRIVATE
+  MATINEE_HAS_DESKTOP=$<BOOL:${MATINEE_DESKTOP}>
+  MATINEE_HAS_XR=$<BOOL:${MATINEE_XR}>)
+
+install(TARGETS matinee RUNTIME DESTINATION bin)
+install(DIRECTORY assets/ DESTINATION share/matinee)
+
+if(MATINEE_TESTS)
+  enable_testing()
+  add_executable(matinee_tests tests/tests.cpp)
+  target_link_libraries(matinee_tests PRIVATE matinee_core)
+  add_test(NAME matinee_tests COMMAND matinee_tests)
+endif()

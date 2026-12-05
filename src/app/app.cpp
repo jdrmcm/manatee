@@ -1,0 +1,1807 @@
+#include "app/app.h"
+
+#include <chrono>
+#include <cmath>
+
+#include "browse/cards.h"
+#include "browse/screens.h"
+#include "core/log.h"
+#include "core/paths.h"
+#include "gfx/png_writer.h"
+#include "video/decode_policy.h"
+#include "video/mpv_backend.h"
+
+namespace mt {
+
+namespace {
+
+constexpr float kPxPerDegree = 26.0f;     // UI texel density at the panel
+constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
+constexpr double kCursorIdle = 1.6;       // cursor and handles fade after this
+constexpr float kClickSlopDeg = 1.2f;     // select-drag beyond this moves the screen
+constexpr float kStickThreshold = 0.6f;
+constexpr double kStickFirstRepeat = 0.38, kStickRepeat = 0.14;
+constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt shows
+constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
+constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
+constexpr float kStickScroll = 1400.0f;   // browser pixels per second at full stick
+constexpr float kPlaneAimTilt = 30.0f;    // degrees the ray tilts up in plane mode
+constexpr float kFollowGlide = 2.2f;      // seconds for the screen to come back in plane mode
+
+float smoothK(float dt, float tau) { return 1.0f - std::exp(-dt / tau); }
+
+float angleBetween(Vec3 a, Vec3 b) {
+  return degrees(std::acos(clampf(dot(normalize(a), normalize(b)), -1, 1)));
+}
+
+double nowMs() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+bool scrollAt(ui::Node& n, Vec2 px, Vec2 delta) {
+  if (!n.visible || !n.frame.contains(px)) return false;
+  for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
+    if (scrollAt(**it, px, delta)) return true;
+  return n.scrollBy(delta);
+}
+
+}  // namespace
+
+App::App() = default;
+App::~App() { shutdown(); }
+
+bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc)(const char*),
+               std::function<void()> wake) {
+  opts_ = opts;
+  surfaces_ = surfaces;
+  if (!fonts_.init()) return false;
+  if (!painter_.init(&fonts_)) return false;
+
+  std::string dir = opts.configDir.empty() ? configDir() : opts.configDir;
+  ensureDir(dir);
+  configPath_ = dir + "/settings.conf";
+  config_.load(configPath_);
+  placement_.load(config_);
+  curve_.snap(placement_.curved ? 1.f : 0.f);
+  planeMode_ = config_.getBool("plane.on", false);
+  followOn_ = config_.getBool("plane.follow", true);
+  stab_.setPlaneMode(planeMode_);
+  {
+    std::string e = config_.getString("view.env", "void");
+    env_ = e == "cinema" ? Environment::Cinema : e == "passthrough" ? Environment::Passthrough : Environment::Void;
+  }
+  brightness_ = clampf(config_.getFloat("view.brightness", 1.0f), 0.3f, 1.0f);
+  night_ = config_.getBool("view.night", false);
+  passthroughAvailable_ = surfaces_->supportsPassthrough();
+  if (!tintPass_.init() || !screenLight_.init()) return false;
+  mainQueue_.setWake(wake);
+
+  VideoOptions vo = opts.video;
+  if (vo.hwdec.empty()) vo.hwdec = config_.getString("video.hwdec", "");
+  if (vo.hwdec.empty()) {
+    vo.hwdec = defaultHwdec();
+    vo.autoHwdec = true;
+  }
+  LOGI("hwdec %s%s", vo.hwdec.c_str(), vo.autoHwdec ? " (decode policy on)" : "");
+  video_ = std::make_unique<MpvBackend>();
+  if (!video_->init(vo, getProc, std::move(wake))) {
+    LOGE("video backend failed to start");
+    return false;
+  }
+  video_->setSubtitleScale(config_.getFloat("subs.scale", 1.0f));
+  subPosUser_ = std::clamp(config_.getInt("subs.pos", 100), 50, 100);
+
+  PlayerActions a;
+  a.togglePause = [this] {
+    const PlayerState& s = video_->state();
+    if (s.ended) video_->seek(0, true);
+    video_->setPaused(!(s.paused || s.ended) ? true : false);
+  };
+  a.skip = [this](double d) { video_->seekRelative(d); };
+  a.seek = [this](double t, bool final) { video_->seek(t, final); };
+  a.selectAudio = [this](int64_t id) { video_->setAudioTrack(id); };
+  a.selectSubtitle = [this](int64_t id) { video_->setSubtitleTrack(id); };
+  a.subtitleScale = [this](double d) {
+    double v = clampf(float(video_->state().subScale + d), 0.5f, 2.5f);
+    video_->setSubtitleScale(v);
+    config_.setFloat("subs.scale", float(v));
+    configDirty_ = true;
+  };
+  a.subtitlePosition = [this](int d) {
+    subPosUser_ = std::clamp(subPosUser_ + d, 50, 100);
+    config_.setInt("subs.pos", subPosUser_);
+    configDirty_ = true;
+  };
+  a.preset = [this](Preset p) { applyPreset(p); };
+  a.toggleCurve = [this] { toggleCurve(); };
+  a.recenter = [this] { recenter(); };
+  a.playNext = [this] { mainQueue_.post([this] { playNext(); }); };
+  a.dismissUpNext = [this] {
+    upNextDismissed_ = true;
+    showUpNext(false);
+  };
+  a.adjust = [this] { toggleAdjust(); };
+  a.environment = [this](Environment e) { setEnvironment(e); };
+  a.brightness = [this](int d) { stepBrightness(d); };
+  a.toggleNight = [this] { setNight(!night_); };
+  a.togglePeek = [this] { togglePeek(); };
+  a.togglePlane = [this] { setPlaneMode(!planeMode_); };
+  a.toggleFollow = [this] { setFollow(!followOn_); };
+  a.back = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Back) : handleBrowseKey(NavKey::Back); }); };
+  a.menu = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Menu) : handleBrowseKey(NavKey::Menu); }); };
+  ui_ = std::make_unique<PlayerUI>(std::move(a));
+  ui_->audioButton()->onActivate = [this] {
+    ui_->openPicker(PlayerUI::Picker::Audio, video_->state(), focus_, routers(), fonts_);
+  };
+  ui_->subsButton()->onActivate = [this] {
+    ui_->openPicker(PlayerUI::Picker::Subtitles, video_->state(), focus_, routers(), fonts_);
+  };
+  ui_->scrub()->previewProvider = [this](double t, ui::Preview& out) { return previewAt(t, out); };
+
+  for (auto& p : pointers_) {
+    p.router.onClick = [this](ui::Node* n) {
+      touchActivity();
+      n->activate();
+    };
+    // Hover moves focus when the ray moves, not when content moves under a
+    // still ray (focus would chase the items passing by, and revealing them
+    // would drag the page along).
+    p.router.onHover = [this, &p](ui::Node* n) {
+      if (p.moved && time_ >= hoverHoldUntil_) focus_.setFocus(n);
+    };
+  }
+
+  auto surface = [&](ui::Panel& p, const char* name) {
+    return surfaces_->createSurface(p.width, p.height, false, name);
+  };
+  controlsH_ = panels_.add(&ui_->controls, surface(ui_->controls, "controls"), [this] { return ui_->controlsBox(); });
+  quickH_ = panels_.add(&ui_->quickBar, surface(ui_->quickBar, "quickbar"), [this] { return ui_->quickBox(); });
+  pickerH_ = panels_.add(&ui_->picker, surface(ui_->picker, "picker"), [this] { return ui_->pickerBox(); }, true);
+  upNextH_ = panels_.add(&ui_->upNext, surface(ui_->upNext, "upnext"), [this] { return ui_->upNextBox(); });
+  dockH_ = panels_.add(&ui_->dock, surface(ui_->dock, "dock"), [this] { return ui_->dockBox(); });
+  badgeH_ = panels_.add(&ui_->badge, surface(ui_->badge, "badge"), [this] { return ui_->badgeButton(); });
+
+  // Library: network, caches, session.
+  if (opts.offline) {
+    auto b = std::make_unique<net::BlockedTransport>();
+    blocked_ = b.get();
+    transport_ = std::move(b);
+  } else {
+    transport_ = std::make_unique<net::CurlTransport>();
+  }
+  images_ = std::make_unique<media::ImageLoader>(transport_.get(), &mainQueue_);
+  textures_ = std::make_unique<TextureCache>(images_.get());
+  TextureCache::setInstance(textures_.get());
+  deviceId_ = media::deviceIdFor(dir + "/device-id");
+  sessionPath_ = dir + "/session.json";
+  seerrPath_ = dir + "/seerr.json";
+  cacheRoot_ = !opts.cacheDir.empty()     ? opts.cacheDir
+               : !opts.configDir.empty() ? opts.configDir + "/cache"
+                                         : cacheDir();
+  dataRoot_ = !opts.configDir.empty() ? opts.configDir + "/data" : dataDir();
+  volumeSource_ = std::make_unique<media::SystemVolumes>();
+  volumes_ = std::make_unique<media::VolumeList>(volumeSource_.get(), dataRoot_ + "/downloads");
+  media::Session session;
+  if (!opts.devSession.empty()) {
+    devSession_ = media::loadDevSession(opts.devSession, session);
+    if (!devSession_) LOGW("development session file not usable");
+  } else {
+    media::loadSession(sessionPath_, session);
+  }
+  browser_ = std::make_unique<browse::Browser>(this, &focus_);
+  ensureBrowserSurface();
+  // The last library used, for opening its downloads with no session.
+  std::string lastKey = config_.getString("library.key");
+  if (session.valid()) {
+    openRepository(session);
+    browser_->showHome();
+  } else if (!lastKey.empty()) {
+    openRepository({}, lastKey);
+    if (repo_->hasDownloads()) {
+      browser_->showHome();
+    } else {
+      repo_.reset();
+      store_.close();
+      browser_->showSignIn();
+    }
+  } else {
+    browser_->showSignIn();
+  }
+
+  shownPlacement_ = placement_;
+  std::string media = opts.resume.media.empty() ? opts.media : opts.resume.media;
+  if (!media.empty()) {
+    mode_ = Mode::Play;
+    video_->load(media, opts.resume.valid() ? opts.resume.position : opts.start);
+    if (opts.resume.valid()) {
+      pauseOnLoad_ = true;
+      LOGI("resume %s at %.1f s", media.c_str(), opts.resume.position);
+    }
+    if (opts.showControlsAtStart || opts.resume.valid()) showControls(true);
+    focus_.setFocus(ui_->playButton());
+  } else if (!opts.resume.itemId.empty() && repo_) {
+    // Open the item again where it was, paused.
+    resumeAt_ = opts.resume.position;
+    pauseOnLoad_ = true;
+    LOGI("resume item at %.1f s", resumeAt_);
+    scriptOpen(opts.resume.itemId, true);
+  }
+  return true;
+}
+
+void App::shutdown() {
+  if (!video_) return;
+  if (playback_) {
+    playback_->stop(video_->state().position);
+    playback_.reset();
+  }
+  if (repo_) repo_->flush(2000);  // let the stop report out
+  saveConfig();
+  browser_.reset();
+  repo_.reset();
+  if (blocked_) LOGI("OFFLINE network requests refused: %d", blocked_->refused());
+  textures_.reset();
+  images_.reset();
+  store_.close();
+  stopTrace();
+  screenLight_.destroy();
+  video_->shutdown();
+  screenSurface_.reset();
+  browserSurface_.reset();
+  panels_.clear();
+  video_.reset();
+}
+
+void App::saveConfig() {
+  placement_.save(config_);
+  config_.setBool("plane.on", planeMode_);
+  config_.setBool("plane.follow", followOn_);
+  config_.set("view.env", env_ == Environment::Cinema        ? "cinema"
+                          : env_ == Environment::Passthrough ? "passthrough"
+                                                             : "void");
+  config_.setFloat("view.brightness", brightness_);
+  config_.setBool("view.night", night_);
+  if (!config_.save(configPath_)) LOGW("could not save %s", configPath_.c_str());
+  configDirty_ = false;
+}
+
+std::vector<ui::PointerRouter*> App::routers() {
+  std::vector<ui::PointerRouter*> r;
+  for (auto& p : pointers_) r.push_back(&p.router);
+  return r;
+}
+
+void App::applyPreset(Preset p) {
+  placement_ = presetPlacement(p, placement_.curved);
+  activePreset_ = int(p);
+  configDirty_ = true;
+  touchActivity();
+}
+
+void App::toggleCurve() {
+  placement_.curved = !placement_.curved;
+  configDirty_ = true;
+  touchActivity();
+}
+
+void App::recenter() {
+  anchorTarget_ = anchorFromHead(head_);
+  anchorTau_ = 0.12f;
+  glideT_ = -1;
+  follow_.reset();
+  touchActivity();
+}
+
+void App::showControls(bool show) {
+  if (show) touchActivity();
+  if (show == controlsShown_) return;
+  controlsShown_ = show;
+  if (!show) {
+    ui_->closePicker(focus_, routers());
+    // With the controls gone, Accept should take the Up Next prompt.
+    if (upNextShown_ && mode_ == Mode::Play) focus_.setFocus(ui_->upNextPlay());
+  } else if (mode_ == Mode::Play && (!focus_.focused() || !focus_.reachable(focus_.focused()) ||
+                                     (upNextShown_ && focus_.focused() == ui_->upNextPlay()))) {
+    focus_.setFocus(ui_->playButton());
+  }
+}
+
+bool App::wantsText() const { return mode_ == Mode::Browse && browser_ && browser_->wantsText(); }
+
+bool App::idle() const {
+  return !animating_ && mainQueue_.empty() && (!textures_ || !textures_->busy()) && (!repo_ || !repo_->busy());
+}
+
+// ---------------------------------------------------------------- comfort
+
+void App::setPlaneMode(bool on) {
+  if (on == planeMode_) return;
+  planeMode_ = on;
+  stab_.setPlaneMode(on);
+  follow_.reset();
+  configDirty_ = true;
+  touchActivity();
+  LOGI("plane mode %s", on ? "on" : "off");
+}
+
+void App::setFollow(bool on) {
+  if (on == followOn_) return;
+  followOn_ = on;
+  follow_.reset();
+  configDirty_ = true;
+  touchActivity();
+}
+
+void App::setEnvironment(Environment e) {
+  if (e == Environment::Passthrough && !passthroughAvailable_) return;
+  env_ = e;
+  configDirty_ = true;
+  touchActivity();
+}
+
+void App::stepBrightness(int steps) {
+  float b = clampf(std::round((brightness_ + steps * 0.1f) * 10) / 10, 0.3f, 1.0f);
+  if (b == brightness_) return;
+  brightness_ = b;
+  configDirty_ = true;
+  markSurfacesDirty();
+  touchActivity();
+}
+
+void App::setNight(bool on) {
+  if (on == night_) return;
+  night_ = on;
+  configDirty_ = true;
+  markSurfacesDirty();
+  touchActivity();
+}
+
+// The quick bar while browsing takes focus, so stick users land on it, and
+// gives it back to the page when it closes.
+void App::setQuickBar(bool show) {
+  if (show == quickShown_) return;
+  quickShown_ = show;
+  touchActivity();
+  if (show) {
+    ui::Node* f = focus_.focused();
+    for (ui::Node* n = f; n; n = n->parent)
+      if (n == &browser_->panel.root && browser_->top()) browser_->top()->savedFocus = f;
+    quickH_->focusable = true;
+    updateFocusScopes();
+    focus_.setFocus(ui_->centerButton());
+  } else {
+    adjusting_ = false;
+    focus_.forgetWithin(&ui_->quickBar.root);
+    browser_->restoreFocus();
+  }
+}
+
+void App::toggleAdjust() {
+  adjusting_ = !adjusting_;
+  touchActivity();
+}
+
+void App::togglePeek() {
+  if (!passthroughAvailable_) return;
+  peekToggle_ = !peekToggle_;
+  touchActivity();
+}
+
+Vec3 App::tint() const {
+  // Night keeps red, trims green and more blue (linear light).
+  Vec3 t = night_ ? Vec3{1.0f, 0.80f, 0.58f} : Vec3{1, 1, 1};
+  return t * brightness_;
+}
+
+void App::markSurfacesDirty() {
+  forceVideoRender_ = true;
+  if (browser_) browser_->panel.root.dirty = true;
+  for (auto& h : panels_.all()) h->panel->root.dirty = true;
+}
+
+void App::setDisplayRate(double hz) {
+  if (video_) video_->setDisplayFps(hz);
+}
+
+void App::setLifecycle(Lifecycle l) {
+  if (l == lifecycle_) return;
+  LOGI("lifecycle %s", l == Lifecycle::Focused ? "focused" : l == Lifecycle::Visible ? "visible" : "hidden");
+  Lifecycle was = lifecycle_;
+  lifecycle_ = l;
+  if (l == Lifecycle::Hidden && video_) {
+    // Asleep: pause and save the position now; the loop may not run again
+    // for a long time.
+    const PlayerState& st = video_->state();
+    if (st.loaded && !st.paused) video_->setPaused(true);
+    if (playback_) playback_->update(time_, st.loaded, st.position, st.duration, true, st.ended);
+    if (configDirty_) saveConfig();
+  }
+  if (was == Lifecycle::Hidden && mode_ == Mode::Play) showControls(true);  // awake, paused, controls up
+  for (auto& p : pointers_) p.router.cancel();
+  peekHeld_ = false;
+}
+
+ResumeState App::suspend() {
+  ResumeState r;
+  setLifecycle(Lifecycle::Hidden);
+  if (mode_ == Mode::Play || mode_ == Mode::Starting) {
+    double pos = video_->state().position;
+    if (playback_) {
+      r.itemId = playback_->playable().item.id;
+      r.position = pos;
+    } else if (!opts_.media.empty()) {
+      r.media = opts_.media;
+      r.position = pos;
+    }
+  }
+  return r;
+}
+
+void App::printView() {
+  std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d follows=%d "
+              "fallback=%d trusted=%d jumps=%d peek=%d lifecycle=%d paused=%d\n",
+              env_ == Environment::Cinema ? "cinema" : env_ == Environment::Passthrough ? "passthrough" : "void",
+              passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_), follows_,
+              int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(), int(peekToggle_),
+              int(lifecycle_), int(video_->state().paused));
+  std::fflush(stdout);
+}
+
+bool App::startTrace(const std::string& path) {
+  stopTrace();
+  trace_ = std::fopen(path.c_str(), "w");
+  if (!trace_) return false;
+  std::fprintf(trace_,
+               "t,raw_x,raw_y,raw_z,raw_yaw,pos_valid,pos_tracked,head_x,head_y,head_z,head_yaw,off_x,off_y,off_z,"
+               "screen_eye_x,screen_eye_y,screen_eye_z,anchor_yaw,plane,fallback\n");
+  return true;
+}
+
+void App::stopTrace() {
+  if (trace_) std::fclose(trace_);
+  trace_ = nullptr;
+}
+
+void App::writeTrace(const InputFrame& in) {
+  if (!trace_) return;
+  // Where the screen center is relative to the head the runtime draws from.
+  const Pose& rt = stab_.runtimeHead();
+  Vec3 eye = rt.inverseTransform(geom_.pose.position + offset_);
+  auto yawDeg = [](const Quat& q) { return degrees(yawOf(q.rotate({0, 0, -1}))); };
+  std::fprintf(trace_, "%.4f,%.4f,%.4f,%.4f,%.2f,%d,%d,%.4f,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.2f,%d,%d\n",
+               time_, in.head.position.x, in.head.position.y, in.head.position.z, yawDeg(in.head.orientation),
+               int(in.headPositionValid), int(in.headPositionTracked), head_.position.x, head_.position.y,
+               head_.position.z, yawDeg(head_.orientation), offset_.x, offset_.y, offset_.z, eye.x, eye.y, eye.z,
+               yawDeg(anchor_.orientation), int(planeMode_), int(stab_.fallback()));
+}
+
+void App::updateTracking(const InputFrame& in, float dt) {
+  TrackedPose tp;
+  tp.pose = in.head;
+  tp.orientationValid = in.headOrientationValid;
+  tp.positionValid = in.headPositionValid;
+  tp.orientationTracked = in.headOrientationTracked;
+  tp.positionTracked = in.headPositionTracked;
+  bool fallbackWas = stab_.fallback();
+  stab_.update(tp, dt);
+  head_ = stab_.head();
+  offset_ = stab_.offset();
+  if (stab_.fallback() != fallbackWas)
+    LOGI("position tracking %s", stab_.fallback() ? "lost: orientation only" : "back");
+
+  // Plane mode: bring the screen back after the vehicle turns.
+  if (planeMode_ && followOn_ && anchorValid_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed)) {
+    float headYaw = yawOf(head_.forward());
+    float anchorYaw = yawOf(anchorTarget_.forward());
+    if (std::fabs(head_.forward().y) < 0.8f && follow_.update(headYaw, anchorYaw, dt)) {
+      // An eased glide (slow start, slow end) rather than a chase.
+      glideFrom_ = anchor_;
+      anchorTarget_ = anchorFromHead(head_);
+      glideT_ = 0;
+      ++follows_;
+      LOGI("plane mode: screen follows (%.0f degrees)", degrees(follow_.offCenter()));
+    }
+  }
+}
+
+void App::adjustScreen(Vec2 stick, float dt) {
+  // Up pushes away, down pulls in; right grows, left shrinks. Both scale
+  // exponentially, so it feels the same near and far.
+  if (std::fabs(stick.x) < 0.15f) stick.x = 0;
+  if (std::fabs(stick.y) < 0.15f) stick.y = 0;
+  if (stick.x == 0 && stick.y == 0) return;
+  float d = length(placement_.center);
+  float nd = clampf(d * std::exp(stick.y * dt * 1.2f), ScreenManipulator::kMinDistance, ScreenManipulator::kMaxDistance);
+  placement_.center = normalize(placement_.center) * nd;
+  placement_.width =
+      clampf(placement_.width * std::exp(stick.x * dt * 1.0f), ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
+  activePreset_ = -1;
+  configDirty_ = true;
+  touchActivity();
+}
+
+// ---------------------------------------------------------------- library
+
+void App::openRepository(const media::Session& s, const std::string& key) {
+  repo_.reset();
+  store_.close();
+  session_ = s;
+  std::string k = s.valid() ? s.cacheKey() : key;
+  std::string dir = cacheRoot_ + "/" + k;
+  ensureDir(dir);
+  store_.open(dir + "/meta.db");
+  images_->setDiskDir(dir + "/images");
+  media::LibraryRepository::Options o;
+  o.session = s;
+  o.networkAllowed = !opts_.offline;
+  o.artDir = dir + "/offline-art";
+  o.folderPrefix = k;
+  o.volume = config_.getString("downloads.volume", media::VolumeList::kInternal);
+  o.prefs.language = config_.getString("subs.lang");
+  o.prefs.mode = config_.getString("subs.mode");
+  // Seerr: the development file's session if it has one, else the saved
+  // one if it belongs to this Jellyfin user.
+  devSeerr_ = false;
+  if (s.valid()) {
+    media::SeerrSession seerr;
+    if (devSession_ && media::loadDevSeerr(opts_.devSession, seerr)) {
+      devSeerr_ = true;
+      o.seerr = seerr;
+    } else if (media::loadSeerrSession(seerrPath_, seerr) &&
+               (seerr.jellyfinUserId.empty() || seerr.jellyfinUserId == s.userId)) {
+      o.seerr = seerr;
+    }
+  }
+  repo_ = std::make_unique<media::LibraryRepository>(o, &store_, transport_.get(), &mainQueue_, volumes_.get());
+  repo_->onPrefs = [this](const media::SubtitlePrefs& p) {
+    if (config_.getString("subs.lang") == p.language && config_.getString("subs.mode") == p.mode) return;
+    config_.set("subs.lang", p.language);
+    config_.set("subs.mode", p.mode);
+    configDirty_ = true;
+  };
+  repo_->onVolumeChange = [this](const std::string& id) {
+    config_.set("downloads.volume", id);
+    configDirty_ = true;
+  };
+  repo_->onModeChange = [this] { repositoryModeChanged(); };
+  repo_->onSeerrSession = [this](const media::SeerrSession* fresh) {
+    if (devSeerr_) return;  // the development file is never written
+    if (fresh) {
+      if (!media::saveSeerrSession(seerrPath_, *fresh)) LOGW("could not save the Seerr session");
+    } else {
+      LOGW("seerr: signed out; link again from Requests");
+      media::removeSession(seerrPath_);
+    }
+  };
+  if (s.valid() && config_.getString("library.key") != k) {
+    config_.set("library.key", k);
+    configDirty_ = true;
+  }
+  repo_->start();
+}
+
+void App::repositoryModeChanged() {
+  // A session that expired with nothing downloaded: back to sign-in.
+  if (repo_ && !repo_->signedIn() && !repo_->hasDownloads() && !repo_->offline()) {
+    LOGW("signed out by the server");
+    browser_->showSignIn();
+  }
+}
+
+void App::signedIn(const media::Session& s) {
+  // The sign-in screen runs this from its own callback: finish next frame.
+  mainQueue_.post([this, s] {
+    if (!media::saveSession(sessionPath_, s)) LOGW("could not save the session");
+    devSession_ = false;
+    openRepository(s);
+    browser_->showHome();
+    // One step more, seen and accepted once: link Seerr with this session.
+    if (repo_ && !repo_->requestsLinked()) browser_->openLinkSeerr();
+  });
+}
+
+void App::seerrLinked(const media::SeerrSession& s) {
+  mainQueue_.post([this, s] {
+    if (!repo_) return;
+    if (!devSeerr_ && !media::saveSeerrSession(seerrPath_, s)) LOGW("could not save the Seerr session");
+    LOGI("SEERR linked (%s)", s.apiKey.empty() ? "session" : "API key");
+    repo_->setSeerr(&s);
+    browser_->back();
+  });
+}
+
+std::vector<std::string> App::seerrAddresses() const {
+  std::vector<std::string> out;
+  if (devSession_) {
+    std::string dev = media::devSeerrUrl(opts_.devSession);
+    if (!dev.empty()) out.push_back(dev);
+  }
+  media::SeerrSession saved;
+  if (media::loadSeerrSession(seerrPath_, saved)) out.push_back(saved.url);
+  for (auto& u : media::guessSeerrUrls(session_.serverUrl)) out.push_back(u);
+  return out;
+}
+
+void App::signOut() {
+  mainQueue_.post([this] {
+    if (!devSession_) {
+      media::removeSession(sessionPath_);
+      media::removeSession(seerrPath_);  // it belongs to that Jellyfin user
+    }
+    repo_.reset();
+    store_.close();
+    session_ = {};
+    textures_->clear();
+    browser_->showSignIn();
+  });
+}
+
+void App::signIn() {
+  mainQueue_.post([this] { browser_->push(browse::makeSignInScreen(*browser_)); });
+}
+
+void App::scriptDownload(const std::string& id) {
+  if (!repo_) return;
+  auto finished = std::make_shared<bool>(false);
+  repo_->item(id, [this, finished](const media::Result<media::Item>& r) {
+    if (*finished || !r.ok) return;
+    if (!r.final && !repo_->canDownload()) return;  // wait for the fresh copy
+    *finished = true;
+    LOGI("script: download %s", r.value.name.c_str());
+    repo_->download(r.value);
+  });
+}
+
+bool App::downloadsIdle() const {
+  if (!repo_) return true;
+  for (auto& e : repo_->downloadEntries())
+    if (e.state == media::DownloadState::Queued || e.state == media::DownloadState::Downloading) return false;
+  return true;
+}
+
+void App::play(const media::Item& item, bool fromStart) {
+  if (!repo_ || mode_ != Mode::Browse || !media::isPlayable(item)) return;
+  pendingPlay_ = item.id;
+  pendingFromStart_ = fromStart;
+  mode_ = Mode::Starting;
+  startingSince_ = time_;
+  quickShown_ = false;
+  browser_->setLoading(true);
+  browser_->setBlackout(0.92f);
+  std::string id = item.id;
+  repo_->playable(item, [this, id](const media::Result<media::Playable>& r) {
+    if (pendingPlay_ != id || mode_ != Mode::Starting) return;
+    if (!r.ok) {
+      LOGW("cannot play: %s", r.error.c_str());
+      stopPlayback();
+      return;
+    }
+    media::Playable p = r.value;
+    if (pendingFromStart_) p.startPosition = 0;
+    if (resumeAt_ >= 0) {
+      p.startPosition = resumeAt_;
+      resumeAt_ = -1;
+    }
+    startPlayback(std::move(p));
+  });
+}
+
+bool App::saveScreen(const std::string& path) {
+  Surface* s = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
+  if (!s || !s->sampleTexture()) return false;
+  const RenderTarget& t = s->begin();
+  int w = t.width(), h = t.height();
+  std::vector<uint8_t> px(size_t(w) * h * 4), flipped(px.size());
+  glBindFramebuffer(GL_FRAMEBUFFER, t.fbo());
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  s->end();
+  for (int y = 0; y < h; ++y)
+    std::copy_n(&px[size_t(h - 1 - y) * w * 4], size_t(w) * 4, &flipped[size_t(y) * w * 4]);
+  for (size_t i = 3; i < flipped.size(); i += 4) flipped[i] = 255;
+  bool ok = writePng(path, w, h, flipped);
+  if (ok) LOGI("screen shot %s", path.c_str());
+  return ok;
+}
+
+void App::scriptOpen(const std::string& id, bool playIt) {
+  if (!repo_) return;
+  auto finished = std::make_shared<bool>(false);
+  repo_->item(id, [this, playIt, finished](const media::Result<media::Item>& r) {
+    if (*finished || !r.ok) return;
+    // The first answer (cached or fresh) is enough.
+    *finished = true;
+    if (playIt)
+      play(r.value, false);
+    else
+      browser_->openItem(r.value);
+  });
+}
+
+void App::startPlayback(media::Playable p) {
+  if (playback_) playback_->stop(video_->state().position);
+  LoadOptions lo;
+  lo.headers = p.headers;
+  for (size_t i = 0; i < p.subtitles.size(); ++i) {
+    const auto& s = p.subtitles[i];
+    lo.subtitles.push_back({s.url, s.title.empty() ? s.language : s.title, s.language, int(i) == p.selectSubtitle});
+  }
+  lo.subtitleLanguage = p.subtitleLanguage;
+  lo.subtitlesOff = p.subtitlesOff;
+  video_->load(p.url, p.startPosition, lo);
+  LOGI("%s, %zu external subtitles (on: %d), start %.0f s", p.local ? "local file" : "direct play",
+       p.subtitles.size(), p.selectSubtitle, p.startPosition);
+  hasNext_ = false;
+  upNextDismissed_ = false;
+  endedAt_ = -1;
+  showUpNext(false);
+  videoFrameShown_ = mode_ == Mode::Play;
+  media::Item item = p.item;
+  playback_ = std::make_unique<media::PlaybackSession>(repo_.get(), std::move(p));
+  if (item.kind == media::ItemKind::Episode && repo_) {
+    std::string id = item.id;
+    repo_->nextEpisode(item, [this, id](const media::Result<media::Item>& r) {
+      if (!r.ok || !playback_ || playback_->playable().item.id != id) return;
+      nextItem_ = r.value;
+      hasNext_ = true;
+      std::string code = media::episodeCode(nextItem_);
+      ui_->setUpNext(nextItem_.name, code.empty() ? nextItem_.seriesName : nextItem_.seriesName + "  \xC2\xB7  " + code,
+                     repo_->image(nextItem_.primary.valid() ? nextItem_.primary : nextItem_.thumb, 320));
+    });
+  }
+}
+
+void App::stopPlayback() {
+  if (playback_) {
+    playback_->stop(video_->state().position);
+    playback_.reset();
+  }
+  video_->stop();
+  pendingPlay_.clear();
+  hasNext_ = false;
+  showUpNext(false);
+  ui_->closePicker(focus_, routers());
+  showControls(false);
+  mode_ = Mode::Browse;
+  aspect_ = 16.f / 9.f;
+  browser_->setLoading(false);
+  browser_->setBlackout(1, true);
+  browser_->setBlackout(0);
+  focus_.setFocus(nullptr);
+  browser_->restoreFocus();
+}
+
+void App::playNext() {
+  if (!hasNext_ || !repo_) return;
+  media::Item next = nextItem_;
+  hasNext_ = false;
+  showUpNext(false);
+  if (playback_) playback_->stop(video_->state().position);
+  std::string id = next.id;
+  pendingPlay_ = id;
+  repo_->playable(next, [this, id](const media::Result<media::Playable>& r) {
+    if (pendingPlay_ != id || mode_ != Mode::Play) return;
+    if (!r.ok) {
+      LOGW("cannot play the next episode: %s", r.error.c_str());
+      return;
+    }
+    startPlayback(r.value);
+    showControls(true);
+  });
+}
+
+void App::showUpNext(bool show) {
+  if (show == upNextShown_) return;
+  upNextShown_ = show;
+  ui_->upNext.root.setVisible(show);
+  ui_->setUpNextCountdown(-1);
+  upNextH_->focusable = show && mode_ == Mode::Play;
+  updateFocusScopes();
+  if (show && !controlsShown_) focus_.setFocus(ui_->upNextPlay());
+  if (!show) {
+    focus_.forgetWithin(&ui_->upNext.root);
+    for (auto& p : pointers_) p.router.forgetWithin(&ui_->upNext.root);
+    if (mode_ == Mode::Play && !focus_.focused()) focus_.setFocus(ui_->playButton());
+  }
+}
+
+void App::updatePlayback(float dt) {
+  const PlayerState& st = video_->state();
+  if (playback_) playback_->update(time_, st.loaded, st.position, st.duration, st.paused, st.ended);
+  if (mode_ != Mode::Play) return;
+  if (hasNext_ && !upNextDismissed_ && !upNextShown_ && st.loaded && st.duration > 0) {
+    double remaining = st.duration - st.position;
+    double lead = upNextLead(st.chapters, st.duration, kUpNextLead);
+    if (st.ended || (remaining <= lead && st.position > st.duration * 0.5)) showUpNext(true);
+  }
+  if (st.ended && endedAt_ < 0) endedAt_ = time_;
+  if (!st.ended) endedAt_ = -1;
+  if (upNextShown_ && endedAt_ >= 0) {
+    float k = float((time_ - endedAt_) / kAutoplayDelay);
+    ui_->setUpNextCountdown(k);
+    if (k >= 1) playNext();
+  } else if (upNextShown_) {
+    ui_->setUpNextCountdown(-1);
+  }
+}
+
+bool App::previewAt(double t, ui::Preview& out) {
+  if (!playback_ || !repo_ || !textures_) return false;
+  const media::Playable& p = playback_->playable();
+  const media::TrickplayInfo& tp = p.trickplay;
+  if (!tp.valid()) return false;
+  int idx = int(t / tp.interval);
+  if (tp.count > 0) idx = std::min(idx, tp.count - 1);
+  int per = tp.tileColumns * tp.tileRows;
+  int tile = idx / per, in = idx % per;
+  const CachedTexture* tex = textures_->get(repo_->trickplayTile(p, tile));
+  if (!tex || tex->width <= 0 || tex->height <= 0) return false;
+  int col = in % tp.tileColumns, row = in / tp.tileColumns;
+  float tw = float(tex->width), th = float(tex->height);
+  out.texture = tex->id;
+  out.width = tp.width;
+  out.height = tp.height;
+  out.uv = {col * tp.width / tw, row * tp.height / th, tp.width / tw, tp.height / th};
+  return true;
+}
+
+// ---------------------------------------------------------------- surfaces
+
+void App::ensureScreenSurface() {
+  const PlayerState& s = video_->state();
+  int w = s.videoWidth > 0 ? s.videoWidth : 1920;
+  int h = s.videoHeight > 0 ? s.videoHeight : 1080;
+  // Cap at 4K-ish; mpv scales larger sources down with good filtering.
+  if (w > 3840) {
+    h = int(std::lround(h * 3840.0 / w));
+    w = 3840;
+  }
+  bool sampled = placement_.curved || curve_.value > 0.001f ? !surfaces_->supportsCylinderLayers() : false;
+  if (screenSurface_ && screenSurface_->width == w && screenSurface_->height == h && screenSampled_ == sampled)
+    return;
+  screenSurface_ = surfaces_->createSurface(w, h, sampled, "screen");
+  screenSampled_ = sampled;
+  forceVideoRender_ = true;
+  LOGI("screen surface %dx%d%s", w, h, sampled ? " (drawn in projection)" : "");
+}
+
+void App::ensureBrowserSurface() {
+  bool sampled = placement_.curved || curve_.value > 0.001f ? !surfaces_->supportsCylinderLayers() : false;
+  if (browserSurface_ && browserSampled_ == sampled) return;
+  browserSurface_ = surfaces_->createSurface(browse::Browser::kWidth, browse::Browser::kHeight, sampled, "browser");
+  browserSampled_ = sampled;
+  browser_->panel.root.dirty = true;
+}
+
+Vec2 App::browserPx(Vec2 local) const {
+  return {(local.x / geom_.width + 0.5f) * browse::Browser::kWidth,
+          (0.5f - local.y / geom_.height) * browse::Browser::kHeight};
+}
+
+bool App::scrollBrowserAt(Vec2 px, Vec2 delta) {
+  ui::Node* root = browser_->focusRoot();
+  return root && scrollAt(*root, px, delta);
+}
+
+// ---------------------------------------------------------------- frame
+
+void App::update(const InputFrame& in) {
+  double workStart = nowMs();
+  float dt = clampf(in.dt, 0.0f, 0.1f);
+  time_ = in.time;
+  updateTracking(in, dt);
+  // Input in the app's world: rays move by the tracking offset, controller
+  // rays tilt up in plane mode (aim from the lap) and are smoothed. Nothing
+  // reaches the UI while the app is not focused.
+  InputFrame inx = in;
+  if (lifecycle_ != Lifecycle::Focused) {
+    inx.keys.clear();
+    inx.text.clear();
+    inx.navStick = {};
+    inx.peek = false;
+    for (auto& p : inx.pointers) p.active = false;
+  }
+  for (auto& p : inx.pointers) {
+    if (!p.active) {
+      if (p.id >= 0 && p.id < 3) rayFilters_[p.id].reset();
+      continue;
+    }
+    p.ray.origin = p.ray.origin - offset_;
+    if (p.source == PointerSource::Hand) handsLastSeen_ = time_;
+    if (p.source != PointerSource::Mouse && p.id >= 0 && p.id < 3) {
+      if (planeMode_) p.ray.dir = tiltRay(p.ray.dir, p.right, kPlaneAimTilt);
+      p.ray.dir = rayFilters_[p.id].update(p.ray.dir, dt);
+    }
+  }
+  if (inx.peek != peekHeld_) {
+    peekHeld_ = inx.peek;
+    touchActivity();
+  }
+  video_->poll();
+  mainQueue_.drain();
+  if (textures_) textures_->update(time_);
+  const PlayerState& st = video_->state();
+  bool moving = false;
+
+  if (!anchorValid_) {
+    anchor_ = anchorTarget_ = anchorFromHead(head_);
+    anchorValid_ = true;
+  }
+  if (glideT_ >= 0) {
+    glideT_ = std::min(1.0f, glideT_ + dt / kFollowGlide);
+    float e = glideT_ * glideT_ * (3 - 2 * glideT_);  // smoothstep: gentle start and end
+    anchor_.position = lerp(glideFrom_.position, anchorTarget_.position, e);
+    anchor_.orientation = slerp(glideFrom_.orientation, anchorTarget_.orientation, e);
+    moving = true;
+    if (glideT_ >= 1) glideT_ = -1;
+  } else {
+    float k = smoothK(dt, anchorTau_);
+    const Quat& a = anchor_.orientation;
+    const Quat& b = anchorTarget_.orientation;
+    float qd = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+    Vec3 dp = anchorTarget_.position - anchor_.position;
+    if (length(dp) > 1e-4f || qd < 0.999999f) {
+      anchor_.position = anchor_.position + dp * k;
+      anchor_.orientation = slerp(anchor_.orientation, anchorTarget_.orientation, k);
+      moving = true;
+    } else {
+      anchor_ = anchorTarget_;
+      anchorTau_ = 0.12f;
+    }
+  }
+
+  // Coming back after the session was lost: open paused where it was.
+  if (pauseOnLoad_ && st.loaded && st.duration > 0) {
+    video_->setPaused(true);
+    pauseOnLoad_ = false;
+  }
+
+  // Starting: the browser shows until the first frame of the new file.
+  if (mode_ == Mode::Starting) {
+    if (!st.error.empty() && !pendingPlay_.empty() && playback_) {
+      LOGW("playback failed to start");
+      stopPlayback();
+    } else if (st.loaded && st.videoWidth > 0 && videoFrameShown_) {
+      mode_ = Mode::Play;
+      browser_->setLoading(false);
+      showControls(opts_.showControlsAtStart);
+      focus_.setFocus(ui_->playButton());
+    }
+  }
+
+  if (mode_ == Mode::Play) {
+    if (st.videoAspect > 0.1) aspect_ = float(st.videoAspect);
+  } else {
+    aspect_ = 16.f / 9.f;
+  }
+  curve_.set(placement_.curved ? 1.f : 0.f);
+  moving |= curve_.step(dt);
+  ensureScreenSurface();
+  ensureBrowserSurface();
+
+  // Ease the shown placement toward the target, except while dragging.
+  if (manipPointer_ >= 0) {
+    shownPlacement_ = placement_;
+  } else {
+    float k = smoothK(dt, 0.13f);
+    ScreenPlacement& s = shownPlacement_;
+    Vec3 dc = placement_.center - s.center;
+    float dw = placement_.width - s.width;
+    if (length(dc) > 1e-4f || std::fabs(dw) > 1e-4f) {
+      s.center = s.center + dc * k;
+      s.width += dw * k;
+      s.orientation = slerp(s.orientation, placement_.orientation, k);
+      moving = true;
+    } else {
+      s.center = placement_.center;
+      s.width = placement_.width;
+      s.orientation = placement_.orientation;
+    }
+    s.curved = placement_.curved;
+  }
+  geom_ = ScreenGeometry::make(shownPlacement_, anchor_, aspect_, curve_);
+
+  if (inx.userActive && controlsShown_) touchActivity();
+  layoutPanels();
+  updateFocusScopes();
+  {
+    ViewState v;
+    v.environment = env_;
+    v.passthroughAvailable = passthroughAvailable_;
+    v.brightness = brightness_;
+    v.night = night_;
+    v.peek = peekToggle_;
+    v.plane = planeMode_;
+    v.follow = followOn_;
+    v.adjusting = adjusting_;
+    ui_->sync(st, placement_.curved, activePreset_, v);
+  }
+  for (auto& h : panels_.all())
+    if (h->panel->root.visible) h->panel->update(0, fonts_);
+
+  // Pointers
+  screenHovered_ = false;
+  hoverCorner_ = -1;
+  for (int i = 0; i < 3; ++i) {
+    PointerCtx& ctx = pointers_[i];
+    const PointerState* found = nullptr;
+    for (auto& p : inx.pointers)
+      if (p.id == i) found = &p;
+    if (!found || !found->active) {
+      if (ctx.router.hovered() || ctx.router.pressed()) ctx.router.cancel();
+      if (manipPointer_ == i) {
+        manip_.end();
+        manipPointer_ = -1;
+        configDirty_ = true;
+      }
+      ctx.hasHit = false;
+      ctx.isActive = false;
+      ctx.target = PointerCtx::Target::None;
+      ctx.selectWas = ctx.grabWas = false;
+      ctx.pendingClick = false;
+      ctx.browserPress = false;
+      continue;
+    }
+    handlePointer(*found, ctx, dt);
+    // Moving within the item that is already under the ray focuses it too.
+    ui::Node* h = ctx.router.hovered();
+    if (ctx.moved && h && h != focus_.focused() && time_ >= hoverHoldUntil_ && !ctx.router.pressed()) focus_.setFocus(h);
+  }
+
+  // Typed text goes to the browser's text field.
+  if (!inx.text.empty() && mode_ == Mode::Browse) {
+    std::string run;
+    for (char c : inx.text) {
+      if (c == '\b') {
+        if (!run.empty()) browser_->text(run), run.clear();
+        browser_->erase();
+      } else {
+        run += c;
+      }
+    }
+    if (!run.empty()) browser_->text(run);
+  }
+
+  // Keys, plus thumbstick turned into repeating presses.
+  std::vector<NavKey> keys = inx.keys;
+  {
+    Vec2 s = inx.navStick;
+    // A stick on the hand whose ray is on the library scrolls what is under
+    // the ray, while the cursor shows; otherwise it moves focus.
+    if (int pi = inx.navStickPointer; pi >= 0 && pi < 3 && mode_ == Mode::Browse && !adjusting_) {
+      PointerCtx& pc = pointers_[pi];
+      bool over = pc.hasHit && (pc.target == PointerCtx::Target::Browser || pc.target == PointerCtx::Target::Screen);
+      if (over && time_ - pc.lastMove < kCursorIdle && (std::fabs(s.x) > 0.2f || std::fabs(s.y) > 0.2f)) {
+        auto h = geom_.hit({pc.origin, pc.dir}, 0);
+        if (h && scrollBrowserAt(browserPx(h->local), {s.x * kStickScroll * dt, -s.y * kStickScroll * dt})) {
+          pc.lastMove = time_;  // keep the cursor up while scrolling
+          hoverHoldUntil_ = time_ + 0.3;
+          moving = true;
+          s = {};
+        }
+      }
+    }
+    if (adjusting_) {
+      adjustScreen(s, dt);
+      if (s.x != 0 || s.y != 0) moving = true;
+      s = {};
+    }
+    int dir = -1;
+    if (std::fabs(s.x) > kStickThreshold || std::fabs(s.y) > kStickThreshold)
+      dir = std::fabs(s.x) > std::fabs(s.y) ? (s.x > 0 ? int(NavKey::Right) : int(NavKey::Left))
+                                            : (s.y > 0 ? int(NavKey::Up) : int(NavKey::Down));
+    if (dir != stickDir_) {
+      stickDir_ = dir;
+      if (dir >= 0) {
+        keys.push_back(NavKey(dir));
+        stickNext_ = time_ + kStickFirstRepeat;
+      }
+    } else if (dir >= 0 && time_ >= stickNext_) {
+      keys.push_back(NavKey(dir));
+      stickNext_ = time_ + kStickRepeat;
+    }
+    if (dir >= 0) moving = true;  // keep frames coming for repeats
+  }
+  for (NavKey k : keys) {
+    if (k == NavKey::Peek) {
+      togglePeek();
+      continue;
+    }
+    if (adjusting_) {
+      // Size and distance by steps; any other key ends adjusting.
+      touchActivity();
+      if (k == NavKey::Up || k == NavKey::Down) {
+        adjustScreen({0, k == NavKey::Up ? 1.f : -1.f}, 0.25f);
+        continue;
+      }
+      if (k == NavKey::Left || k == NavKey::Right) {
+        adjustScreen({k == NavKey::Right ? 1.f : -1.f, 0}, 0.25f);
+        continue;
+      }
+      adjusting_ = false;
+      if (k == NavKey::Back || k == NavKey::Accept) continue;
+    }
+    if (mode_ == Mode::Play)
+      handleKey(k);
+    else
+      handleBrowseKey(k);
+  }
+
+  updatePlayback(dt);
+
+  // Auto-hide while playing.
+  if (mode_ == Mode::Play) {
+    bool pointerOnUi = false;
+    for (auto& p : pointers_) pointerOnUi |= p.target == PointerCtx::Target::Panel;
+    if (controlsShown_ && !st.paused && !st.ended && ui_->pickerKind() == PlayerUI::Picker::None &&
+        !pointerOnUi && !ui_->scrub()->dragging() && time_ - lastActivity_ > kControlsTimeout)
+      showControls(false);
+    if (st.paused && !controlsShown_ && lastState_.paused != st.paused) showControls(true);
+  }
+
+  bool barShown = mode_ == Mode::Play ? controlsShown_ : quickShown_;
+  controlsFade_.set(barShown ? 1.f : 0.f);
+  moving |= controlsFade_.step(dt);
+  upNextFade_.set(upNextShown_ && mode_ == Mode::Play ? 1.f : 0.f);
+  moving |= upNextFade_.step(dt);
+  // Hands have no Back or Menu button: a dock shows while hands are in use.
+  dockFade_.set(time_ - handsLastSeen_ < 4.0 ? 1.f : 0.f);
+  moving |= dockFade_.step(dt);
+  badgeFade_.set(stab_.fallback() && !planeMode_ ? 1.f : 0.f);
+  moving |= badgeFade_.step(dt);
+  ui_->dock.setOpacity(ui::ease::outCubic(dockFade_));
+  ui_->badge.setOpacity(ui::ease::outCubic(badgeFade_));
+  float fade = ui::ease::outCubic(controlsFade_);
+  ui_->controls.setOpacity(fade);
+  ui_->quickBar.setOpacity(fade);
+  ui_->picker.setOpacity(fade);
+  ui_->upNext.setOpacity(ui::ease::outCubic(upNextFade_));
+
+  // Lift subtitles above the controls while they show.
+  {
+    int pos = subPosUser_;
+    if (controlsShown_ && geom_.height > 0) {
+      float boxH = (ui_->controls.height - PlayerUI::kPreviewHeadroom - 40) * controlsH_->pl.metersPerPx +
+                   geom_.height * 0.03f;
+      int lift = int(std::ceil(boxH / geom_.height * 100.0f)) + 2;
+      pos = std::min(pos, 100 - lift);
+    }
+    if (pos != subPosApplied_) {
+      video_->setSubtitlePosition(pos);
+      subPosApplied_ = pos;
+    }
+  }
+
+  updateFocusScopes();  // keys may have opened or closed the picker
+  focus_.validate();
+  for (auto& h : panels_.all())
+    if (h->shown) moving |= h->panel->update(dt, fonts_) && h->panel->animating();
+  if (mode_ != Mode::Play) {
+    moving |= browser_->update(dt, fonts_);
+    if (mode_ == Mode::Browse && !focus_.focused()) {
+      if (ui::Node* f = browser_->defaultFocus(); f && f->shown()) focus_.setFocus(f);
+    }
+  }
+  if (textures_ && textures_->busy()) moving |= !mainQueue_.empty();
+
+  // Cursor and handle fades need frames until they finish.
+  for (auto& p : pointers_)
+    if (p.hasHit && time_ - p.lastMove < kCursorIdle + 0.5) moving = true;
+
+  // House lights dim while a film plays and come back on pause or in the
+  // browser; passthrough fades in for the Passthrough environment and peeks.
+  bool dimmed = mode_ == Mode::Play && st.loaded && !st.paused;
+  ambient_.set(dimmed ? 0.1f : 1.0f);
+  moving |= ambient_.step(dt);
+  bool pass = passthroughAvailable_ && (env_ == Environment::Passthrough || peekToggle_ || peekHeld_);
+  passthrough_.set(pass ? 1.f : 0.f);
+  moving |= passthrough_.step(dt);
+
+  if (configDirty_ && manipPointer_ < 0) {
+    if (configSaveAt_ == 0) configSaveAt_ = time_ + 1.0;
+    if (time_ >= configSaveAt_) {
+      saveConfig();
+      configSaveAt_ = 0;
+    }
+  }
+
+  animating_ = moving || manipPointer_ >= 0 || mode_ == Mode::Starting;
+  lastState_ = st;
+  buildScene();
+  writeTrace(in);
+  lastWorkMs_ = nowMs() - workStart;
+}
+
+void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
+  bool selPress = p.select && !ctx.selectWas;
+  bool grabPress = p.grab && !ctx.grabWas;
+  ctx.moved = angleBetween(p.ray.dir, ctx.prevDir) > 0.05f || !ctx.isActive;
+  ctx.prevDir = p.ray.dir;
+  ctx.selectWas = p.select;
+  ctx.grabWas = p.grab;
+  if (angleBetween(p.ray.dir, ctx.lastDir) > 0.35f || selPress || grabPress || p.push != 0) {
+    ctx.lastDir = p.ray.dir;
+    ctx.lastMove = time_;
+  }
+  ctx.isActive = true;
+  ctx.drawRay = p.drawRay;
+  ctx.origin = p.ray.origin;
+  ctx.dir = p.ray.dir;
+  ctx.source = p.source;
+  ctx.selectDown = p.select || p.grab;
+
+  // An ongoing move or resize owns this pointer until release.
+  if (manipPointer_ == p.id) {
+    if (!(p.select || p.grab)) {
+      manip_.end();
+      manipPointer_ = -1;
+      configDirty_ = true;
+    } else {
+      if (manip_.mode() == ScreenManipulator::Mode::Move) {
+        manip_.updateMove(placement_, anchor_, p.ray, p.stick.y, dt, p.push);
+        // Stick sideways while grabbing resizes: no arm movement needed.
+        if (std::fabs(p.stick.x) > 0.2f)
+          placement_.width = clampf(placement_.width * std::exp(p.stick.x * dt * 1.0f), ScreenManipulator::kMinWidth,
+                                    ScreenManipulator::kMaxWidth);
+      } else
+        manip_.updateResize(placement_, geom_, p.ray);
+      activePreset_ = -1;
+      geom_ = ScreenGeometry::make(placement_, anchor_, aspect_, curve_);
+      shownPlacement_ = placement_;
+      if (auto h = geom_.hit(p.ray, 1e6f)) {
+        ctx.hasHit = true;
+        ctx.hitPoint = h->point;
+        ctx.hitNormal = geom_.normal(h->local.x);
+        ctx.hitT = h->t;
+      }
+      screenHovered_ = true;
+      if (manip_.mode() == ScreenManipulator::Mode::Resize) hoverCorner_ = manip_.corner();
+      touchActivity();
+      return;
+    }
+  }
+
+  // A press that started on a panel keeps going to that panel (scrub drags).
+  if (ctx.router.pressed() && ctx.panel) {
+    float d;
+    Vec2 px;
+    if (PanelHost::project(*ctx.panel, p.ray, d, px)) {
+      ui::Node* hit = ui::hitTest(ctx.panel->panel->root, px);
+      ctx.router.update(hit, px, p.select);
+      ctx.hasHit = true;
+      ctx.hitPoint = p.ray.at(d);
+      ctx.hitNormal = ctx.panel->pl.pose.orientation.rotate({0, 0, 1});
+      ctx.hitT = d;
+      touchActivity();
+      return;
+    }
+  }
+  // Same for a press on a browser item.
+  if (ctx.browserPress && ctx.router.pressed() && mode_ == Mode::Browse) {
+    if (auto h = geom_.hit(p.ray, 1e3f)) {
+      Vec2 px = browserPx(h->local);
+      ui::Node* root = browser_->focusRoot();
+      ctx.router.update(root ? ui::hitTest(*root, px) : nullptr, px, p.select);
+      ctx.hasHit = true;
+      ctx.hitPoint = h->point;
+      ctx.hitNormal = geom_.normal(h->local.x);
+      ctx.hitT = h->t;
+      if (!p.select) ctx.browserPress = false;
+      return;
+    }
+  }
+  ctx.browserPress = false;
+
+  // Hit test, nearest first: panels sit in front of the screen.
+  float bestT = 1e9f;
+  ctx.target = PointerCtx::Target::None;
+  ctx.panel = nullptr;
+  ctx.hasHit = false;
+  Vec2 bestPx;
+  if (HostedPanel* h = panels_.hit(p.ray, bestT, bestPx)) {
+    ctx.target = PointerCtx::Target::Panel;
+    ctx.panel = h;
+    ctx.hitNormal = h->pl.pose.orientation.rotate({0, 0, 1});
+  } else {
+    bestT = 1e9f;
+  }
+  std::optional<SurfaceHit> sh;
+  int corner = -1;
+  if (auto h = geom_.hit(p.ray, geom_.cornerZone() * 0.5f); h && h->t < bestT) {
+    corner = geom_.cornerAt(h->local);
+    bool inside = std::fabs(h->local.x) <= geom_.width * 0.5f && std::fabs(h->local.y) <= geom_.height * 0.5f;
+    if (corner >= 0 || inside) {
+      sh = h;
+      bestT = h->t;
+      ctx.target = corner >= 0 ? PointerCtx::Target::Corner : PointerCtx::Target::Screen;
+      ctx.panel = nullptr;
+      ctx.hitNormal = geom_.normal(h->local.x);
+    }
+  }
+
+  if (ctx.target == PointerCtx::Target::Panel) {
+    ui::Node* hit = ui::hitTest(ctx.panel->panel->root, bestPx);
+    ctx.router.update(hit, bestPx, p.select);
+    ctx.hasHit = true;
+    ctx.hitPoint = p.ray.at(bestT);
+    ctx.hitT = bestT;
+    ctx.pendingClick = false;
+    if (selPress) touchActivity();
+    return;
+  }
+
+  // The screen shows the library: items under the pointer take hover and
+  // clicks; the wheel scrolls what is under it. Background drags still move
+  // the screen.
+  if (sh && corner < 0 && mode_ == Mode::Browse && manipPointer_ < 0) {
+    Vec2 px = browserPx(sh->local);
+    ui::Node* root = browser_->focusRoot();
+    ui::Node* hit = root ? ui::hitTest(*root, px) : nullptr;
+    if (!ctx.pendingClick) ctx.router.update(hit, px, p.select);
+    if (p.push != 0 && !p.grab && scrollBrowserAt(px, {0, -p.push * kWheelStep})) hoverHoldUntil_ = time_ + 0.3;
+    if (hit) {
+      if (selPress) ctx.browserPress = true;
+      ctx.target = PointerCtx::Target::Browser;
+      ctx.hasHit = true;
+      ctx.hitPoint = sh->point;
+      ctx.hitT = sh->t;
+      ctx.pendingClick = false;
+      return;
+    }
+  } else if (ctx.router.hovered() || ctx.router.pressed()) {
+    ctx.router.cancel();
+  }
+  if (!sh) {
+    ctx.pendingClick = false;
+    // A controller trigger pointed at nothing accepts the focused item, so
+    // stick and trigger are enough with the ray anywhere.
+    if (selPress && p.source == PointerSource::Controller && manipPointer_ < 0) {
+      if (adjusting_)
+        adjusting_ = false;
+      else if (mode_ == Mode::Play)
+        handleKey(NavKey::Accept);
+      else
+        handleBrowseKey(NavKey::Accept);
+    }
+    return;
+  }
+
+  ctx.hasHit = true;
+  ctx.hitPoint = sh->point;
+  ctx.hitT = sh->t;
+  screenHovered_ = true;
+  if (corner >= 0) hoverCorner_ = corner;
+
+  if (manipPointer_ < 0) {
+    if (corner >= 0 && (selPress || grabPress)) {
+      manip_.beginResize(placement_, geom_, corner, sh->local);
+      manipPointer_ = p.id;
+      ctx.pendingClick = false;
+      touchActivity();
+      return;
+    }
+    if (grabPress) {
+      manip_.beginMove(placement_, anchor_, p.ray, sh->t);
+      manipPointer_ = p.id;
+      ctx.pendingClick = false;
+      touchActivity();
+      return;
+    }
+    if (selPress) {
+      ctx.pendingClick = true;
+      ctx.pressRay = p.ray;
+      ctx.pressT = sh->t;
+    }
+  }
+  if (ctx.pendingClick && p.select && angleBetween(p.ray.dir, ctx.pressRay.dir) > kClickSlopDeg &&
+      manipPointer_ < 0) {
+    // Select held and dragged: move the screen. Start from the press ray so
+    // the screen does not jump by the slop angle.
+    manip_.beginMove(placement_, anchor_, ctx.pressRay, ctx.pressT);
+    manip_.updateMove(placement_, anchor_, p.ray, 0, 0, 0);
+    manipPointer_ = p.id;
+    ctx.pendingClick = false;
+    touchActivity();
+    return;
+  }
+  if (ctx.pendingClick && !p.select) {
+    ctx.pendingClick = false;
+    if (mode_ == Mode::Play) showControls(!controlsShown_);
+  }
+}
+
+void App::handleKey(NavKey k) {
+  touchActivity();
+  switch (k) {
+    case NavKey::Back:
+      // Up one level: picker, controls, Up Next, then out of playback.
+      if (ui_->pickerKind() != PlayerUI::Picker::None)
+        ui_->closePicker(focus_, routers());
+      else if (controlsShown_)
+        showControls(false);
+      else if (upNextShown_) {
+        upNextDismissed_ = true;
+        showUpNext(false);
+      } else
+        stopPlayback();
+      break;
+    case NavKey::Menu: showControls(!controlsShown_); break;
+    case NavKey::Recenter: recenter(); break;
+    case NavKey::PlayPause: {
+      const PlayerState& s = video_->state();
+      video_->setPaused(!(s.paused || s.ended));
+      showControls(true);
+      break;
+    }
+    case NavKey::Accept: {
+      // While the controls are hidden or still fading in, Accept only
+      // brings them up (or takes the Up Next prompt).
+      ui::Node* f = focus_.focused();
+      bool onUpNext = false;
+      for (ui::Node* n = f; n; n = n->parent) onUpNext |= n == &ui_->upNext.root;
+      if (onUpNext && upNextShown_) {
+        f->activate();
+        f->pressAnim.value = 1;
+      } else if (!controlsShown_ || controlsFade_.value < 0.5f) {
+        showControls(true);
+      } else if (f) {
+        f->activate();
+        f->pressAnim.value = 1;  // brief press flash
+      }
+      break;
+    }
+    default: {
+      if (!controlsShown_ && !(upNextShown_ && focus_.focused() == ui_->upNextPlay())) {
+        showControls(true);
+        break;
+      }
+      ui::Dir d = k == NavKey::Up     ? ui::Dir::Up
+                  : k == NavKey::Down ? ui::Dir::Down
+                  : k == NavKey::Left ? ui::Dir::Left
+                                      : ui::Dir::Right;
+      focus_.move(d);
+      break;
+    }
+  }
+}
+
+void App::handleBrowseKey(NavKey k) {
+  if (mode_ == Mode::Starting) {
+    if (k == NavKey::Back) stopPlayback();
+    return;
+  }
+  switch (k) {
+    case NavKey::Back:
+      if (quickShown_)
+        setQuickBar(false);
+      else
+        browser_->back();
+      break;
+    case NavKey::Menu: setQuickBar(!quickShown_); break;
+    case NavKey::Recenter: recenter(); break;
+    case NavKey::PlayPause: {
+      // Plays the focused card straight away.
+      for (ui::Node* n = focus_.focused(); n; n = n->parent)
+        if (auto* c = dynamic_cast<browse::Card*>(n); c && c->hasItem()) {
+          if (media::isPlayable(c->item())) play(c->item(), false);
+          break;
+        }
+      break;
+    }
+    case NavKey::Accept:
+      if (ui::Node* f = focus_.focused()) {
+        f->activate();
+        f->pressAnim.value = 1;
+      }
+      break;
+    default: {
+      ui::Dir d = k == NavKey::Up     ? ui::Dir::Up
+                  : k == NavKey::Down ? ui::Dir::Down
+                  : k == NavKey::Left ? ui::Dir::Left
+                                      : ui::Dir::Right;
+      if (!focus_.focused()) {
+        if (ui::Node* f = browser_->defaultFocus()) focus_.setFocus(f);
+      } else {
+        focus_.move(d);
+      }
+      break;
+    }
+  }
+}
+
+void App::layoutPanels() {
+  float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
+  float mpp = dist * std::tan(radians(1.0f)) / kPxPerDegree;
+  auto curveLift = [&](float halfWidth) {
+    if (geom_.flat()) return 0.f;
+    float th = std::min(halfWidth / geom_.radius, 1.5f);
+    return geom_.radius * (1 - std::cos(th));
+  };
+  const float margin = 20;  // transparent texture margin, px
+  auto size = [&](HostedPanel* h) {
+    h->pl.metersPerPx = mpp;
+    h->pl.width = h->panel->width * mpp;
+    h->pl.height = h->panel->height * mpp;
+  };
+
+  // Controls: over the bottom of the picture.
+  PanelPlacement& cpl = controlsH_->pl;
+  {
+    size(controlsH_);
+    float y = -geom_.height * 0.5f + cpl.height * 0.5f + geom_.height * 0.03f - margin * mpp * 0.5f;
+    float z = curveLift(cpl.width * 0.5f) + dist * 0.012f;
+    cpl.pose = geom_.pose * Pose{{0, y, z}, {}};
+    cpl.sharedOffset = {-cpl.width * 0.5f, -(y + cpl.height * 0.5f)};
+  }
+  Pose cl = geom_.pose.inverse() * Pose{cpl.pose.position, {}};
+  // Top of the visible controls box, screen-local.
+  float controlsTop =
+      cl.position.y + (ui_->controls.height * 0.5f - margin - PlayerUI::kPreviewHeadroom) * mpp;
+  // Quick bar: just under the screen.
+  {
+    PanelPlacement& q = quickH_->pl;
+    size(quickH_);
+    float y = -geom_.height * 0.5f - q.height * 0.5f + (margin - 16) * mpp;
+    float z = dist * 0.004f;
+    q.pose = geom_.pose * Pose{{0, y, z}, {}};
+    q.sharedOffset = {-q.width * 0.5f, -(y + q.height * 0.5f)};
+  }
+  // Picker: above the right end of the controls.
+  {
+    PanelPlacement& pk = pickerH_->pl;
+    size(pickerH_);
+    auto& p = ui_->picker;
+    float boxRight = (ui_->controls.width * 0.5f - margin) * mpp;
+    float x = boxRight - (p.width * 0.5f - margin) * mpp;
+    float y = controlsTop + (12 - margin) * mpp + pk.height * 0.5f;
+    float z = cl.position.z + curveLift(std::fabs(x) + pk.width * 0.5f) * 0.5f + dist * 0.008f;
+    pk.pose = geom_.pose * Pose{{x, y, z}, {}};
+    pk.sharedOffset = {x - pk.width * 0.5f, -(y + pk.height * 0.5f)};
+  }
+  // Up Next: lower right of the picture, lifted over the controls while
+  // they show.
+  {
+    PanelPlacement& u = upNextH_->pl;
+    size(upNextH_);
+    float x = geom_.width * 0.5f - u.width * 0.5f - geom_.width * 0.03f + margin * mpp;
+    float low = -geom_.height * 0.5f + geom_.height * 0.06f;
+    float high = controlsTop + 14 * mpp;
+    float bottom = lerpf(low, high, ui::ease::outCubic(controlsFade_));
+    float y = bottom - margin * mpp + u.height * 0.5f;
+    float z = curveLift(std::fabs(x) + u.width * 0.5f) + dist * 0.014f;
+    u.pose = geom_.pose * Pose{{x, y, z}, {}};
+    u.sharedOffset = {x - u.width * 0.5f, -(y + u.height * 0.5f)};
+  }
+
+  // Hand dock: lower left, under the screen, clear of the quick bar.
+  float quickHalf = ui_->quickBox() ? ui_->quickBox()->frame.w * 0.5f * mpp : 0;
+  {
+    PanelPlacement& d = dockH_->pl;
+    size(dockH_);
+    float boxHalf = d.width * 0.5f - margin * mpp;
+    float x = -geom_.width * 0.5f + boxHalf;
+    if (quickH_->shown) x = std::min(x, -quickHalf - 24 * mpp - boxHalf);
+    float y = -geom_.height * 0.5f - d.height * 0.5f + (margin - 16) * mpp;
+    d.pose = geom_.pose * Pose{{x, y, dist * 0.004f + curveLift(std::fabs(x) + boxHalf)}, {}};
+    d.sharedOffset = {x - d.width * 0.5f, -(y + d.height * 0.5f)};
+  }
+  // Tracking badge: lower right, mirrored.
+  {
+    PanelPlacement& b = badgeH_->pl;
+    size(badgeH_);
+    float boxHalf = b.width * 0.5f - margin * mpp;
+    float x = geom_.width * 0.5f - boxHalf;
+    if (quickH_->shown) x = std::max(x, quickHalf + 24 * mpp + boxHalf);
+    float y = -geom_.height * 0.5f - b.height * 0.5f + (margin - 16) * mpp;
+    b.pose = geom_.pose * Pose{{x, y, dist * 0.004f + curveLift(std::fabs(x) + boxHalf)}, {}};
+    b.sharedOffset = {x - b.width * 0.5f, -(y + b.height * 0.5f)};
+  }
+
+  // Which panels show, take focus and take pointer hits.
+  bool play = mode_ == Mode::Play;
+  float fade = controlsFade_.value;
+  bool picker = ui_->pickerKind() != PlayerUI::Picker::None;
+  controlsH_->shown = play && fade > 0.002f;
+  controlsH_->focusable = play;
+  controlsH_->interactive = play && fade > 0.5f;
+  quickH_->shown = fade > 0.002f;
+  quickH_->focusable = play || quickShown_;
+  quickH_->interactive = fade > 0.5f;
+  pickerH_->shown = play && picker && fade > 0.002f;
+  pickerH_->focusable = play && picker;
+  pickerH_->interactive = play && picker && fade > 0.5f;
+  upNextH_->shown = play && upNextFade_.value > 0.002f;
+  upNextH_->focusable = play && upNextShown_;
+  upNextH_->interactive = play && upNextFade_.value > 0.5f;
+  dockH_->shown = dockFade_.value > 0.002f;
+  dockH_->focusable = false;
+  dockH_->interactive = dockFade_.value > 0.5f;
+  badgeH_->shown = badgeFade_.value > 0.002f;
+  badgeH_->focusable = false;
+  badgeH_->interactive = badgeFade_.value > 0.5f;
+}
+
+void App::updateFocusScopes() {
+  std::vector<ui::FocusScope> scopes;
+  if (mode_ == Mode::Browse) {
+    if (ui::Node* root = browser_->focusRoot()) {
+      // Browser pixels map onto the screen: (0,0) at its top-left corner.
+      float scale = geom_.width / float(browse::Browser::kWidth);
+      scopes.push_back({root, {-geom_.width * 0.5f, -geom_.height * 0.5f}, scale, false});
+    }
+  }
+  panels_.addScopes(scopes);
+  focus_.setScopes(std::move(scopes));
+}
+
+bool App::renderSurfaces() {
+  bool drawn = false;
+  if (screenSurface_ && (video_->frameReady() || forceVideoRender_)) {
+    const RenderTarget& t = screenSurface_->begin();
+    video_->render(t);
+    forceVideoRender_ = false;
+    videoRendered_ = true;
+    const PlayerState& st = video_->state();
+    if (st.loaded && st.videoWidth > 0) videoFrameShown_ = true;
+    tintPass_.apply(t, tint());
+    if (mode_ == Mode::Play && env_ == Environment::Cinema) lightFrom(t.texture());
+    screenSurface_->end();
+    drawn = true;
+  }
+  if (mode_ != Mode::Play && browserSurface_ && browser_->panel.root.dirty) {
+    const RenderTarget& t = browserSurface_->begin();
+    t.bind();
+    gl::enableSrgbWrite(true);
+    browser_->panel.render(painter_);
+    gl::enableSrgbWrite(false);
+    tintPass_.apply(t, tint());
+    if (env_ == Environment::Cinema) lightFrom(t.texture());
+    browserSurface_->end();
+    drawn = true;
+  }
+  Vec3 tn = tint();
+  drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); });
+  return drawn;
+}
+
+void App::lightFrom(GLuint texture) {
+  // Blend toward the new picture over about half a second of frames.
+  double gap = std::min(time_ - lastLightAt_, 0.5);
+  lastLightAt_ = time_;
+  screenLight_.accumulate(texture, float(1.0 - std::exp(-std::max(gap, 1.0 / 60) / 0.35)));
+  lightValid_ = true;
+}
+
+void App::presented() {
+  if (videoRendered_) video_->reportPresented();
+  videoRendered_ = false;
+}
+
+bool App::needsFrames() const { return animating_; }
+
+void App::buildScene() {
+  scene_.layers.clear();
+  scene_.overlay.clear();
+  const ui::Theme& th = ui::theme();
+
+  Surface* screen = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
+  bool sampled = mode_ == Mode::Play ? screenSampled_ : browserSampled_;
+  if (screen) {
+    Layer l;
+    l.surface = screen;
+    l.width = geom_.width;
+    l.height = geom_.height;
+    l.blend = false;
+    if (geom_.flat()) {
+      l.shape = Layer::Shape::Quad;
+      l.pose = geom_.pose;
+    } else {
+      l.shape = Layer::Shape::Cylinder;
+      // Cylinder layers are posed at the axis, viewing toward -Z.
+      l.pose = geom_.pose * Pose{{0, 0, geom_.radius}, {}};
+      l.radius = geom_.radius;
+      l.inProjection = sampled;
+    }
+    scene_.layers.push_back(l);
+  }
+  panels_.addLayers(scene_.layers);
+
+  scene_.environment = env_;
+  if (env_ == Environment::Passthrough && !passthroughAvailable_) scene_.environment = Environment::Void;
+  scene_.ambient = ambient_.value;
+  scene_.passthrough = passthrough_.value;
+  scene_.room = anchor_;
+  scene_.screenCenter = geom_.pose.position;
+  scene_.screenHalfX = geom_.pose.orientation.rotate({geom_.width * 0.5f, 0, 0});
+  scene_.screenHalfY = geom_.pose.orientation.rotate({0, geom_.height * 0.5f, 0});
+  scene_.screenLight = lightValid_ ? screenLight_.texture() : 0;
+
+  // Corner handles: brackets just outside each corner, shown while a pointer
+  // moves over the screen or drags it.
+  float handleAlpha = 0;
+  for (auto& p : pointers_) {
+    if (!p.hasHit) continue;
+    bool onScreen = p.target == PointerCtx::Target::Screen || p.target == PointerCtx::Target::Corner ||
+                    p.target == PointerCtx::Target::Browser;
+    if (!onScreen && manipPointer_ != int(&p - pointers_)) continue;
+    double idle = time_ - p.lastMove;
+    float a = idle < kCursorIdle ? 1.f : clampf(float(1 - (idle - kCursorIdle) / 0.4), 0, 1);
+    if (manipPointer_ >= 0) a = 1;
+    handleAlpha = std::max(handleAlpha, a);
+  }
+  if (handleAlpha > 0.001f) {
+    float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
+    float thick = dist * 0.0055f;
+    float arm = geom_.cornerZone() * 0.85f;
+    float gap = thick * 1.6f;
+    bool resizing = manipPointer_ >= 0 && manip_.mode() == ScreenManipulator::Mode::Resize;
+    for (int c = 0; c < 4; ++c) {
+      float sx = (c == 1 || c == 2) ? 1.f : -1.f;
+      float sy = (c == 0 || c == 1) ? 1.f : -1.f;
+      float x = sx * geom_.width * 0.5f, y = sy * geom_.height * 0.5f;
+      bool hot = c == hoverCorner_;
+      Color col = hot ? th.accent : Color::hex(0xF4F5F7FF);
+      col = col.withAlpha(handleAlpha * (hot ? 1.f : (resizing ? 0.35f : 0.7f)));
+      float t = hot ? thick * 1.35f : thick;
+      Quat q = geom_.pose.orientation;
+      if (!geom_.flat()) q = q * Quat::axisAngle({0, 1, 0}, -x / geom_.radius);
+      Vec3 base = geom_.point(x, y) + geom_.normal(x) * (dist * 0.002f);
+      auto add = [&](Vec2 off, Vec2 size) {
+        OverlayShape s;
+        s.kind = OverlayShape::Kind::RoundRect;
+        s.pose = {base + q.rotate({off.x, off.y, 0}), q};
+        s.size = size;
+        s.radius = t * 0.5f;
+        s.color = col;
+        scene_.overlay.push_back(s);
+      };
+      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * gap}, {arm, t});
+      add({sx * gap, sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm});
+    }
+  }
+
+  // Rays and cursors.
+  for (auto& p : pointers_) {
+    if (!p.active()) continue;
+    double idle = time_ - p.lastMove;
+    float a = idle < kCursorIdle ? 1.f : clampf(float(1 - (idle - kCursorIdle) / 0.4), 0, 1);
+    if (p.selectDown) a = 1;
+    if (a <= 0.001f) continue;
+    Vec3 end = p.hasHit ? p.hitPoint : p.origin + p.dir * 1.2f;
+    if (p.drawRay) {
+      OverlayShape r;
+      r.kind = OverlayShape::Kind::Ray;
+      r.a = p.origin + p.dir * 0.03f;
+      r.b = end;
+      r.width = 0.0035f;
+      r.color = Color::hex(0xF4F5F7FF).withAlpha(0.5f * a);
+      scene_.overlay.push_back(r);
+    }
+    if (p.hasHit) {
+      OverlayShape d;
+      d.kind = OverlayShape::Kind::Disc;
+      float radius = std::max(p.hitT, 0.3f) * (p.selectDown ? 0.0065f : 0.0085f);
+      Vec3 n = p.hitNormal;
+      d.pose = {p.hitPoint + n * (std::max(p.hitT, 0.3f) * 0.004f), lookRotation(-n, std::fabs(n.y) > 0.9f ? Vec3{0, 0, -1} : Vec3{0, 1, 0})};
+      d.size = {radius * 2, radius * 2};
+      d.color = Color::hex(0xF4F5F7FF).withAlpha(a);
+      scene_.overlay.push_back(d);
+    }
+  }
+
+  // Everything was placed in the app's world; the runtime's differs by the
+  // tracking offset.
+  if (length(offset_) > 0) {
+    for (Layer& l : scene_.layers) l.pose.position += offset_;
+    for (OverlayShape& o : scene_.overlay) {
+      o.pose.position += offset_;
+      o.a += offset_;
+      o.b += offset_;
+    }
+    scene_.room.position += offset_;
+    scene_.screenCenter += offset_;
+  }
+}
+
+}  // namespace mt

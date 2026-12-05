@@ -1,0 +1,122 @@
+// What the UI asks for, without knowing where answers come from. The
+// Jellyfin repository answers from the local store first and then from the
+// server; an offline repository can answer from the store alone with the
+// same types and the same calls.
+//
+// Every callback runs on the main thread (through MainQueue::drain). A call
+// may answer twice: first with `cached` set and `final` clear, then with
+// fresh data and `final` set. A failed refresh after a cached answer comes
+// back with `ok` clear, `cached` set: keep showing what you have.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "media/image_loader.h"
+#include "media/model.h"
+
+namespace mt::media {
+
+template <class T>
+struct Result {
+  T value{};
+  bool ok = false;
+  bool cached = false;
+  bool final = true;
+  std::string error;
+};
+
+template <class T>
+using Callback = std::function<void(const Result<T>&)>;
+
+class Repository {
+ public:
+  virtual ~Repository() = default;
+
+  virtual void home(Callback<Home> cb) = 0;
+  virtual void item(const std::string& id, Callback<Item> cb) = 0;
+  virtual void seasons(const std::string& seriesId, Callback<std::vector<Item>> cb) = 0;
+  virtual void episodes(const std::string& seriesId, const std::string& seasonId,
+                        Callback<std::vector<Item>> cb) = 0;
+  // The episode to play next for a series; `ok` clear when there is none.
+  virtual void nextUp(const std::string& seriesId, Callback<Item> cb) = 0;
+  // The episode after `episode`; `ok` clear at the end of the series.
+  virtual void nextEpisode(const Item& episode, Callback<Item> cb) = 0;
+  virtual void libraryPage(const LibraryQuery& q, Callback<ItemPage> cb) = 0;
+  virtual void genres(const std::string& libraryId, Callback<std::vector<std::string>> cb) = 0;
+  virtual void search(const std::string& text, Callback<std::vector<SearchResult>> cb) = 0;
+  // Direct play source for a movie or episode, with external subtitles.
+  virtual void playable(const Item& item, Callback<Playable> cb) = 0;
+
+  // Artwork as something the image loader can fetch. `maxWidth` in pixels.
+  virtual ImageRequest image(const ImageRef& ref, int maxWidth) const = 0;
+  // One trickplay sheet for scrub previews.
+  virtual ImageRequest trickplayTile(const Playable& p, int tile) const = 0;
+
+  // Playback state. Fire and forget.
+  virtual void reportStart(const Playable& p, double position, bool paused) = 0;
+  virtual void reportProgress(const Playable& p, double position, bool paused) = 0;
+  virtual void reportStop(const Playable& p, double position) = 0;
+  virtual void setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) = 0;
+
+  // Goes up whenever played state or resume points change, so screens know
+  // to refresh when they come back into view.
+  virtual uint64_t userDataVersion() const = 0;
+  // False after a request failed to reach the server, true after one did.
+  virtual bool reachable() const = 0;
+
+  // ---- Downloads and the offline library. Online-only repositories keep
+  // the defaults.
+
+  // Serving downloads only (no server, or by choice).
+  virtual bool offline() const { return false; }
+  // Downloads only because the user asked, not because the server is gone.
+  virtual bool offlineByChoice() const { return false; }
+  virtual void setOffline(bool on) {}
+  // A server session exists (offline libraries can run without one).
+  virtual bool signedIn() const { return true; }
+  // Downloads can start (signed in, server reachable, network allowed).
+  virtual bool canDownload() const { return false; }
+
+  // Movie or episode: that file. Season or show: every episode in it.
+  virtual void download(const Item& item) {}
+  // Same scopes as download(). Pausing a group pauses what is not done.
+  virtual void pauseDownload(const Item& item, bool pause) {}
+  // Cancels and deletes the files.
+  virtual void removeDownload(const Item& item) {}
+  // Removes downloads that are played. Returns how many.
+  virtual int removeWatchedDownloads() { return 0; }
+  virtual DownloadInfo downloadInfo(const Item& item) const { return {}; }
+  virtual std::vector<DownloadEntry> downloadEntries() const { return {}; }
+  virtual StorageInfo storage() const { return {}; }
+  virtual void setDownloadVolume(const std::string& volumeId) {}
+  // Goes up whenever a download changes state or makes progress.
+  virtual uint64_t downloadsVersion() const { return 0; }
+  // Saves the playback position on this device only (sleep, kill, power
+  // loss). Cheap; call every few seconds.
+  virtual void savePosition(const Playable& p, double position) {}
+
+  // ---- Requests (Seerr). Repositories without a request service keep the
+  // defaults. Titles not in the library have ids from requestItemId(), and
+  // item(), seasons() and episodes() answer for them too.
+
+  // A request service is linked (it may be out of reach now).
+  virtual bool requestsLinked() const { return false; }
+  // Linked, signed in and reachable: discovery, search and requests work.
+  virtual bool canRequest() const { return false; }
+  // Discovery rows (trending, popular, upcoming) for the home screen.
+  virtual void discover(Callback<std::vector<Row>> cb) {}
+  // The user's requests, newest first.
+  virtual void requests(Callback<std::vector<Item>> cb) {}
+  // What the user may request and how much quota is left.
+  virtual void requestAccess(Callback<RequestAccess> cb) {}
+  // The request service's view of a library title (matched by provider
+  // id), for asking for seasons the library lacks. `ok` clear if unknown.
+  virtual void requestView(const Item& item, Callback<Item> cb) {}
+  // Asks for a movie, or a show's `seasons` (empty: all of them).
+  virtual void request(const Item& item, const std::vector<int>& seasons, Callback<RequestOutcome> cb) {}
+};
+
+}  // namespace mt::media

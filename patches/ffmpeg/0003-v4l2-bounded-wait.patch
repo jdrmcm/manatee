@@ -1,0 +1,41 @@
+V4L2 decoders: bound the wait for a decoded picture.
+
+receive_frame waited in poll() with no timeout. A drain that never ends
+now finishes after 2 s, and a decoder that returns nothing for 2 s fails
+the decode with an error, so the player falls back to software instead of
+hanging (and hanging quit with it).
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -320,8 +320,19 @@
+         ret = poll(&pfd, 1, timeout);
+         if (ret > 0)
+             break;
+-        if (errno == EINTR)
++        if (ret < 0 && errno == EINTR)
+             continue;
++        if (ret == 0 && timeout > 0 && !V4L2_TYPE_IS_OUTPUT(ctx->type)) {
++            /* The decoder gave nothing back for a long time: a drain that
++             * will not finish, or a stalled decoder. Do not wait for good. */
++            if (ctx_to_m2mctx(ctx)->draining) {
++                av_log(logger(ctx), AV_LOG_WARNING, "drain timed out\n");
++                ctx->done = 1;
++            } else {
++                av_log(logger(ctx), AV_LOG_ERROR, "decoder stalled\n");
++                ctx_to_m2mctx(ctx)->failed = 1;
++            }
++        }
+         return NULL;
+     }
+ 
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -186,7 +186,7 @@
+     }
+ 
+ dequeue:
+-    return ff_v4l2_context_dequeue_frame(capture, frame, -1);
++    return ff_v4l2_context_dequeue_frame(capture, frame, 2000);
+ fail:
+     av_packet_unref(&s->buf_pkt);
+     return ret;

@@ -1,0 +1,13 @@
+# Cross-compiles matinee for Linux aarch64 (the Steam Frame) on an x86_64
+# host: Debian's cross compiler plus arm64 development packages. gcc, make,
+# curl and dav1d are for the patched libavcodec (see build-aarch64.sh).
+FROM debian:trixie
+RUN dpkg --add-architecture arm64 && apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      cmake ninja-build pkgconf crossbuild-essential-arm64 file \
+      libmpv-dev:arm64 libopenxr-dev:arm64 libfreetype-dev:arm64 libharfbuzz-dev:arm64 \
+      libegl-dev:arm64 libgles-dev:arm64 libpng-dev:arm64 libcurl4-openssl-dev:arm64 \
+      libsqlite3-dev:arm64 libturbojpeg0-dev:arm64 libwebp-dev:arm64 nlohmann-json3-dev \
+      gcc libc6-dev make patch curl ca-certificates xz-utils libdav1d-dev:arm64 && \
+    rm -rf /var/lib/apt/lists/*
+COPY toolchain.cmake /opt/aarch64-toolchain.cmake

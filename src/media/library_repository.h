@@ -1,0 +1,175 @@
+// The repository the UI talks to. It answers from the server (through
+// JellyfinRepository) or from the downloads (OfflineRepository), owns the
+// download queue and the local progress store, and moves between online and
+// offline without the UI knowing which one answers.
+//
+// Start: with no network route at all (radios off) it is offline before
+// the first frame and opens no socket. Otherwise it checks the server with
+// a short timeout while the home screen shows cached rows; with downloads
+// on the device the first home answer waits up to 0.4 s for that check. If
+// the server is not there and downloads exist, it goes offline. While offline it looks for the server
+// every 20 s (a route check first, so this costs nothing with radios off)
+// and goes back online when it answers; screens refresh in place.
+//
+// Mode changes bump userDataVersion(), so the open screen fetches again;
+// answers still in flight from the old mode are dropped.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "media/downloads.h"
+#include "media/jellyfin_repository.h"
+#include "media/offline_repository.h"
+#include "media/seerr.h"
+#include "media/sync.h"
+#include "media/volumes.h"
+
+namespace mt::media {
+
+class LibraryRepository : public Repository {
+ public:
+  struct Options {
+    Session session;              // may be invalid: offline only
+    bool networkAllowed = true;   // false: never touch the network
+    std::string artDir;           // offline artwork
+    std::string folderPrefix;     // per server and user, on each volume
+    std::string volume;           // where new downloads go
+    SubtitlePrefs prefs;          // last known; the server's replace them
+    SeerrSession seerr;           // may be invalid: Seerr not linked
+  };
+
+  // `store`, `transport`, `main` and `volumes` must outlive it.
+  LibraryRepository(Options o, CacheStore* store, net::Transport* transport, MainQueue* main, VolumeList* volumes);
+  ~LibraryRepository() override;
+
+  // Decides the starting mode and checks the server. Main thread.
+  void start();
+  bool busy() const;
+  void flush(int ms);
+  // Main thread, after a server check: new subtitle preferences.
+  std::function<void(const SubtitlePrefs&)> onPrefs;
+  // Main thread: online or offline changed, or the session expired.
+  std::function<void()> onModeChange;
+  // Main thread: the download volume changed (its id, to save).
+  std::function<void(const std::string&)> onVolumeChange;
+  // Main thread: the Seerr session changed after a quiet relink (save it),
+  // or is gone (null).
+  std::function<void(const SeerrSession*)> onSeerrSession;
+  // Links Seerr (or unlinks with null). Main thread.
+  void setSeerr(const SeerrSession* s);
+  bool hasDownloads() const { return downloads_->any(); }
+  DownloadManager& downloads() { return *downloads_; }
+  // Runs a sync pass now (tests and scripts).
+  void syncNow();
+  bool syncing() const { return syncing_; }
+
+  void home(Callback<Home> cb) override;
+  void item(const std::string& id, Callback<Item> cb) override;
+  void seasons(const std::string& seriesId, Callback<std::vector<Item>> cb) override;
+  void episodes(const std::string& seriesId, const std::string& seasonId, Callback<std::vector<Item>> cb) override;
+  void nextUp(const std::string& seriesId, Callback<Item> cb) override;
+  void nextEpisode(const Item& episode, Callback<Item> cb) override;
+  void libraryPage(const LibraryQuery& q, Callback<ItemPage> cb) override;
+  void genres(const std::string& libraryId, Callback<std::vector<std::string>> cb) override;
+  void search(const std::string& text, Callback<std::vector<SearchResult>> cb) override;
+  void playable(const Item& item, Callback<Playable> cb) override;
+  ImageRequest image(const ImageRef& ref, int maxWidth) const override;
+  ImageRequest trickplayTile(const Playable& p, int tile) const override;
+  void reportStart(const Playable& p, double position, bool paused) override;
+  void reportProgress(const Playable& p, double position, bool paused) override;
+  void reportStop(const Playable& p, double position) override;
+  void setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) override;
+  void savePosition(const Playable& p, double position) override;
+  uint64_t userDataVersion() const override;
+  bool reachable() const override;
+
+  bool offline() const override { return offline_; }
+  bool offlineByChoice() const override { return offline_ && manual_; }
+  void setOffline(bool on) override;
+  bool signedIn() const override { return online_ && sessionOk_; }
+  bool canDownload() const override;
+  void download(const Item& item) override;
+  void pauseDownload(const Item& item, bool pause) override;
+  void removeDownload(const Item& item) override;
+  int removeWatchedDownloads() override;
+  DownloadInfo downloadInfo(const Item& item) const override;
+  std::vector<DownloadEntry> downloadEntries() const override;
+  StorageInfo storage() const override;
+  void setDownloadVolume(const std::string& volumeId) override;
+  uint64_t downloadsVersion() const override { return downloads_->version(); }
+
+  bool requestsLinked() const override { return seerr_ && !seerr_->signedOut(); }
+  bool canRequest() const override;
+  void discover(Callback<std::vector<Row>> cb) override;
+  void requests(Callback<std::vector<Item>> cb) override;
+  void requestAccess(Callback<RequestAccess> cb) override;
+  void requestView(const Item& item, Callback<Item> cb) override;
+  void request(const Item& item, const std::vector<int>& seasons, Callback<RequestOutcome> cb) override;
+
+  // True when a default network route exists (/proc/net/route, ipv6_route).
+  static bool hasNetworkRoute();
+
+ private:
+  enum class Probe { Pending, Ok, Unauthorized, Unreachable };
+  Repository& src();
+  const Repository& src() const;
+  Probe probe(SubtitlePrefs& prefs);
+  void applyProbe(Probe p, const SubtitlePrefs& prefs);
+  void goOffline(bool manual);
+  void goOnline();
+  void startProbe();
+  void scheduleSync(int delayMs);
+  void syncPass();
+  void watch();
+  DownloadManager::Server server() const;
+  template <class T>
+  Callback<T> guard(Callback<T> cb, std::function<void(T&)> fix = nullptr);
+  void overlay(Item& it) const { states_->apply(it, true); }
+  void finishPlayable(Playable& p, bool fromServer);
+  template <class T>
+  void fail(const Callback<T>& cb, const std::string& error);
+
+  Options opts_;
+  CacheStore* store_;
+  net::Transport* transport_;
+  MainQueue* main_;
+  VolumeList* volumes_;
+  std::string authHeader_;
+
+  std::unique_ptr<LocalStates> states_;
+  std::unique_ptr<DownloadManager> downloads_;
+  std::unique_ptr<OfflineRepository> offlineRepo_;
+  std::unique_ptr<JellyfinRepository> online_;
+  std::unique_ptr<SeerrRepository> seerr_;
+
+  // Main thread.
+  bool manual_ = false;
+  bool sessionOk_ = true;
+  uint64_t gen_ = 1;
+  uint64_t ownVersion_ = 1;
+  uint64_t seerrBase_ = 0;  // versions of Seerr repositories replaced so far
+  SubtitlePrefs prefs_;
+  // Read from workers too.
+  std::atomic<bool> offline_{false};
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> syncing_{false};
+  std::atomic<bool> probing_{false};
+  std::atomic<bool> serverOk_{false};
+  std::atomic<int64_t> syncAt_{0};  // steady ms; 0 none
+
+  std::mutex mu_;
+  std::condition_variable cv_;       // server check finished
+  std::condition_variable watchCv_;  // wakes the watcher
+  Probe probeState_ = Probe::Pending;  // under mu_
+  std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  std::thread watcher_;
+  TaskPool bg_{2, "mt-library"};  // last: its threads stop before the members they use go
+};
+
+}  // namespace mt::media

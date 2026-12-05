@@ -1,0 +1,543 @@
+#include "app/player_ui.h"
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <map>
+
+namespace mt {
+
+using namespace ui;
+
+namespace {
+
+std::string languageName(const std::string& code) {
+  static const std::map<std::string, std::string> names = {
+      {"eng", "English"}, {"en", "English"}, {"jpn", "Japanese"}, {"ja", "Japanese"},
+      {"ger", "German"}, {"deu", "German"}, {"de", "German"}, {"fre", "French"}, {"fra", "French"},
+      {"fr", "French"}, {"spa", "Spanish"}, {"es", "Spanish"}, {"ita", "Italian"}, {"it", "Italian"},
+      {"por", "Portuguese"}, {"pt", "Portuguese"}, {"rus", "Russian"}, {"ru", "Russian"},
+      {"chi", "Chinese"}, {"zho", "Chinese"}, {"zh", "Chinese"}, {"kor", "Korean"}, {"ko", "Korean"},
+      {"dut", "Dutch"}, {"nld", "Dutch"}, {"nl", "Dutch"}, {"swe", "Swedish"}, {"sv", "Swedish"},
+      {"nor", "Norwegian"}, {"dan", "Danish"}, {"fin", "Finnish"}, {"pol", "Polish"},
+      {"tur", "Turkish"}, {"ara", "Arabic"}, {"hin", "Hindi"}, {"und", ""}};
+  auto it = names.find(code);
+  return it != names.end() ? it->second : code;
+}
+
+std::string channelName(int ch) {
+  switch (ch) {
+    case 0: return "";
+    case 1: return "Mono";
+    case 2: return "Stereo";
+    case 6: return "5.1";
+    case 8: return "7.1";
+    default: return std::to_string(ch) + " ch";
+  }
+}
+
+std::string codecName(const std::string& c) {
+  static const std::map<std::string, std::string> names = {
+      {"subrip", "SRT"}, {"ass", "ASS"}, {"ssa", "SSA"}, {"hdmv_pgs_subtitle", "PGS"},
+      {"dvd_subtitle", "VobSub"}, {"mov_text", "Text"}, {"webvtt", "VTT"}, {"aac", "AAC"},
+      {"ac3", "Dolby Digital"}, {"eac3", "Dolby Digital+"}, {"truehd", "TrueHD"}, {"dts", "DTS"},
+      {"flac", "FLAC"}, {"opus", "Opus"}, {"vorbis", "Vorbis"}, {"mp3", "MP3"}, {"pcm_s16le", "PCM"},
+      {"pcm_s24le", "PCM"}};
+  auto it = names.find(c);
+  if (it != names.end()) return it->second;
+  std::string u = c;
+  for (char& ch : u) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+  return u;
+}
+
+void trackText(const Track& t, int index, std::string& title, std::string& detail) {
+  std::string lang = languageName(t.lang);
+  title = !t.title.empty() ? t.title : !lang.empty() ? lang : "Track " + std::to_string(index);
+  std::vector<std::string> parts;
+  if (!t.title.empty() && !lang.empty()) parts.push_back(lang);
+  if (!t.codec.empty()) parts.push_back(codecName(t.codec));
+  if (t.type == "audio" && t.channels) parts.push_back(channelName(t.channels));
+  if (t.external) parts.push_back("External");
+  detail.clear();
+  for (size_t i = 0; i < parts.size(); ++i) detail += (i ? "  \xC2\xB7  " : "") + parts[i];
+}
+
+// Panel textures keep a margin so shadows have room.
+constexpr float kMargin = 20;
+
+}  // namespace
+
+// Thin bar that fills during the autoplay countdown.
+class PlayerUI::Countdown : public Node {
+ public:
+  float fraction = -1;
+  Vec2 measureContent(FontSystem&) override { return {10, 6}; }
+  void drawSelf(Painter& p) override {
+    if (fraction < 0) return;
+    p.rect(frame, 3, Color::hex(0xFFFFFF26));
+    p.rect({frame.x, frame.y, std::max(frame.h, frame.w * clampf(fraction, 0, 1)), frame.h}, 3, theme().accent);
+  }
+};
+
+PlayerUI::PlayerUI(PlayerActions actions) : act_(std::move(actions)) {
+  buildControls();
+  buildQuickBar();
+  buildUpNext();
+  buildDock();
+  picker.root.visible = false;
+}
+
+void PlayerUI::buildUpNext() {
+  const Theme& th = theme();
+  Node& root = upNext.root;
+  root.padding = Insets::all(kMargin);
+  root.align = Align::Stretch;
+  upNextBox_ = root.add<Box>();
+  upNextBox_->fill = th.panel;
+  upNextBox_->border = th.panelBorder;
+  upNextBox_->radius = 24;
+  upNextBox_->shadowBlur = 18;
+  upNextBox_->axis = Axis::Row;
+  upNextBox_->padding = Insets::all(18);
+  upNextBox_->gap = 22;
+  upNextBox_->align = Align::Center;
+  upNextImage_ = upNextBox_->add<Image>();
+  upNextImage_->width = 300;
+  upNextImage_->height = 169;
+  upNextImage_->radius = 14;
+  Node* col = upNextBox_->add<Node>();
+  col->axis = Axis::Column;
+  col->gap = 6;
+  col->grow = 1;
+  col->align = Align::Stretch;
+  auto* heading = col->add<Label>("Up Next", th.textSmall, FontWeight::SemiBold);
+  heading->color = th.accent;
+  upNextTitle_ = col->add<Label>("", th.textBody, FontWeight::SemiBold);
+  upNextTitle_->setWrap(370, 1);
+  upNextDetail_ = col->add<Label>("", th.textSmall);
+  upNextDetail_->setWrap(370, 2);
+  upNextDetail_->color = th.textDim;
+  Node* buttons = col->add<Node>();
+  buttons->axis = Axis::Row;
+  buttons->gap = th.space3;
+  buttons->align = Align::Center;
+  buttons->padding = Insets{0, 8, 0, 0};
+  upNextPlay_ = buttons->add<Button>(Icon::Next, "Play", Button::Style::Pill);
+  upNextPlay_->iconSize = 24;
+  upNextPlay_->setSelected(true);  // reads as the main action
+  upNextPlay_->onActivate = [this] { if (act_.playNext) act_.playNext(); };
+  auto* close = buttons->add<Button>(Icon::Close);
+  close->iconSize = 24;
+  close->onActivate = [this] { if (act_.dismissUpNext) act_.dismissUpNext(); };
+  countdown_ = col->add<Countdown>();
+  countdown_->padding = Insets{0, 6, 0, 0};
+  upNext.root.visible = false;
+}
+
+void PlayerUI::setUpNext(const std::string& title, const std::string& detail, const media::ImageRequest& image) {
+  upNextTitle_->setText(title);
+  upNextDetail_->setText(detail);
+  upNextImage_->setRequest(image);
+}
+
+void PlayerUI::setUpNextCountdown(float f) {
+  if (f == countdown_->fraction) return;
+  countdown_->fraction = f;
+  countdown_->invalidate();
+}
+
+void PlayerUI::buildControls() {
+  const Theme& th = theme();
+  Node& root = controls.root;
+  root.padding = Insets::all(kMargin);
+  root.align = Align::Stretch;
+  // The box sits at the bottom; the room above is for scrub previews.
+  root.axis = Axis::Column;
+  root.justify = Align::End;
+  controlsBox_ = root.add<Box>();
+  controlsBox_->height = 224 - 2 * kMargin;
+  controlsBox_->fill = th.panel;
+  controlsBox_->border = th.panelBorder;
+  controlsBox_->radius = th.radiusPanel;
+  controlsBox_->shadowBlur = 16;
+  controlsBox_->axis = Axis::Column;
+  controlsBox_->padding = Insets{28, 6, 28, 14};
+  controlsBox_->align = Align::Stretch;
+
+  scrub_ = controlsBox_->add<ScrubBar>();
+  scrub_->onSeek = [this](double t, bool final) { if (act_.seek) act_.seek(t, final); };
+
+  Node* row = controlsBox_->add<Node>();
+  row->axis = Axis::Row;
+  row->align = Align::Center;
+  row->height = 76;
+
+  Node* left = row->add<Node>();
+  left->axis = Axis::Column;
+  left->width = 320;
+  left->justify = Align::Center;
+  time_ = left->add<Label>("0:00 / 0:00", th.textBody, FontWeight::Medium);
+  chapter_ = left->add<Label>("", th.textSmall);
+  chapter_->color = th.textDim;
+  chapter_->visible = false;
+
+  row->add<Node>()->grow = 1;
+  Node* mid = row->add<Node>();
+  mid->axis = Axis::Row;
+  mid->gap = th.space4;
+  mid->align = Align::Center;
+  auto* back = mid->add<Button>(Icon::SkipBack);
+  back->onActivate = [this] { if (act_.skip) act_.skip(-10); };
+  play_ = mid->add<Button>(Icon::Pause);
+  play_->iconSize = 34;
+  play_->onActivate = [this] { if (act_.togglePause) act_.togglePause(); };
+  auto* fwd = mid->add<Button>(Icon::SkipForward);
+  fwd->onActivate = [this] { if (act_.skip) act_.skip(10); };
+  row->add<Node>()->grow = 1;
+
+  Node* right = row->add<Node>();
+  right->axis = Axis::Row;
+  right->width = 320;
+  right->justify = Align::End;
+  right->align = Align::Center;
+  right->gap = th.space2;
+  audio_ = right->add<Button>(Icon::Audio);
+  subs_ = right->add<Button>(Icon::Subtitles);
+  // Down from the transport lands on the quick bar, not the track buttons.
+  scrub_->navNext[int(Dir::Down)] = play_;
+}
+
+void PlayerUI::buildQuickBar() {
+  const Theme& th = theme();
+  Node& root = quickBar.root;
+  root.padding = Insets::all(kMargin);
+  root.justify = Align::Center;
+  root.align = Align::Center;
+  quickBox_ = root.add<Box>();
+  quickBox_->fill = th.panel;
+  quickBox_->border = th.panelBorder;
+  quickBox_->radius = 34;
+  quickBox_->shadowBlur = 14;
+  quickBox_->axis = Axis::Column;
+  quickBox_->align = Align::Center;
+  // Room for a focused tile to grow without crossing the edge.
+  quickBox_->padding = Insets::all(th.space3);
+  quickBox_->gap = th.space1;
+
+  auto row = [&] {
+    Node* r = quickBox_->add<Node>();
+    r->axis = Axis::Row;
+    r->gap = th.space1;
+    r->align = Align::Center;
+    return r;
+  };
+  auto sep = [&](Node* r) {
+    auto* b = r->add<Box>();
+    b->width = 2;
+    b->height = 48;
+    b->fill = Color::hex(0xFFFFFF1C);
+  };
+  auto tile = [&](Node* r, Icon icon, const char* label, std::function<void()> f) {
+    auto* b = r->add<Button>(icon, label, Button::Style::Tile);
+    b->onActivate = std::move(f);
+    return b;
+  };
+
+  // The screen: presets, curve, recenter, size and distance, plane mode.
+  Node* screen = row();
+  const char* names[3] = {"Seat", "Cinema", "Bed"};
+  Icon icons[3] = {Icon::Seat, Icon::Cinema, Icon::Bed};
+  Preset ps[3] = {Preset::Seat, Preset::Cinema, Preset::Bed};
+  for (int i = 0; i < 3; ++i) {
+    Preset p = ps[i];
+    presets_[i] = tile(screen, icons[i], names[i], [this, p] { if (act_.preset) act_.preset(p); });
+  }
+  sep(screen);
+  curve_ = tile(screen, Icon::Flat, "Flat", [this] { if (act_.toggleCurve) act_.toggleCurve(); });
+  center_ = tile(screen, Icon::Recenter, "Center", [this] { if (act_.recenter) act_.recenter(); });
+  adjust_ = tile(screen, Icon::Adjust, "Adjust", [this] { if (act_.adjust) act_.adjust(); });
+  sep(screen);
+  plane_ = tile(screen, Icon::Plane, "Plane", [this] { if (act_.togglePlane) act_.togglePlane(); });
+  follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.toggleFollow) act_.toggleFollow(); });
+
+  // The view: environment, peek, brightness, night.
+  Node* view = row();
+  const char* envNames[3] = {"Void", "Theater", "Passthrough"};
+  Icon envIcons[3] = {Icon::Void, Icon::Theater, Icon::Window};
+  Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
+  for (int i = 0; i < 3; ++i) {
+    Environment e = envs[i];
+    envs_[i] = tile(view, envIcons[i], envNames[i], [this, e] { if (act_.environment) act_.environment(e); });
+  }
+  sep(view);
+  peek_ = tile(view, Icon::Eye, "Peek", [this] { if (act_.togglePeek) act_.togglePeek(); });
+  sep(view);
+  dimmer_ = view->add<Button>(Icon::Minus);
+  dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
+  level_ = view->add<Button>(Icon::Sun, "100%", Button::Style::Tile);
+  level_->focusable = false;
+  brighter_ = view->add<Button>(Icon::Plus);
+  brighter_->onActivate = [this] { if (act_.brightness) act_.brightness(1); };
+  night_ = tile(view, Icon::Moon, "Night", [this] { if (act_.toggleNight) act_.toggleNight(); });
+}
+
+void PlayerUI::buildDock() {
+  const Theme& th = theme();
+  Node& root = dock.root;
+  root.padding = Insets::all(kMargin);
+  root.justify = Align::Center;
+  root.align = Align::Center;
+  dockBox_ = root.add<Box>();
+  dockBox_->fill = th.panel;
+  dockBox_->border = th.panelBorder;
+  dockBox_->radius = 42;
+  dockBox_->shadowBlur = 12;
+  dockBox_->axis = Axis::Row;
+  dockBox_->align = Align::Center;
+  dockBox_->padding = Insets::all(th.space2);
+  dockBox_->gap = th.space2;
+  auto* back = dockBox_->add<Button>(Icon::Back);
+  back->onActivate = [this] { if (act_.back) act_.back(); };
+  auto* menu = dockBox_->add<Button>(Icon::Menu);
+  menu->onActivate = [this] { if (act_.menu) act_.menu(); };
+
+  // Tracking badge: position tracking is unreliable; select for plane mode.
+  Node& b = badge.root;
+  b.padding = Insets::all(kMargin);
+  b.justify = Align::Center;
+  b.align = Align::Center;
+  auto* box = b.add<Box>();
+  box->fill = th.panel;
+  box->border = th.accent.withAlpha(0.55f);
+  box->radius = 42;
+  box->shadowBlur = 12;
+  box->padding = Insets::all(th.space2);
+  badgeButton_ = box->add<Button>(Icon::Plane);
+  badgeButton_->setSelected(true);
+  badgeButton_->onActivate = [this] { if (act_.togglePlane) act_.togglePlane(); };
+}
+
+double upNextLead(const std::vector<Chapter>& chapters, double duration, double fallback) {
+  if (!(duration > 0)) return fallback;
+  for (const Chapter& c : chapters) {
+    std::string t;
+    for (char ch : c.title) t += char(std::tolower(static_cast<unsigned char>(ch)));
+    bool credits = t.find("credit") != std::string::npos || t == "ed" || t == "ending" || t == "outro" ||
+                   t.find("end titles") != std::string::npos || t.find("closing") != std::string::npos;
+    // Only near the end: an opening "credits" chapter is not the end.
+    if (credits && c.time >= duration * 0.7 && duration - c.time >= 5) return duration - c.time;
+  }
+  return fallback;
+}
+
+void PlayerUI::sync(const PlayerState& s, bool curved, int activePreset, const ViewState& v) {
+  scrub_->setTimes(s.position, s.duration, s.cachedUntil);
+  if (s.chapters.size() != chapterCount_) {
+    std::vector<double> marks;
+    for (auto& c : s.chapters) marks.push_back(c.time);
+    scrub_->setChapters(marks);
+    chapterCount_ = s.chapters.size();
+  }
+  double shown = scrub_->displayPosition();
+  time_->setText(formatTime(shown) + " / " + formatTime(s.duration));
+  std::string chap;
+  for (auto& c : s.chapters)
+    if (c.time <= shown + 0.25) chap = c.title;
+  // Some files name chapters by their start time; that says nothing new.
+  if (chap.size() >= 5 && std::isdigit(static_cast<unsigned char>(chap[0])) && chap.find(':') != std::string::npos &&
+      chap.find_first_not_of("0123456789:.") == std::string::npos)
+    chap.clear();
+  chapter_->setVisible(!chap.empty());
+  chapter_->setText(chap);
+  play_->setIcon(s.paused || s.ended ? Icon::Play : Icon::Pause);
+  bool hasAudio = false, hasSubs = false;
+  for (auto& t : s.tracks) {
+    hasAudio |= t.type == "audio";
+    hasSubs |= t.type == "sub";
+  }
+  audio_->enabled = hasAudio;
+  subs_->enabled = hasSubs;
+  for (int i = 0; i < 3; ++i) presets_[i]->setSelected(activePreset == i);
+  curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
+  curve_->setLabel(curved ? "Curved" : "Flat");
+  adjust_->setSelected(v.adjusting);
+  Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
+  for (int i = 0; i < 3; ++i) envs_[i]->setSelected(v.environment == envs[i]);
+  if (envs_[2]->enabled != v.passthroughAvailable) {
+    envs_[2]->enabled = peek_->enabled = v.passthroughAvailable;
+    envs_[2]->invalidate();
+    peek_->invalidate();
+  }
+  peek_->setSelected(v.peek);
+  char pct[16];
+  std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
+  level_->setLabel(pct);
+  night_->setSelected(v.night);
+  plane_->setSelected(v.plane);
+  follow_->setIcon(v.follow ? Icon::Follow : Icon::Lock);
+  follow_->setLabel(v.follow ? "Follow" : "Lock");
+  if (follow_->enabled != v.plane) {
+    follow_->enabled = v.plane;
+    follow_->invalidate();
+  }
+  if (subScaleValue_) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%d%%", int(s.subScale * 100 + 0.5));
+    subScaleValue_->setText(buf);
+  }
+  if (pickerKind_ != Picker::None) {
+    // Keep check marks in step with the player.
+    for (auto& c : pickerBox_->children) {
+      auto* list = dynamic_cast<ScrollList*>(c.get());
+      if (!list) continue;
+      size_t i = 0;
+      std::vector<const Track*> tracks;
+      std::string type = pickerKind_ == Picker::Audio ? "audio" : "sub";
+      for (auto& t : s.tracks)
+        if (t.type == type) tracks.push_back(&t);
+      bool anySub = false;
+      for (auto* t : tracks) anySub |= t->selected;
+      for (auto& item : list->children) {
+        auto* li = dynamic_cast<ListItem*>(item.get());
+        if (!li) continue;
+        bool sel;
+        if (pickerKind_ == Picker::Subtitles && i == 0)
+          sel = !anySub;
+        else {
+          size_t ti = pickerKind_ == Picker::Subtitles ? i - 1 : i;
+          sel = ti < tracks.size() && tracks[ti]->selected;
+        }
+        if (sel != li->selected) {
+          li->selected = sel;
+          li->invalidate();
+        }
+        ++i;
+      }
+    }
+  }
+}
+
+void PlayerUI::rebuildPicker(const PlayerState& s) {
+  const Theme& th = theme();
+  Node& root = picker.root;
+  root.clearChildren();
+  subScaleValue_ = nullptr;
+  root.padding = Insets::all(kMargin);
+  root.align = Align::End;  // sits on the panel's bottom edge, grows upward
+  root.justify = Align::End;
+  pickerBox_ = root.add<Box>();
+  pickerBox_->fill = th.popup;
+  pickerBox_->border = th.panelBorder;
+  pickerBox_->radius = 24;
+  pickerBox_->shadowBlur = 20;
+  pickerBox_->axis = Axis::Column;
+  pickerBox_->padding = Insets{12, 16, 12, 12};
+  pickerBox_->gap = th.space1;
+  pickerBox_->align = Align::Stretch;
+  pickerBox_->width = 520;
+
+  bool audio = pickerKind_ == Picker::Audio;
+  auto* header = pickerBox_->add<Label>(audio ? "Audio" : "Subtitles", th.textSmall, FontWeight::SemiBold);
+  header->color = th.textDim;
+  header->padding = Insets{16, 4, 16, 8};
+
+  auto* list = pickerBox_->add<ScrollList>();
+  list->align = Align::Stretch;
+  list->maxHeight = audio ? 480 : 330;
+  std::string type = audio ? "audio" : "sub";
+  bool anySelected = false;
+  for (auto& t : s.tracks)
+    if (t.type == type && t.selected) anySelected = true;
+  if (!audio) {
+    auto* off = list->add<ListItem>("Off", "", !anySelected);
+    off->onActivate = [this] { if (act_.selectSubtitle) act_.selectSubtitle(0); };
+  }
+  int index = 1;
+  for (auto& t : s.tracks) {
+    if (t.type != type) continue;
+    std::string title, detail;
+    trackText(t, index++, title, detail);
+    auto* item = list->add<ListItem>(title, detail, t.selected);
+    int64_t id = t.id;
+    item->onActivate = [this, id, audio] {
+      if (audio && act_.selectAudio) act_.selectAudio(id);
+      if (!audio && act_.selectSubtitle) act_.selectSubtitle(id);
+    };
+  }
+
+  if (!audio) {
+    auto* sep = pickerBox_->add<Box>();
+    sep->height = 1;
+    sep->fill = Color::hex(0xFFFFFF1A);
+    sep->padding = Insets{0, 4, 0, 4};
+
+    auto row = [&](const char* name) {
+      Node* r = pickerBox_->add<Node>();
+      r->axis = Axis::Row;
+      r->align = Align::Center;
+      r->padding = Insets{16, 2, 4, 2};
+      r->height = 72;
+      auto* l = r->add<Label>(name, th.textBody, FontWeight::Medium);
+      l->grow = 1;
+      return r;
+    };
+    Node* size = row("Size");
+    auto* minus = size->add<Button>(Icon::Minus);
+    minus->onActivate = [this] { if (act_.subtitleScale) act_.subtitleScale(-0.1); };
+    subScaleValue_ = size->add<Label>("100%", th.textBody, FontWeight::Medium);
+    subScaleValue_->width = 86;
+    subScaleValue_->textAlign = Align::Center;
+    auto* plus = size->add<Button>(Icon::Plus);
+    plus->onActivate = [this] { if (act_.subtitleScale) act_.subtitleScale(0.1); };
+
+    Node* pos = row("Position");
+    auto* up = pos->add<Button>(Icon::Up);
+    up->onActivate = [this] { if (act_.subtitlePosition) act_.subtitlePosition(-5); };
+    auto* spacer = pos->add<Node>();
+    spacer->width = 86;
+    auto* down = pos->add<Button>(Icon::Down);
+    down->onActivate = [this] { if (act_.subtitlePosition) act_.subtitlePosition(5); };
+    plus->navNext[int(Dir::Down)] = down;
+    minus->navNext[int(Dir::Down)] = up;
+    down->navNext[int(Dir::Up)] = plus;
+    up->navNext[int(Dir::Up)] = minus;
+  }
+  root.invalidateLayout();
+}
+
+void PlayerUI::openPicker(Picker p, const PlayerState& s, FocusManager& focus,
+                          std::vector<PointerRouter*> routers, FontSystem& fonts) {
+  if (p == Picker::None) return closePicker(focus, routers);
+  focus.forgetWithin(&picker.root);
+  for (auto* r : routers) r->forgetWithin(&picker.root);
+  pickerKind_ = p;
+  rebuildPicker(s);
+  picker.root.setVisible(true);
+  // Focus the selected item, or the first one.
+  std::vector<Node*> items;
+  collectFocusable(picker.root, items);
+  Node* target = items.empty() ? nullptr : items[0];
+  for (Node* n : items)
+    if (auto* li = dynamic_cast<ListItem*>(n); li && li->selected) {
+      target = n;
+      break;
+    }
+  // Lay out now so the list can scroll the target into view.
+  layout(picker.root, {0, 0, float(picker.width), float(picker.height)}, fonts);
+  focus.setFocus(target);
+}
+
+void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> routers) {
+  if (pickerKind_ == Picker::None) return;
+  Node* back = pickerKind_ == Picker::Audio ? static_cast<Node*>(audio_) : subs_;
+  focus.forgetWithin(&picker.root);
+  for (auto* r : routers) r->forgetWithin(&picker.root);
+  pickerKind_ = Picker::None;
+  picker.root.setVisible(false);
+  picker.root.clearChildren();
+  pickerBox_ = nullptr;
+  subScaleValue_ = nullptr;
+  focus.setFocus(back);
+}
+
+}  // namespace mt

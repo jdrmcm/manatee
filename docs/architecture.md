@@ -1,0 +1,933 @@
+# Architecture
+
+matinee is one C++20 program with no engine. A shared core (`App`) owns
+playback, the screen, the UI, the library browser and input handling. Front
+ends feed it input and show what it draws.
+
+```
+src/
+  main.cpp              options, picks a front end
+  app/                  the core: App, panel host, player controls, scripted input
+  browse/               the library browser: screens, cards, navigation
+  media/                repository interface, Jellyfin client, Seerr client,
+                        local store, image loader, playback reporting,
+                        downloads, offline library, progress sync (no GL,
+                        no UI)
+  net/                  HTTP over libcurl
+  core/                 math, settings file, XDG paths, logging, task pools
+  gfx/                  GL loader, shaders, 2D painter, fonts, scene renderer,
+                        texture cache
+  ui/                   UI tree, layout, widgets, virtual lists, text layout,
+                        keyboard, focus, animation, panels
+  scene/                screen placement and grab math, layer description,
+                        head tracking stabiliser and plane mode follow
+  input/                device-neutral input frame, tap and hold, ray
+                        filter, simulated tracking faults
+  video/                VideoBackend interface, the libmpv backend, the
+                        hardware decode policy
+  platform/
+    egl_context.*       windowless EGL context (headless, OpenXR)
+    desktop/            SDL3 window and the offscreen headless mode
+    xr/                 OpenXR session, actions, layers; graphics binding
+tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
+                        store migration, volumes, download queue, sync rule,
+                        Seerr mapping, request states, merged search,
+                        stabiliser, input and playback rules
+tools/                  test clip generator, fake Jellyfin and Seerr
+                        servers, network shim for offline tests, CJK font
+                        subset, aarch64 cross build
+assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
+patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
+```
+
+Two static libraries split the code: `matinee_media` (core, net, media) has
+no GL, OpenXR or UI include and links only libcurl, SQLite, nlohmann-json,
+libjpeg-turbo, libwebp and libpng, so another front end can reuse it.
+`matinee_core` adds graphics, UI, video and the app.
+
+## Frame flow
+
+Every loop iteration, in both front ends:
+
+1. The front end builds an `InputFrame`: head pose with the runtime's
+   validity flags, pointers (ray, select, grab, stick), discrete nav keys,
+   an analog nav stick and the peek button.
+2. `App::update` passes the head through the stabiliser (see Plane mode
+   and tracking), runs callbacks queued by worker threads (`MainQueue`),
+   uploads finished artwork, handles input, moves the screen, runs
+   animations and builds a `SceneFrame`.
+3. `App::renderSurfaces` draws a new video frame into the screen surface if
+   mpv has one, the browser into its surface if it changed, and each UI
+   panel only if something in it changed.
+4. The front end shows the `SceneFrame`:
+   - XR: each `Layer` becomes a quad or cylinder composition layer; the
+     projection layer holds the environment and any layer the runtime cannot
+     show (`inProjection`); rays, cursors and handles go into a second
+     projection layer with alpha on top.
+   - Desktop: `SceneRenderer` draws the same layers as meshes from a virtual
+     head, then the overlay, then encodes to sRGB for the window.
+5. `App::presented` tells mpv a frame reached the display.
+
+The desktop loop sleeps on events when nothing moves. mpv wakes it when a
+frame is due, and `MainQueue::post` wakes it when a worker finishes, so
+paused playback and an idle browser cost almost nothing. The XR loop is
+paced by `xrWaitFrame`.
+
+Layers and overlay shapes are placed in the app's world. Just before the
+frame goes out, `buildScene` moves them by the stabiliser's offset into
+the runtime's space; pointer rays come in the other way.
+
+## Color
+
+All render targets are sRGB textures (`GL_SRGB8_ALPHA8`), so shaders write
+linear light and the GPU encodes. mpv gets `target-trc=linear` and
+`dither-depth=no` for the same reason, and tone maps HDR to a 203 nit SDR
+target. UI colors are given in sRGB and converted in the shader; panels use
+premultiplied alpha. Blending happens in linear light, where a little
+transparency lets a lot of the picture show through, so panels are opaque.
+
+## Graphics
+
+One GL code path that only uses calls common to GLES 3.0 and desktop GL 3.3
+core (plus `glTexStorage2D`). Shaders get a `#version 300 es` or `#version 330
+core` header at build time. `--gles` runs the desktop on a GLES 3.2 context to
+check that path.
+
+In XR mode the context comes from EGL and binds through `XR_MNDX_egl_enable`
+(`platform/xr/egl_binding.cpp`). The binding sits behind
+`XrGraphicsBinding`, so a Vulkan binding can replace it.
+
+## Video
+
+`VideoBackend` (`video/video_backend.h`) is the only thing the rest of the
+code knows about playback. `MpvBackend` uses the libmpv OpenGL render API and
+renders straight into the screen surface: in XR that is the swapchain image
+the compositor samples, so a frame is decoded, converted once by mpv and
+sampled once by the compositor. Frames render only when mpv says one is due
+(`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME=0`, `video-timing-offset=0`); when
+nothing changes the layer keeps showing the last image with no copy.
+
+Hardware decode can be set with `--hwdec` or `video.hwdec` in the settings
+file, which turns the decode policy below off. Without either, the default
+is `v4l2m2m-copy,auto-safe` when a V4L2 decoder node (`/dev/video-dec0`)
+is there, else `auto-safe` (`video/decode_policy.h`). The policy:
+
+- mpv tries the hardware first. When the hardware cannot take a stream
+  (AV1 on the Steam Frame, 10-bit HEVC, a busy or failing decoder), mpv
+  falls back to software on its own; the patched libavcodec makes those
+  cases fail with an error instead of a wrong picture or a hang.
+- A failure is remembered by codec and profile (`hevc/Main 10`) for the
+  session: an `on_preloaded` hook sets `file-local-options/hwdec=no` for
+  the next such file, so it starts in software.
+- If the hardware hands over 8-bit pictures for a 10-bit profile, the file
+  is moved to software at once.
+
+The aarch64 bundle carries libavcodec rebuilt from the FFmpeg release
+Debian ships, with the V4L2 fixes in `patches/ffmpeg/` (each patch says
+what it fixes): capture formats come from the driver's list, the decoder
+can be flushed (end of file, seek), and no wait is unbounded.
+
+The render context runs with `MPV_RENDER_PARAM_ADVANCED_CONTROL`, so the
+render thread must never make a synchronous mpv call: the core can be
+waiting on that thread (hardware decoder setup does), and a
+`mpv_get_property` or `mpv_set_property` from it then blocks for good.
+Statistics are observed properties, cached as they change, and every
+property write is `mpv_set_property_async`. `MATINEE_MPV_LOG=v` (or
+`debug`) passes more of mpv's log through.
+
+## The screen
+
+`scene/screen.*` holds the placement (`ScreenPlacement`: center, rotation,
+width, curved) in anchor space. The anchor is the head pose at the last
+recenter, yaw only. Recenter eases the anchor to the current head, so the
+screen glides back in front. Grabbing keeps the grabbed point under the ray
+and turns the screen to face the viewer; pushing and pulling scale the
+distance exponentially (stick, wheel) and add boosted hand motion along the
+ray. Corners resize about the center with the aspect kept. Presets are fixed
+placements. Placement and subtitle settings save to
+`$XDG_CONFIG_HOME/matinee/settings.conf` a second after a change.
+
+Curved screens use `XR_KHR_composition_layer_cylinder` where the runtime has
+it (the Steam Frame lists it, although the Khronos inventory says no).
+Otherwise the screen is a
+mesh in the projection layer, drawn from a plain texture instead of a
+swapchain. `SurfaceFactory::createSurface(..., sampled)` picks which.
+
+## UI foundation
+
+The UI is built to carry the later library browser, not just the player bar.
+
+- `ui::Node`: a tree with flex-style layout (`Axis::Row`, `Column`, `Stack`,
+  padding, gap, grow, align, justify, fixed sizes). Frames are absolute panel
+  pixels after `layout()`.
+- Widgets (`ui/widgets.h`): `Box`, `Label`, `Button` (round, pill, tile),
+  `ListItem`, `ScrollList` (clips, scrolls to keep focus in view),
+  `ScrubBar`. Icons are drawn from shapes (`drawIcon`), no image files.
+- `ui::Panel`: a tree with a fixed pixel size drawn into its own surface,
+  redrawn only when `dirty`. Each panel is one compositor layer.
+- Text: FreeType rasterizes at the exact pixel size with quarter-pixel
+  positions, HarfBuzz shapes (with tabular figures), glyphs share one R8
+  atlas.
+- Animation: `Smoothed` (exponential chase, safe to retarget) and `Tween`
+  (eased, fixed length). Nodes animate hover, focus and press.
+- Focus: `FocusManager` moves focus by direction across several panels at
+  once; each panel maps into a shared plane (screen-local meters). Explicit
+  `navNext` links override geometry. A modal scope (the track picker) keeps
+  focus inside until it closes.
+- Pointers: `PointerRouter` per pointer gives hover, press, drag and click,
+  and hovering moves focus, so ray and stick never disagree about what is
+  selected.
+- Panel size in the world follows the screen distance so UI keeps the same
+  angular size (26 px per degree).
+
+Back always closes the topmost thing: the picker, then the controls, then
+the Up Next card; with nothing open it leaves playback.
+
+## Input
+
+`InputFrame` carries up to three pointers (left, right, mouse), each with a
+ray, select, grab, thumbstick and push, plus nav keys and a nav stick. The
+app turns the stick into repeating key presses, so stick and d-pad behave the
+same. XR bindings exist for the Valve Frame controller
+(`/interaction_profiles/valve/frame_controller_valve`, only when
+`XR_VALVE_frame_controller_interaction` is listed), Index, Touch, the KHR
+simple controller and hands (`XR_EXT_hand_interaction`: pinch selects, grasp
+grabs). `InputFrame::text` carries typed characters from a desktop keyboard
+while a text field wants them.
+
+While the player controls are hidden or still fading in, Accept only brings
+them up (or takes the Up Next card); the next press acts on the focused
+button.
+
+Either hand alone is enough: trigger, squeeze, stick (and its click) and
+two buttons, Back and Menu. Tap and hold come from `TapHold`
+(`input/gestures.h`), so one button does two things without a modifier.
+
+| Action | Frame | Index | Touch | Desktop |
+|---|---|---|---|---|
+| Select | trigger | trigger | trigger | left mouse |
+| Accept the focused item | A, or trigger with the ray on nothing | right A, same | A, same | Enter |
+| Grab screen | squeeze | squeeze force | squeeze | middle mouse, G, or drag the picture |
+| Push / pull, resize | stick up/down, left/right while grabbing | same | same | wheel or W/S while grabbing |
+| Navigate | sticks, left d-pad | sticks | sticks | arrows, gamepad |
+| Back | B, left bumper | right B, left A | B, Y | Esc, Backspace |
+| Controls (quick bar while browsing) | menu, view (tap) | left B | menu (tap) | Tab, M |
+| Peek while held | right bumper, or hold menu/view | hold left B | X, or hold menu | hold P |
+| Peek on or off | tap right bumper | | tap X | tap P |
+| Play/pause | tap a stick | tap a stick | tap a stick | Space |
+| Recenter | hold a stick down 0.6 s | same | same | R |
+
+Hands have pinch (select) and grasp (grab) only. While a hand is tracked, a
+small dock with Back and Menu shows under the lower left corner of the
+screen. Pinching a partly visible card focuses it and scrolls it into view,
+so rows and pages move without a wheel.
+
+In plane mode controller rays tilt up 30 degrees about the controller's
+own X axis, so a hand resting in the lap points at the screen. Controller
+and hand rays go through a 1 euro filter (`RayFilter`): steady when the
+hand is still, no lag when it moves.
+
+A stick on the hand whose ray is on the library scrolls what is under the
+ray (1400 px/s at full tilt) while the cursor shows; once the cursor has
+faded (1.6 s without moving the ray) the same stick moves focus. A ray
+resting on the screen therefore does not take the stick away from someone
+navigating by stick alone.
+
+## Panels
+
+`app/panel_host.*` holds the panels shown as their own layers: player
+controls, quick bar, track picker, Up Next, the hand dock and the tracking
+badge. Each `HostedPanel` has a
+surface, a world placement, an optional box (hits outside it pass through)
+and flags the app sets each frame: shown (a layer), focusable (a focus
+scope), interactive (takes pointer hits), modal. `App::layoutPanels` places
+them; the host turns them into layers, focus scopes and hit tests.
+
+The controls panel has 200 px of transparent room above the bar for scrub
+previews; only the box takes hits.
+
+## Library and browsing
+
+### Where the browser lives
+
+The browser is one 1920x1080 `ui::Panel` drawn into its own surface and
+shown on the big screen: the same grabbable, resizable, curvable screen as
+the video. While browsing the screen keeps a 16:9 shape; when playback
+starts the screen layer switches to the video surface and takes the video's
+shape. Back from playback returns to the page that started it.
+
+Keeping the browser on the screen means one thing to place in the room, the
+same grab, resize, preset and curve for both, and text that stays at the
+size the viewer chose. A separate floating browser panel was the
+alternative; it would need its own placement and would compete with the
+video for the same spot.
+
+The browser fades to black while a stream opens (a spinner shows), and the
+video replaces it on its first frame. If the stream fails, the page comes
+back. The quick bar (presets, curve, recenter) opens with Menu while
+browsing.
+
+### Screens
+
+`browse/browser.*` keeps a stack of `Screen`s; each builds its own node tree
+under a screen root. Push slides the new page in from the right and fades
+it in (0.26 s, ease out); back reverses it. Back always pops one level: a
+popup, the Quick Connect step, the page. At the root it does nothing.
+
+| Screen | File | Contents |
+|---|---|---|
+| Home | `home_screen.cpp` | tab bar (search, home, libraries, requests, downloads, offline, sign out or sign in), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
+| Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state (popup lists) |
+| Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
+| Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
+| Sign-in | `signin_screen.cpp` | server address with the keyboard, then a Quick Connect code and polling |
+| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, the queue with progress, downloaded movies and shows by size; a show opens its own list by season |
+| Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
+| Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link and Skip; then working, a Quick Connect code to approve by hand, or an API key field |
+
+Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
+state: a check when played, a count of unplayed episodes on shows, a
+progress bar when started. A small disc in the top left shows download
+state (see below). Continue Watching and Next Up use the show's
+landscape art rather than the episode still (servers can blur unwatched
+stills to avoid spoilers).
+
+Selecting a card in Continue Watching or Next Up plays it; elsewhere it
+opens the page. Play/pause on a focused card plays it directly.
+
+### UI pieces added for the browser
+
+- `VirtualList` (`ui/collections.*`): a horizontal row or a vertical grid
+  that builds nodes only for items near the visible range (2 items or grid
+  rows beyond it), rebinding nodes that scroll out to items scrolling in.
+  The focused item always stays built, so focus survives scrolling and data
+  refreshes (`setCount` keeps nodes and binds them again).
+- Scrolling containers implement `revealChild` (scroll focus into view) and
+  `scrollBy` (wheel). `ScrollList` can rest the focused row at a fixed
+  `anchor` and reveals the nearest node marked `revealTarget` (a whole row).
+- `Label` wraps at spaces up to `maxLines` with an ellipsis
+  (`ui/text.*`: shape once, break at HarfBuzz clusters).
+- `ImageSlot` / `Image`: artwork from the texture cache, crop to fill or
+  fit, fade-in when it arrives (none if it was already in memory).
+- `Keyboard`, `Key`, `TextField` (`ui/keyboard.*`): keys are focusable
+  nodes, so stick and ray both work. URL layout has `http://`, `https://`
+  and `:8096` keys. A desktop keyboard types into the field too.
+- `NodeObserver`: focus and pointer routers drop pointers to nodes as they
+  are destroyed, since virtual lists destroy nodes while scrolling.
+- `Painter::gradient` for backdrop shading (hard edged so bands tile).
+
+### Input on the browser
+
+Stick and keys move focus geometrically across the page; rows scroll to
+keep focus in view. The ray hit on the screen maps to browser pixels:
+hovering a card focuses it, a click activates it, the wheel scrolls what is
+under the pointer. Dragging the background still moves the screen; corners
+still resize it.
+
+## Data
+
+### Repository
+
+`media/repository.h` is all the UI knows about data: home rows, item
+details, seasons, episodes, next up, the next episode, library pages,
+genres, search, a playable source, image requests, playback reports and
+played state, and for downloads: start, pause, remove, state, the list,
+storage and the online or offline mode. Answers come back on the main
+thread through `MainQueue`. The app holds one `LibraryRepository`, which
+answers from the server or from the downloads (see below).
+
+A call can answer twice: first from the local store (`cached`, not
+`final`), then fresh from the server (`final`). A failed refresh after a
+cached answer arrives with `ok` clear and `cached` set, so screens keep
+what they show. Screens refresh when `userDataVersion()` changes (after a
+stop report or a watched toggle).
+
+Search results are `SearchResult`s with a source (library or request); a
+request service result carries its state in `item.request`.
+
+Request calls (`requestsLinked`, `canRequest`, `discover`, `requests`,
+`requestAccess`, `requestView`, `request`) have defaults that do nothing,
+so the offline repository needs no changes. Titles that are not in the
+library have ids like `tmdb:movie:603` and `tmdb:tv:1399`; `item`,
+`seasons` and `episodes` answer for them from Seerr, so the detail page
+works the same for both.
+
+### Jellyfin
+
+`media/jellyfin_repository.*` implements the repository over HTTP:
+
+- Six worker threads; home runs its requests in parallel (libraries,
+  resume, next up, latest, then one row per library).
+- Every answer is stored in SQLite (`media/cache_store.*`, one `entries`
+  table keyed by query, values in the app's own model JSON, not the
+  server's), so the next launch opens at once.
+- `media/jellyfin_api.*`: JSON to model mapping and request paths, pure
+  functions with unit tests.
+- Requests use 3 s connect and 15 s total timeouts and abort when the
+  repository is destroyed. Nothing on the main thread waits on the network:
+  the UI comes up first and fills in.
+- The client sends `Authorization: MediaBrowser Client="matinee", ...`.
+- Sign-in: `probeServer` tries https, then http, then port 8096 when those
+  were not typed, and keeps the address after redirects. Quick Connect
+  (`/QuickConnect/Initiate`, poll `/QuickConnect/Connect` every 3 s,
+  `/Users/AuthenticateWithQuickConnect`). The session is saved to
+  `<config>/session.json` with mode 0600; `<config>/device-id` holds a
+  random id for this install.
+
+The local store and image cache live under `<cache>/<key>/`, where `<key>`
+is a hash of server address and user (`meta.db`, `images/`).
+
+### Artwork
+
+1. A widget near the screen asks `TextureCache::get` every frame (from
+   `animateSelf`), with an `ImageRequest` the repository built: a key with
+   the artwork tag and size, a URL, headers. Widths come from a few buckets
+   (`look::bucketWidth`) a little above the drawn size, and the server
+   scales (`maxWidth`, `quality=90`).
+2. `ImageLoader` (4 threads, newest request first): disk cache, else
+   network (then written to disk), then decode (libjpeg-turbo, libpng,
+   libwebp) to RGBA.
+3. The result comes back through `MainQueue`; `TextureCache::update` uploads
+   at most 4 ms worth per frame into sRGB textures with mipmaps.
+4. Loads nobody asked for in 0.75 s are cancelled (the transfer aborts).
+   Textures stay up to 384 MB, least recently used out first. The disk
+   cache is trimmed to 1 GB, oldest first, at startup.
+
+### Playback of library items
+
+`Repository::playable` fetches the item with its media sources and builds
+a direct play URL (`/Videos/{id}/stream?static=true&mediaSourceId=...`):
+the original file, no transcode. The auth header goes to mpv as
+`http-header-fields` (set as a node list, since the value has commas).
+External subtitle streams are added with `sub-add` once the file opens.
+Playback resumes from the server's resume point unless the item is nearly
+done; Start over plays from 0.
+
+`media/playback_session.*` reports start when the file opens, progress
+every 10 s and on pause or seek, stop when leaving, and at the natural end
+reports stop at the end and marks the item played. It also saves the
+position on the device every 3 s (see Progress and sync).
+
+Up Next: for episodes the next one is fetched at start. A card shows when
+a chapter named like the credits starts ("Credits", "End Credits",
+"Ending", "ED", "Outro", "Closing", "End titles"; only one in the last 30%
+of the file and at least 5 s long), else 30 s before the end (past half
+way), over the lower right of the picture, lifted
+above the controls while they show. At the end it counts down 8 s and
+plays the next episode; Play starts it now, the close button or Back
+dismisses it.
+
+Scrub previews: if the item has trickplay sheets,
+`ScrubBar::previewProvider` returns the sheet texture and the thumbnail's
+rectangle for the time under the pointer or the last stick step. Sheets
+load through the texture cache like artwork. Items without trickplay show
+the time bubble only.
+
+## Downloads and the offline library
+
+### Pieces
+
+| File | Job |
+|---|---|
+| `media/library_repository.*` | the repository the UI holds: routes each call to the server or the downloads, decides online or offline, owns the queue and the local progress, runs the sync |
+| `media/offline_repository.*` | the same answers as the server (home, libraries, pages, seasons, episodes, next up, search, playable) built from what is downloaded |
+| `media/downloads.*` | the download queue and transfers |
+| `media/offline_store.*` | typed access to the offline tables |
+| `media/sync.*` | local progress (`LocalStates`) and the conflict rule (`planSync`) |
+| `media/volumes.*` | internal storage and mounted cards |
+| `browse/downloads_screen.cpp` | the downloads view |
+
+The browse screens are shared: a page does not know whether the server or
+the downloads answered it. Item ids are the server's in both, so a page
+stays valid when the mode changes.
+
+### Storage
+
+The local store (`meta.db`) is at schema version 2. Version 1 stores (the
+cache) open and gain three tables; the cache rows stay.
+
+| Table | Rows |
+|---|---|
+| `downloads` | one per movie or episode asked for: state, error, volume id, folder, file name, total, done and synced bytes, side file bytes, times, the item JSON, side files (subtitles, trickplay) |
+| `offline_items` | show and season metadata for offline pages |
+| `user_state` | position and played state saved on this device, `dirty` until the server has it |
+
+Media files live on the chosen volume, under `matinee/<library key>/` on
+a card or `<data>/downloads/<library key>/` on internal storage
+(`<data>` is `$XDG_DATA_HOME/matinee`, or `<config-dir>/data`). Each
+download has its own folder (`<item id>.<n>`) with `media.<container>`,
+`subs/<index>.<ext>`, `trickplay/<n>.jpg` and `item.json`, a copy of the
+metadata. Artwork (posters, backdrops, logos, stills, cast photos) goes
+to `<cache>/<library key>/offline-art/` on internal storage, so pages keep
+their pictures while a card is out. It is shared between items and
+removed when nothing refers to it.
+
+With no session (never signed in, signed out, or the token expired) the
+app opens the store named by `library.key` in the settings file, so
+downloads still open and play.
+
+### Download engine
+
+- Movie or episode: one row. Season or show: the episode list comes from
+  the server (`isMissing=false`) and each episode becomes a row. Rows run
+  in the order they were added, two at a time.
+- Each download first fetches fresh metadata, the show and season
+  metadata, artwork at the widths the pages use (posters 720 px, backdrops
+  1920, logos 800, thumbs 960, cast 240), external subtitles and trickplay
+  sheets, then the file itself from `/Videos/{id}/stream?static=true`: the
+  original, no transcode.
+- The file is written to `media.<ext>.part` and renamed when complete,
+  then the folder is synced. Every 32 MB the part file is synced to disk
+  (`fdatasync`) and the synced length saved. A resume asks for
+  `Range: bytes=<synced>-` after cutting the part file back to that
+  length, so a kill or power cut never leaves bad bytes in the middle. A
+  server that ignores the range (200) restarts the file in the same
+  transfer; a range answer that does not match starts over.
+- A dropped connection retries: after 1 s if it moved data, otherwise
+  after 5 s, doubling to 5 minutes. A stall of 30 s with no data counts as
+  dropped. Nothing polls: one thread waits in `poll()` on an eventfd (new
+  work), the earliest retry, and `/proc/self/mounts` (a card coming or
+  going).
+- Before the file starts, the volume must have room for the rest plus
+  256 MB. A write that fails with no space (or a file too big) deletes the
+  part file and marks the download failed with "Disk full". A FAT32 card
+  refuses files over 4 GB up front.
+- Pause cancels the transfer and keeps the part file. Quitting does the
+  same but leaves the row queued, so it resumes on the next start.
+  Removing a running download cancels it and deletes its folder.
+- Progress reaches the UI as a version number (`downloadsVersion()`) and
+  at most two main-loop wakeups a second.
+
+### Volumes
+
+`VolumeList` lists internal storage first, then every mount from the mount
+table under `/run/media/`, `/media/` or `/mnt/` with a disk filesystem
+(vfat, exfat, ext4, btrfs, f2fs, ntfs, xfs). `/dev/mmcblk*` devices are
+"microSD card", others "USB drive", with the volume label. The first
+download to a card writes `matinee/.matinee-volume` with a random id;
+downloads remember that id, so a card is found again if it mounts at
+another path. A card that is not in the mount table is absent, even if
+its old mount folder still exists (writing there would fill internal
+storage). Its downloads show as unavailable (a card mark on cards and
+pages, "Card not found" on the button, "Insert the card to play" on the
+page) and nothing is deleted. Removing such a download only forgets it;
+its files stay on the card.
+
+The mount table and free space come through `VolumeSource`, so tests feed
+fake ones. `MATINEE_MOUNTS` (a file in mount table format) and
+`MATINEE_REMOVABLE_PREFIX` do the same for whole-app runs.
+
+### Online and offline
+
+`LibraryRepository::start` decides the mode before the first frame:
+
+- `--offline`: offline, and the transport refuses every request
+  (`BlockedTransport`); nothing tries the network.
+- No session: offline.
+- No default route in `/proc/net/route` or `/proc/net/ipv6_route` (radios
+  off): offline at once, no socket opened.
+- Otherwise it checks the server (`GET /Users/{id}`, 2 s connect, 3 s
+  total) while home shows. With downloads on the device, the first home
+  answer waits up to 0.4 s for that check (with none there is nothing
+  offline to open, so it does not wait). If the check fails, or has not answered in 0.4 s and
+  downloads exist, home opens on the downloads. A 401 marks the session
+  expired: offline with a "Sign in" tab.
+
+While offline (not by choice) a watcher thread looks for the server every
+20 s, checking for a route first, so with radios off it costs nothing.
+When the server answers, the mode turns online in place: the version
+number changes, the open screen fetches again from the server, answers
+still in flight from the old mode are dropped, and the back stack stays.
+A failed request while online with downloads present runs the check
+again, which can move the app offline the same way.
+
+The Offline tab switches to the downloads by hand. Downloads keep running
+then, since the network is fine. Pressing it again goes back online.
+
+Downloaded items play from disk in both modes. Online, the start position
+comes from the server's copy unless local progress is newer.
+
+curl looks names up on a thread; a lookup that hangs would hold up
+quitting while curl waits for it. `CURLOPT_QUICK_EXIT` leaves such a
+thread behind after a timeout instead.
+
+### Progress and sync
+
+`PlaybackSession` saves the position on the device every 3 s while it
+moves, on pause, seek and stop (`Repository::savePosition`), in both
+modes. Each save writes `user_state` with `synchronous=FULL`, so a kill or
+power cut loses at most about 3 s. Offline pages read it at once:
+Continue Watching, Next Up, progress bars, resume points.
+
+Rows stay dirty until the server has them. A sync pass runs when the app
+goes online, 3 s after a stop or watched change while online, and every
+20 s while dirty rows remain. For each dirty row it reads the server's
+user data (`GET /UserItems/{id}/UserData`), applies the rule below, and
+sends the result (`POST /UserItems/{id}/UserData` with `Played`,
+`PlaybackPositionTicks` and, when the local copy wins, `LastPlayedDate`).
+A row is marked clean only if it did not change while the request ran.
+The pass then fetches the downloaded items' user data (`/Items?ids=`) so
+the offline pages start from the server's state next time.
+
+Conflict rule (`planSync`):
+
+- Played is never taken away. Played on either side stays played; an
+  item marked unwatched offline stays watched if the server says so.
+- For the resume position, the later time wins: the local save time
+  against the server's `LastPlayedDate`.
+- Nothing is sent when both already agree (within a second).
+
+The rule compares the device clock with the server's.
+
+### Subtitle choice
+
+The server check reads the user's `SubtitleLanguagePreference` and
+`SubtitleMode` and keeps them in the settings file (`subs.lang`,
+`subs.mode`) for offline starts. `chooseSubtitles` (model.cpp) turns them
+into a choice per file: Always picks the preferred language, an embedded
+track first (mpv `slang`), else an external one; OnlyForced picks a
+forced track; None turns subtitles off; Default and Smart keep tracks
+flagged default or forced. External tracks are added with `sub-add
+select` when chosen.
+
+### Download state in the UI
+
+| State | Card disc | Detail button |
+|---|---|---|
+| not downloaded | none | download arrow |
+| queued | faint ring | ring, "Queued" |
+| downloading | accent ring filling | ring, percent |
+| paused | ring, pause mark | pause mark, "Paused" |
+| downloaded | arrow over a tray | "Downloaded" (a show: "N episodes") |
+| failed | warning mark | warning, the reason |
+| card out | card mark | card, "Card not found" |
+
+On a movie or episode the button starts, pauses or resumes; on a
+downloaded one the first press asks "Remove?" on the same button and the
+second removes. On a show it opens a list: the selected season, the whole
+show, the focused episode, and Manage downloads. Remove buttons in the
+downloads view work the same way; the question lapses after 4 s or when
+focus leaves.
+
+## Seerr
+
+### Pieces
+
+| File | Job |
+|---|---|
+| `media/seerr_api.*` | Seerr JSON to model mapping, request states, the merged search, request answers; pure functions with unit tests |
+| `media/seerr.*` | the session file, the link steps, `SeerrRepository` (HTTP, store-then-server answers, quiet relink) |
+| `media/library_repository.*` | holds the `SeerrRepository`, routes `tmdb:` ids to it, merges search, decides `canRequest()` |
+| `browse/requests_screen.cpp`, `browse/seerr_link_screen.cpp` | the requests view and the link step |
+| `tools/fake_seerr.py` | a Seerr 3.5 stand-in for tests |
+
+Response shapes come from Seerr 3.5.1 (`seerr-api.yml`, `server/models`,
+`server/entity`, `server/routes`).
+
+### Linking
+
+Seerr here signs in with Jellyfin accounts only. Seerr 3.4.0 added Jellyfin
+Quick Connect: `POST /api/v1/auth/jellyfin/quickconnect/initiate` returns
+`{code, secret}` (Seerr asks Jellyfin for the code), `GET
+.../quickconnect/check?secret=` returns `{authenticated}`, and `POST
+.../quickconnect/authenticate` with `{secret}` signs in, creates the Seerr
+user on first use (when the server allows new users) and sets the session
+cookie `connect.sid` (express-session, 30 days).
+
+After the Jellyfin sign-in the browser pushes the Link Seerr step once. Its
+address field holds the best guess: the development file's `seerr_url`, a
+saved address, then names next to the Jellyfin address (`jellyfin.x` gives
+`seerr.x`, `requests.x`, `jellyseerr.x`, `overseerr.x`; a bare host or port
+8096 gives port 5055). The guesses are tried in the background with
+`/api/v1/status`, and the first that answers fills the field unless the
+user typed. Link then:
+
+1. checks `/api/v1/status` and `/api/v1/settings/public` (Jellyfin server,
+   version 3.4 or later, partial requests, image cache);
+2. asks Seerr for a code and approves it with this app's own Jellyfin
+   session (`POST /QuickConnect/Authorize?code=`), so nobody approves
+   anything by hand;
+3. checks the code and signs in to Seerr.
+
+If Jellyfin refuses the approval, the step shows the code for approving by
+hand from a signed-in Jellyfin app and polls every 3 s. "Use API key" takes
+a key typed on a keyboard with a shift key; the key acts as the owner, so
+the link finds the Seerr user with the same Jellyfin user id and sends
+`X-API-User`. Skip leaves Seerr unlinked; the Requests tab opens the step
+later. Approving a code gives whoever asked for it a Jellyfin session as
+this user, so the app only approves codes from the address the user linked.
+
+The session is saved to `<config>/seerr.json` (mode 0600) with the Seerr
+user id and the Jellyfin user it belongs to; a saved session for another
+Jellyfin user is ignored, and signing out of Jellyfin removes it. The
+development file can carry `seerr_cookie` or `seerr_api_key` with
+`seerr_url`; such a session is used and never written.
+
+### Expiry
+
+Seerr answers 403 for a missing session and also for "not allowed" and
+"over quota". On a 401 or 403 the repository asks `/auth/me`; only if that
+fails too is the session gone. It then links again in the background as
+above (Seerr code, approved with the Jellyfin session), saves the new
+cookie and repeats the request once. Parallel requests that find the
+session gone wait for one relink. If relinking fails (or the session is an
+API key) Seerr counts as unlinked: its parts leave the screens and the
+Requests tab offers the link step.
+
+### Requests and state
+
+| Seerr | State | Card badge (top right) | Detail page |
+|---|---|---|---|
+| nothing asked | none | none | Request |
+| request pending, media pending | Pending | clock, dim | Requested |
+| approved, nothing downloading | Approved | clock, accent | Approved |
+| processing with `downloadStatus` | Downloading | ring filling, arrow | ring, percent |
+| partly available | Partial | half ring, play mark | Play or Watch, Request for the rest |
+| available | Available | play mark, accent | Play (movie) or Watch (show page) |
+| request declined, or blocklisted | Declined | cross | Declined, Request again |
+| request failed | Failed | warning | Failed |
+
+Progress is bytes done over bytes in total across the Radarr or Sonarr
+queue entries Seerr reports. Lists (search, discovery) carry media status
+without requests, so a failed request looks Approved there. A card that
+shows Approved asks once for the title itself (`Repository::item`, stored
+like every answer), which has the requests, and switches its badge to
+Failed when that is the real state. Only cards that are built (on screen
+or next to it) ask.
+
+The state button opens the requests view. Request on a movie asks at once;
+on a show with more than one season to ask for it opens a picker (a check
+per season, All seasons, Request N seasons). With partial requests off on
+the server, shows are asked for whole. The answer shows on the page at
+once (the page fetches the title again for its seasons). 403 with a quota
+message disables the button as "Quota reached" with the limit beside it;
+403 for permission hides it and says so; 409 reloads the state ("Already
+requested"); 202 says nothing is left to ask for. Quota left shows beside
+the button ("2 of 5 left").
+
+Pages of titles that are waiting or downloading fetch again every 10 s
+while open. Home looks again at discovery rows when it comes back after
+10 s or more, and every screen refreshes after a request (it bumps
+`userDataVersion()`).
+
+When Seerr says a title is in the library (`jellyfinMediaId`), cards in
+search, discovery and the requests view open the library page, and its own
+page offers Play (a movie plays the library item; a show opens the
+library show).
+
+Library shows with a TMDB id ask Seerr for the same show (`requestView`);
+seasons Seerr knows that the library lacks get a Request button there too.
+
+### Search, discovery and artwork
+
+Search runs the library search and Seerr's `/search` in parallel. Library
+answers show as soon as they arrive; Seerr's join them. Library results
+come first; a Seerr result is left out when a library movie or show of the
+same kind has its TMDB id or TVDB id (Jellyfin items carry `ProviderIds`),
+or when Seerr links it to a library item that is already listed. People and
+collections are left out.
+
+Discovery rows come from `/discover/trending`, `/discover/movies`,
+`/discover/tv` and `/discover/movies/upcoming`, fetched in parallel, 20
+items each, and stored like every other answer. Home asks for them only
+after its library rows are on screen, so they never delay the first paint.
+
+Artwork refs for Seerr titles use the item id `tmdb` and the TMDB path as
+the tag; `image()` turns them into URLs at TMDB sizes a little above the
+drawn size (posters w92 to w780, backdrops w300, w780, w1280 or original,
+profiles and stills w185 or w300). With Seerr's image cache on, they go
+through `<seerr>/imageproxy/tmdb/t/p/...` (no session needed); otherwise
+straight to `image.tmdb.org`. The image loader and disk cache treat them
+like library artwork.
+
+### Offline and stale state
+
+Seerr parts need `canRequest()`: linked, signed in to Jellyfin, network
+allowed and not offline. Offline (for any reason) and with `--offline`
+there are no discovery rows, no Seerr results in search and no Requests
+tab, and nothing tries the network. When Seerr does not answer but has
+answered before, stored discovery rows, pages and requests come back
+marked stale and their badges and state buttons fade; nothing says so in
+words.
+
+## Plane mode and tracking
+
+### The stabiliser
+
+`scene/tracking.*` sits between the runtime's head pose and everything
+that uses it. Each frame `HeadStabilizer` gets the pose with its four
+location flags and gives back a head pose that never jumps and an offset:
+the difference between the app's world and the runtime's. The app places
+the screen, panels, room and cursors in its own world; `buildScene` adds the
+offset before they go out, and pointer rays subtract it on the way in.
+
+| Runtime says | Head | Offset |
+|---|---|---|
+| position valid and tracked, moving less than 3 m/s | follows | eases toward zero at 0.12 m/s at most, if under 0.3 m; larger offsets stay |
+| position valid but only inferred (drifting) | holds | follows the runtime, so the screen keeps its place in view |
+| position moved faster than a head can (a jump) | holds | absorbs the jump |
+| position invalid, NaN or absurd | holds | unchanged |
+| orientation invalid or NaN | keeps the last orientation | |
+| orientation turned faster than 1500 degrees/s | holds up to 0.2 s, then eases to it | |
+
+A large offset that stays means the runtime moved its origin (a
+relocalisation): sliding the screen back by half a metre would be worse
+than leaving it where the user sees it. Recenter starts afresh.
+
+Orientation-only placement (plane mode, or position bad for 3 s outside
+it) pins the head to one point: the offset follows whatever position the
+runtime reports, so the screen stays at the same distance and height from
+the eyes while the head turns freely. Position good again for 5 s ends the
+fallback quietly. While the fallback is on, a small plane badge shows under
+the lower right corner of the screen; selecting it turns plane mode on.
+There is no message and no error wall.
+
+The compositor draws world-locked layers from its own latest head pose.
+When the runtime's position is invalid we cannot know which pose it uses;
+the stabiliser assumes the last valid one. This is the part to check first
+on the headset.
+
+### Follow and lock
+
+In a vehicle the headset's yaw drifts whenever the vehicle turns, since the
+cabin turns with the user. `YawFollow` watches the head's yaw against the
+anchor (the direction faced at the last recenter):
+
+- The screen may sit up to 22 degrees off to the side.
+- Past that, once the head has been steady (under 12 degrees/s) for 2.5 s,
+  the screen glides back in front over 2.2 s with a smoothstep curve
+  (about 20 degrees/s at its fastest for a 29 degree return).
+- A turn faster than 35 degrees/s counts as looking around on purpose. The
+  screen then waits 8 s of stillness instead of 2.5, and coming back
+  within 22 degrees cancels it. Looking at a neighbour for a few seconds
+  does not drag the screen along.
+- The Bed preset (screen overhead) never follows.
+
+Lock turns follow off: the screen stays world-locked until Recenter.
+
+Defaults: plane mode is off; when it is turned on, follow is on. Most
+moving vehicles turn (aircraft bank in holding patterns, trains curve,
+cars always), and without follow every turn ends with the screen off to
+one side and a Recenter press. The dwell and the wide zone keep the motion
+rare and slow, and it never happens during deliberate head movement. Lock
+is for straight runs or for people who prefer no automatic motion at all.
+Plane mode and follow are remembered (`plane.on`, `plane.follow`).
+
+Plane mode does not touch the network. Offline handling stays as phase 3
+built it: no route, `--offline`, or an unreachable server all open the
+downloads without waiting.
+
+### Cramped seats
+
+- Plane mode tilts controller rays up 30 degrees, smoothed by `RayFilter`.
+- Size and distance need no arm movement: the Adjust tile (quick bar) turns
+  the stick into distance (up and down) and size (left and right) until
+  Back, Accept or Menu; arrows step. While grabbing, stick left and right
+  resizes and up and down pushes and pulls.
+- Recenter is a held stick click on either hand.
+- One controller does everything; hands have the dock.
+
+## Environments and comfort
+
+Three environments, picked on the quick bar's second row and remembered
+(`view.env`):
+
+| Environment | What draws it | Cost |
+|---|---|---|
+| Void | nothing: the projection layer is left out in XR, a clear on the desktop | none |
+| Theater | a dark room traced in the environment shader (walls with acoustic panels, ten rows of seats, sconces, aisle lights) | one full-screen pass, about 20 box tests per pixel |
+| Passthrough | XR: the projection layer's alpha with `ALPHA_BLEND`; desktop: a grey stand-in room | a clear (XR) |
+
+Theater should get a quality setting on the headset (fewer rows, no screen
+light) if the pass turns out heavy at the Frame's resolution; it stays as
+it is until measured.
+
+House lights (`SceneFrame::ambient`) ease to 10% over about a second when
+playback runs and back to full on pause or in the browser. The screen
+lights the room: after each new video frame (or browser redraw) in Theater,
+`ScreenLight` blends a 2x1 average of the picture (64 taps per half) into
+a tiny texture, about 0.35 s to settle. The room shader reads its two
+texels for a left and right tint; nothing is read back to the CPU.
+
+Passthrough comes from the `ALPHA_BLEND` blend mode, found at start in
+`xrEnumerateEnvironmentBlendModes`. Without it the Passthrough tile and
+Peek are disabled and the environment falls back to Void. Peek fades only
+the environment (0.16 s); the screen and panels keep their size and
+brightness, and playback goes on. Hold the peek button (or Menu) to look
+while held; tap it to leave passthrough on; tap again to come back.
+
+Brightness (30 to 100% in steps of 10) and Night (a warm tint: green x0.80,
+blue x0.58) multiply the video and every UI surface in linear light
+(`TintPass`, a blend over the finished surface in an sRGB target). It
+runs only when a surface is drawn again, not every frame. Both are
+remembered (`view.brightness`, `view.night`).
+`XR_KHR_composition_layer_color_scale_bias` could do the same in the
+compositor for free; it is not on the Frame's list, so the pass stays.
+
+Comfort checks against the 26 px per degree rule: UI panels keep that
+density at any screen distance. Browser text sits at 21 to 64 px on a
+1920 px page; at the default screen (2.8 m wide at 2.4 m, about 61
+degrees) that is 31 px per degree, so the smallest text is 0.66 degrees.
+The Seat preset (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree and
+0.6 degrees. No screen is full white: pages use a near-black background,
+focus rings and the focused button are the brightest things. UI motion is
+eased (0.1 to 0.26 s); follow glides cap near 20 degrees/s.
+
+### Battery and idle
+
+The desktop loop sleeps when nothing moves; a text field's caret blinks
+for 5 s after the last edit and then stays lit, so an idle search screen
+does no work and `wait-idle` settles. In XR an unchanged panel is submitted
+again without acquiring its swapchain; in the void with nothing drawn in
+the projection layer, that layer is not submitted at all. With
+`XR_FB_display_refresh_rate` the app asks for the lowest offered rate that
+is a whole multiple of the film's frame rate and at least 72 Hz (24 fps at
+72 Hz), else 90 Hz, and tells mpv the rate (`display-fps-override`).
+
+## Sleep and wake
+
+`App::setLifecycle` takes Focused, Visible or Hidden. The XR front end maps
+session states: FOCUSED is Focused; VISIBLE (a system menu over the app)
+is Visible, which keeps playing but ignores input; everything below
+(SYNCHRONIZED, IDLE, STOPPING: headset off or asleep) is Hidden, which
+pauses and saves the position at once (`PlaybackSession` reports the
+pause and writes `user_state`). Waking shows the controls over the paused
+picture; it does not play by itself.
+
+`XR_SESSION_STATE_LOSS_PENDING` (or the instance going away) tears
+everything down: `App::suspend` notes what was playing and where, the app,
+its decoder and surfaces are destroyed with the session and instance, and
+the front end tries again every second. The new app opens the same item
+paused at that position. The desktop maps window focus to Visible and
+minimising to Hidden; `session lost` in a script runs the same teardown and
+restart.
+
+## Text in other scripts
+
+Noto Sans covers Latin, Greek and Cyrillic. For Japanese, Chinese and
+Korean, `FontSystem` splits text into runs by face: a character from
+U+2E80 up that Noto Sans lacks goes to the first fallback that has it, and
+spaces between such characters stay in the fallback run. Each run is
+shaped by HarfBuzz with the whole string as context, so clusters stay byte
+offsets and line breaking works across runs. Lines may break after any
+Japanese or Chinese character.
+
+The fallback per weight is Noto Sans CJK from the system when installed
+(Regular, Medium, Bold), else the bundled subset
+`assets/fonts/NotoSansCJKjp-Subset.otf`: about 14,000 characters (JIS X
+0208, GB 2312, KS X 1001, Big5 level 1, kana, hangul jamo, punctuation),
+2.8 MB, one weight, made bolder in FreeType for Medium and SemiBold.
+`tools/make-cjk-subset.py` cuts it. Han characters use the Japanese
+glyph forms; Chinese readers will notice small differences. The full font
+for one weight would be about 16 MB.
+
+Detail pages show the title in its own language (`OriginalTitle` from
+Jellyfin, `originalTitle` and `originalName` from Seerr) under the English
+one when they differ.
+
+## Not done yet
+
+- Seerr's CSRF option (off by default) is not handled: with it on, POSTs
+  would be refused.
+- Hands scroll by focusing partly visible items; there is no pinch-drag
+  scroll.

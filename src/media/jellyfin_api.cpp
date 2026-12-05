@@ -1,0 +1,287 @@
+#include "media/jellyfin_api.h"
+
+#include <cctype>
+#include <cstdlib>
+
+#include <nlohmann/json.hpp>
+
+#include "net/http.h"
+
+namespace mt::media::jf {
+
+using nlohmann::json;
+
+const char* kListFields = "PrimaryImageAspectRatio,Overview,Genres,ChildCount,DateCreated,ProviderIds";
+const char* kDetailFields =
+    "PrimaryImageAspectRatio,Overview,Genres,People,ChildCount,Taglines,MediaSources,MediaStreams,Trickplay,"
+    "DateCreated,ProviderIds,OriginalTitle";
+
+namespace {
+
+std::string str(const json& j, const char* k) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+double num(const json& j, const char* k, double def = 0) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_number() ? it->get<double>() : def;
+}
+int64_t int64(const json& j, const char* k, int64_t def = 0) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_number() ? it->get<int64_t>() : def;
+}
+bool flag(const json& j, const char* k) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_boolean() && it->get<bool>();
+}
+const json* obj(const json& j, const char* k) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_object() ? &*it : nullptr;
+}
+const json* arr(const json& j, const char* k) {
+  auto it = j.find(k);
+  return it != j.end() && it->is_array() ? &*it : nullptr;
+}
+
+ItemKind kindOf(const std::string& t) {
+  if (t == "Movie") return ItemKind::Movie;
+  if (t == "Series") return ItemKind::Series;
+  if (t == "Season") return ItemKind::Season;
+  if (t == "Episode") return ItemKind::Episode;
+  if (t == "CollectionFolder" || t == "UserView") return ItemKind::Library;
+  if (t == "Video" || t == "MusicVideo") return ItemKind::Video;
+  return ItemKind::Other;
+}
+
+ImageRef ref(const std::string& id, ImageKind kind, const std::string& tag) {
+  if (id.empty() || tag.empty()) return {};
+  return {id, kind, tag, 0};
+}
+
+std::string firstTag(const json& j, const char* k) {
+  if (const json* a = arr(j, k); a && !a->empty() && (*a)[0].is_string()) return (*a)[0].get<std::string>();
+  return {};
+}
+
+int yearOf(const std::string& isoDate) {
+  if (isoDate.size() >= 4) {
+    int y = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (isoDate[i] < '0' || isoDate[i] > '9') return 0;
+      y = y * 10 + (isoDate[i] - '0');
+    }
+    return y;
+  }
+  return 0;
+}
+
+}  // namespace
+
+UserState parseUserData(const json& u) {
+  UserState s;
+  s.played = flag(u, "Played");
+  s.position = ticksToSeconds(int64(u, "PlaybackPositionTicks"));
+  s.playedPercent = num(u, "PlayedPercentage");
+  s.unplayedCount = int(int64(u, "UnplayedItemCount", -1));
+  s.favorite = flag(u, "IsFavorite");
+  return s;
+}
+
+TrickplayInfo parseTrickplay(const json& item, const std::string& mediaSourceId) {
+  TrickplayInfo t;
+  const json* tp = obj(item, "Trickplay");
+  if (!tp) return t;
+  const json* src = nullptr;
+  if (auto it = tp->find(mediaSourceId); it != tp->end() && it->is_object())
+    src = &*it;
+  else if (!tp->empty() && tp->begin()->is_object())
+    src = &*tp->begin();
+  if (!src) return t;
+  // Several widths may exist; take the one closest to 320 px.
+  const json* best = nullptr;
+  int bestScore = 1 << 30;
+  for (auto& [w, info] : src->items()) {
+    if (!info.is_object()) continue;
+    int width = int(int64(info, "Width"));
+    int score = std::abs(width - 320);
+    if (score < bestScore) {
+      bestScore = score;
+      best = &info;
+    }
+  }
+  if (!best) return t;
+  t.mediaSourceId = tp->find(mediaSourceId) != tp->end() ? mediaSourceId : tp->begin().key();
+  t.width = int(int64(*best, "Width"));
+  t.height = int(int64(*best, "Height"));
+  t.tileColumns = int(int64(*best, "TileWidth"));
+  t.tileRows = int(int64(*best, "TileHeight"));
+  t.count = int(int64(*best, "ThumbnailCount"));
+  t.interval = num(*best, "Interval") / 1000.0;
+  return t;
+}
+
+Item parseItem(const json& j) {
+  Item it;
+  if (!j.is_object()) return it;
+  it.id = str(j, "Id");
+  it.kind = kindOf(str(j, "Type"));
+  it.name = str(j, "Name");
+  it.overview = str(j, "Overview");
+  it.originalTitle = str(j, "OriginalTitle");
+  if (const json* tl = arr(j, "Taglines"); tl && !tl->empty() && (*tl)[0].is_string())
+    it.tagline = (*tl)[0].get<std::string>();
+  it.officialRating = str(j, "OfficialRating");
+  it.communityRating = num(j, "CommunityRating");
+  it.criticRating = num(j, "CriticRating");
+  it.premiereDate = str(j, "PremiereDate");
+  it.endDate = str(j, "EndDate");
+  it.status = str(j, "Status");
+  it.year = int(int64(j, "ProductionYear"));
+  if (!it.year) it.year = yearOf(it.premiereDate);
+  it.runtime = ticksToSeconds(int64(j, "RunTimeTicks"));
+  if (const json* g = arr(j, "Genres"))
+    for (auto& v : *g)
+      if (v.is_string()) it.genres.push_back(v.get<std::string>());
+  if (const json* ppl = arr(j, "People")) {
+    for (auto& p : *ppl) {
+      Person person;
+      person.id = str(p, "Id");
+      person.name = str(p, "Name");
+      person.role = str(p, "Role");
+      person.type = str(p, "Type");
+      person.image = ref(person.id, ImageKind::Primary, str(p, "PrimaryImageTag"));
+      it.people.push_back(std::move(person));
+    }
+  }
+  it.seriesId = str(j, "SeriesId");
+  it.seriesName = str(j, "SeriesName");
+  it.seasonId = str(j, "SeasonId");
+  it.seasonName = str(j, "SeasonName");
+  it.index = int(int64(j, "IndexNumber", -1));
+  it.parentIndex = int(int64(j, "ParentIndexNumber", -1));
+
+  if (const json* tags = obj(j, "ImageTags")) {
+    it.primary = ref(it.id, ImageKind::Primary, str(*tags, "Primary"));
+    it.thumb = ref(it.id, ImageKind::Thumb, str(*tags, "Thumb"));
+    it.logo = ref(it.id, ImageKind::Logo, str(*tags, "Logo"));
+  }
+  it.backdrop = ref(it.id, ImageKind::Backdrop, firstTag(j, "BackdropImageTags"));
+  if (!it.backdrop.valid())
+    it.backdrop = ref(str(j, "ParentBackdropItemId"), ImageKind::Backdrop, firstTag(j, "ParentBackdropImageTags"));
+  if (!it.thumb.valid()) it.thumb = ref(str(j, "ParentThumbItemId"), ImageKind::Thumb, str(j, "ParentThumbImageTag"));
+  if (!it.logo.valid()) it.logo = ref(str(j, "ParentLogoItemId"), ImageKind::Logo, str(j, "ParentLogoImageTag"));
+  it.seriesPrimary = ref(it.seriesId, ImageKind::Primary, str(j, "SeriesPrimaryImageTag"));
+  if (it.kind == ItemKind::Season && !it.primary.valid()) it.primary = it.seriesPrimary;
+  it.primaryAspect = float(num(j, "PrimaryImageAspectRatio"));
+
+  if (const json* u = obj(j, "UserData")) it.user = parseUserData(*u);
+  it.childCount = int(int64(j, "ChildCount"));
+  it.collectionType = str(j, "CollectionType");
+
+  if (const json* ms = arr(j, "MediaSources")) {
+    for (auto& s : *ms) {
+      MediaSource src;
+      src.id = str(s, "Id");
+      src.container = str(s, "Container");
+      src.size = int64(s, "Size");
+      src.bitrate = int64(s, "Bitrate");
+      src.directPlay = flag(s, "SupportsDirectPlay") || flag(s, "SupportsDirectStream");
+      if (const json* st = arr(s, "MediaStreams")) {
+        for (auto& x : *st) {
+          MediaStream m;
+          m.index = int(int64(x, "Index", -1));
+          m.type = str(x, "Type");
+          m.codec = str(x, "Codec");
+          m.language = str(x, "Language");
+          m.title = str(x, "Title");
+          m.videoRange = str(x, "VideoRange");
+          m.external = flag(x, "IsExternal");
+          m.isDefault = flag(x, "IsDefault");
+          m.forced = flag(x, "IsForced");
+          m.width = int(int64(x, "Width"));
+          m.height = int(int64(x, "Height"));
+          m.channels = int(int64(x, "Channels"));
+          src.streams.push_back(std::move(m));
+        }
+      }
+      it.sources.push_back(std::move(src));
+    }
+  }
+  it.trickplay = parseTrickplay(j, it.sources.empty() ? it.id : it.sources[0].id);
+  if (const json* ids = obj(j, "ProviderIds")) {
+    // Keys are "Tmdb", "Tvdb"; some servers send other cases.
+    for (auto& [k, v] : ids->items()) {
+      if (!v.is_string()) continue;
+      std::string key = k;
+      for (char& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (key == "tmdb") it.tmdbId = v.get<std::string>();
+      if (key == "tvdb") it.tvdbId = v.get<std::string>();
+    }
+  }
+  return it;
+}
+
+std::vector<Item> parseItems(const json& j) {
+  std::vector<Item> out;
+  const json* list = j.is_array() ? &j : arr(j, "Items");
+  if (!list) return out;
+  out.reserve(list->size());
+  for (auto& x : *list) out.push_back(parseItem(x));
+  return out;
+}
+
+ItemPage parsePage(const json& j, int start) {
+  ItemPage p;
+  p.items = parseItems(j);
+  p.start = int(int64(j, "StartIndex", start));
+  p.total = int(int64(j, "TotalRecordCount", int64_t(p.start + p.items.size())));
+  return p;
+}
+
+std::vector<std::string> parseNames(const json& j) {
+  std::vector<std::string> out;
+  const json* list = j.is_array() ? &j : arr(j, "Items");
+  if (!list) return out;
+  for (auto& x : *list)
+    if (auto n = str(x, "Name"); !n.empty()) out.push_back(n);
+  return out;
+}
+
+std::string libraryPath(const LibraryQuery& q, const std::string& userId) {
+  std::string types = q.collectionType == "movies"    ? "Movie"
+                      : q.collectionType == "tvshows" ? "Series"
+                                                      : "Movie,Series,Video";
+  const char* sort = "SortName";
+  switch (q.sort) {
+    case SortBy::Name: sort = "SortName"; break;
+    case SortBy::Added: sort = "DateCreated,SortName"; break;
+    case SortBy::Year: sort = "ProductionYear,PremiereDate,SortName"; break;
+    case SortBy::Rating: sort = "CommunityRating,SortName"; break;
+  }
+  std::string p = "/Items?userId=" + userId + "&parentId=" + q.libraryId + "&recursive=true&includeItemTypes=" +
+                  types + "&sortBy=" + sort + "&sortOrder=" + (q.descending ? "Descending" : "Ascending") +
+                  "&startIndex=" + std::to_string(q.start) + "&limit=" + std::to_string(q.limit) +
+                  "&fields=" + kListFields + "&enableTotalRecordCount=true&imageTypeLimit=1";
+  if (!q.genre.empty()) p += "&genres=" + net::urlEncode(q.genre);
+  if (q.decade > 0) {
+    p += "&years=";
+    for (int y = q.decade; y < q.decade + 10; ++y) p += (y == q.decade ? "" : "%2C") + std::to_string(y);
+  }
+  switch (q.watched) {
+    case WatchFilter::All: break;
+    case WatchFilter::Unwatched: p += "&filters=IsUnplayed"; break;
+    case WatchFilter::Watched: p += "&filters=IsPlayed"; break;
+    case WatchFilter::InProgress: p += "&filters=IsResumable"; break;
+  }
+  return p;
+}
+
+std::string authHeader(const std::string& deviceName, const std::string& deviceId, const std::string& version,
+                       const std::string& token) {
+  std::string h = "Authorization: MediaBrowser Client=\"matinee\", Device=\"" + deviceName + "\", DeviceId=\"" +
+                  deviceId + "\", Version=\"" + version + "\"";
+  if (!token.empty()) h += ", Token=\"" + token + "\"";
+  return h;
+}
+
+}  // namespace mt::media::jf

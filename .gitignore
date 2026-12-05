@@ -1,0 +1,8 @@
+/build*/
+/dist-*/
+/media/
+/out/
+*.png
+!assets/**/*.png
+compile_commands.json
+.cache/

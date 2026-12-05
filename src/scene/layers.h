@@ -1,0 +1,83 @@
+// What the app hands a front end each frame: textures with placements
+// (compositor layers in XR) and the overlay drawn on top (rays, cursors,
+// screen handles).
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include "core/math.h"
+#include "gfx/painter.h"
+#include "gfx/shader.h"
+#include "scene/screen.h"
+
+namespace mt {
+
+// A texture the app draws into. In XR mode this is usually an OpenXR
+// swapchain; on the desktop it is a plain texture.
+class Surface {
+ public:
+  virtual ~Surface() = default;
+  virtual const RenderTarget& begin() = 0;  // acquire an image and bind nothing
+  virtual void end() = 0;                   // release it
+  // Texture the scene renderer may sample, or 0 if the surface is only
+  // shown by the compositor.
+  virtual GLuint sampleTexture() const = 0;
+  // What the surface last showed, for debug captures. For a compositor
+  // layer that is the image released last.
+  virtual GLuint shownTexture() const { return sampleTexture(); }
+  int width = 0, height = 0;
+};
+
+class SurfaceFactory {
+ public:
+  virtual ~SurfaceFactory() = default;
+  // `sampled`: the app itself will draw this texture into a projection view.
+  virtual std::unique_ptr<Surface> createSurface(int w, int h, bool sampled, const char* name) = 0;
+  // False when curved layers must be drawn as meshes in the projection view.
+  virtual bool supportsCylinderLayers() const = 0;
+  // True when the environment can fade to the real world (XR: the
+  // ALPHA_BLEND blend mode; desktop: a stand-in picture).
+  virtual bool supportsPassthrough() const { return false; }
+};
+
+struct Layer {
+  enum class Shape { Quad, Cylinder };
+  Surface* surface = nullptr;
+  Shape shape = Shape::Quad;
+  Pose pose;            // quad: center, facing +Z. cylinder: see ScreenGeometry
+  float width = 0, height = 0;
+  float radius = 0;     // cylinder
+  bool inProjection = false;  // drawn by the app into the projection view
+  bool blend = true;    // premultiplied alpha
+};
+
+struct OverlayShape {
+  enum class Kind { RoundRect, Disc, Ray } kind = Kind::RoundRect;
+  Pose pose;      // center; the shape lies in the local XY plane
+  Vec2 size;      // meters
+  float radius = 0;
+  Color color;
+  Vec3 a, b;      // ray endpoints
+  float width = 0;
+};
+
+enum class Environment { Void, Cinema, Passthrough };
+
+struct SceneFrame {
+  std::vector<Layer> layers;          // back to front
+  std::vector<OverlayShape> overlay;  // drawn over all layers
+  Environment environment = Environment::Void;
+  float ambient = 1;                  // house lights, 0..1
+  float passthrough = 0;              // 0 the environment .. 1 the real world
+  Pose room;                          // where the cinema room stands (runtime space)
+  // The screen, for lighting the room: center and half extents (runtime
+  // space), and a 2x1 texture with the average of its left and right halves.
+  Vec3 screenCenter, screenHalfX, screenHalfY;
+  unsigned screenLight = 0;
+  // True when the environment draws nothing (black, no passthrough): an XR
+  // front end can skip the projection layer.
+  bool environmentEmpty() const { return environment != Environment::Cinema && passthrough <= 0.001f; }
+};
+
+}  // namespace mt

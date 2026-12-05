@@ -1,0 +1,59 @@
+# matinee
+
+A native VR media player for the Valve Steam Frame. It browses and streams a
+Jellyfin library on a screen you grab, resize and curve by hand, with
+TV-style pages and controls that stay out of the way. Movies and shows
+download to internal storage or a microSD card and play with no network,
+from the same pages. With Seerr linked, search, discovery rows and
+requests sit in the same pages as the library.
+
+Plane mode keeps the screen steady when tracking drifts or drops out in a
+moving vehicle. The screen sits in a void, a small cinema, or the room
+around you.
+
+It runs in OpenXR, or on a normal desktop with the mouse standing in for a
+controller.
+
+## Build
+
+Needs CMake, Ninja, a C++20 compiler and the development files for mpv,
+FreeType, HarfBuzz, libpng, libjpeg-turbo, libwebp, libcurl, SQLite,
+nlohmann-json, EGL, SDL3 and the OpenXR loader.
+
+```sh
+cmake -S . -B build -G Ninja
+ninja -C build
+./build/matinee_tests
+```
+
+## Run
+
+```sh
+./build/matinee                      # library (sign in on first run)
+./build/matinee movie.mkv            # play a file
+./build/matinee --xr                 # OpenXR
+./build/matinee --offline            # downloads only, no network at all
+./build/matinee --help
+```
+
+Sign-in asks for the server address, then shows a Quick Connect code to
+approve from another signed-in Jellyfin app. The next step links Seerr
+with the same Jellyfin account (no password, no second approval); it can be
+skipped and done later from the Requests tab.
+
+Desktop controls: the mouse is the controller ray (left button selects,
+left drag on the picture moves the screen, drag a corner to resize, wheel
+while dragging pushes and pulls). Right drag looks around. Arrow keys
+navigate, Enter selects, Esc goes back, Space plays or pauses, R recenters,
+M or Tab shows the controls (the quick bar while browsing), P peeks at the
+room. The quick bar holds plane mode, the environments and brightness.
+
+`tools/make-test-clips.sh` writes test clips into `media/`.
+
+## Docs
+
+- [docs/requirements.md](docs/requirements.md): what the app must do
+- [docs/architecture.md](docs/architecture.md): how the code is laid out
+- [docs/testing.md](docs/testing.md): scripted runs, screenshots, measurements
+- [docs/steam-frame-target.md](docs/steam-frame-target.md): what the headset offers
+- [docs/steam-frame-deploy.md](docs/steam-frame-deploy.md): building for the headset and what to check on it

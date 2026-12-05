@@ -1,0 +1,1005 @@
+// OpenXR front end. The video screen and UI panels go to the compositor as
+// quad or cylinder layers, so it samples them once. The projection layer
+// holds the environment and anything the runtime cannot show as a layer
+// (curved screens without XR_KHR_composition_layer_cylinder). Rays, cursors
+// and handles go into a second, alpha-blended projection layer on top.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "app/script.h"
+#include "core/log.h"
+#include "gfx/png_writer.h"
+#include "gfx/scene_renderer.h"
+#include "input/gestures.h"
+#include "platform/frontend.h"
+#include "platform/xr/graphics_binding.h"
+#include "video/display_rate.h"
+
+namespace mt {
+
+namespace {
+
+#define XR_CHECK(call)                                                   \
+  do {                                                                   \
+    XrResult r_ = (call);                                                \
+    if (XR_FAILED(r_)) {                                                 \
+      LOGE("%s failed: %d", #call, int(r_));                             \
+      return false;                                                      \
+    }                                                                    \
+  } while (0)
+
+Pose toPose(const XrPosef& p) {
+  return {{p.position.x, p.position.y, p.position.z},
+          {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}};
+}
+XrPosef toXr(const Pose& p) {
+  XrPosef o;
+  o.position = {p.position.x, p.position.y, p.position.z};
+  o.orientation = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
+  return o;
+}
+
+// One OpenXR swapchain with a framebuffer per image.
+struct Swapchain {
+  XrSwapchain handle = XR_NULL_HANDLE;
+  int width = 0, height = 0;
+  std::vector<std::unique_ptr<RenderTarget>> targets;
+  uint32_t current = 0;
+  bool released = false;  // at least one image went to the compositor
+  uint32_t shown = 0;     // the image released last
+
+  bool create(XrSession session, XrGraphicsBinding& gfx, int64_t format, int w, int h, XrSwapchainUsageFlags usage) {
+    XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    ci.usageFlags = usage;
+    ci.format = format;
+    ci.sampleCount = 1;
+    ci.width = uint32_t(w);
+    ci.height = uint32_t(h);
+    ci.faceCount = 1;
+    ci.arraySize = 1;
+    ci.mipCount = 1;
+    XR_CHECK(xrCreateSwapchain(session, &ci, &handle));
+    width = w;
+    height = h;
+    for (GLuint tex : gfx.swapchainImages(handle)) {
+      auto rt = std::make_unique<RenderTarget>();
+      if (!rt->wrap(tex, w, h)) return false;
+      targets.push_back(std::move(rt));
+    }
+    return true;
+  }
+  const RenderTarget* acquire() {
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(xrAcquireSwapchainImage(handle, &ai, &current))) return nullptr;
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = XR_INFINITE_DURATION;
+    if (XR_FAILED(xrWaitSwapchainImage(handle, &wi))) return nullptr;
+    return targets[current].get();
+  }
+  void release() {
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(handle, &ri);
+    released = true;
+    shown = current;
+  }
+  void destroy() {
+    targets.clear();
+    if (handle) xrDestroySwapchain(handle);
+    handle = XR_NULL_HANDLE;
+  }
+};
+
+class SwapchainSurface : public Surface {
+ public:
+  SwapchainSurface(Swapchain sc) : sc_(std::move(sc)) {
+    width = sc_.width;
+    height = sc_.height;
+  }
+  ~SwapchainSurface() override { sc_.destroy(); }
+  const RenderTarget& begin() override {
+    const RenderTarget* t = sc_.acquire();
+    return t ? *t : dummy_;
+  }
+  void end() override { sc_.release(); }
+  GLuint sampleTexture() const override { return 0; }
+  GLuint shownTexture() const override {
+    return sc_.released && sc_.shown < sc_.targets.size() ? sc_.targets[sc_.shown]->texture() : 0;
+  }
+  Swapchain& swapchain() { return sc_; }
+
+ private:
+  Swapchain sc_;
+  RenderTarget dummy_;
+};
+
+// Plain texture for content the app draws into the projection view itself.
+class TextureSurface : public Surface {
+ public:
+  TextureSurface(int w, int h) {
+    width = w;
+    height = h;
+    rt_.create(w, h, GL_SRGB8_ALPHA8);
+  }
+  const RenderTarget& begin() override { return rt_; }
+  void end() override {}
+  GLuint sampleTexture() const override { return rt_.texture(); }
+
+ private:
+  RenderTarget rt_;
+};
+
+enum Hand { kLeft = 0, kRight = 1 };
+
+class XrFrontend : public SurfaceFactory, public ScriptHost {
+ public:
+  explicit XrFrontend(const FrontendOptions& o) : opts_(o) {}
+  ~XrFrontend() override { teardown(); }
+  int run();
+
+  std::unique_ptr<Surface> createSurface(int w, int h, bool sampled, const char* name) override {
+    if (sampled) return std::make_unique<TextureSurface>(w, h);
+    Swapchain sc;
+    if (!sc.create(session_, *gfx_, colorFormat_, w, h,
+                   XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT)) {
+      LOGE("swapchain for %s failed", name);
+      return std::make_unique<TextureSurface>(w, h);
+    }
+    return std::make_unique<SwapchainSurface>(std::move(sc));
+  }
+  bool supportsCylinderLayers() const override { return hasCylinder_; }
+  bool supportsPassthrough() const override { return hasAlphaBlend_; }
+
+  // Scripts in XR mode drive keys, timing and stats; pointers come from the user.
+  void scriptPoint(float, float) override {}
+  void scriptButton(bool, bool) override {}
+  void scriptKey(NavKey k) override { scriptKeys_.push_back(k); }
+  void scriptWheel(float) override {}
+  void scriptStick(float, float) override {}
+  void scriptHead(float, float) override {}
+  // A flat picture of what goes to the compositor: the projection layer
+  // and every quad or cylinder layer, drawn from the head.
+  void scriptScreenshot(const std::string& path) override { shotPath_ = path; }
+  void scriptText(const std::string&) override {}
+  void scriptPerf(bool) override {}
+  void scriptQuit() override { quit_ = true; }
+  void scriptSession(const std::string& state) override {
+    if (state == "lost") sessionLost_ = true;
+  }
+  App& scriptApp() override { return *app_; }
+
+ private:
+  bool createInstance();
+  bool createSession();
+  bool createActions();
+  bool createViewSwapchains();
+  bool startAll(const ResumeState& resume);
+  void pollEvents();
+  bool frame();
+  InputFrame readInput(XrTime time, float dt);
+  void teardown();
+  void updateRefreshRate(double now);
+  void applyLifecycle();
+  void logInteractionProfiles();
+  void captureFlat(const XrView& eye);
+
+  bool hasExt(const char* name) const { return available_.count(name) != 0; }
+
+  FrontendOptions opts_;
+  std::unique_ptr<App> app_;
+  SceneRenderer renderer_;
+  ScriptRunner script_;
+  std::unique_ptr<XrGraphicsBinding> gfx_;
+
+  std::map<std::string, uint32_t> available_;
+  XrInstance instance_ = XR_NULL_HANDLE;
+  XrSystemId system_ = XR_NULL_SYSTEM_ID;
+  XrSession session_ = XR_NULL_HANDLE;
+  XrSpace local_ = XR_NULL_HANDLE, view_ = XR_NULL_HANDLE;
+  XrSessionState state_ = XR_SESSION_STATE_UNKNOWN;
+  bool running_ = false, quit_ = false, sessionLost_ = false;
+  bool hasCylinder_ = false, hasHandInteraction_ = false, hasFrameController_ = false;
+  bool hasRefreshRate_ = false;
+  int64_t colorFormat_ = 0;
+  // OPAQUE when offered (else the runtime's first mode); ALPHA_BLEND while
+  // the environment fades to the real world, when offered.
+  XrEnvironmentBlendMode opaqueMode_ = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  bool hasAlphaBlend_ = false;
+  // XR_FB_display_refresh_rate
+  PFN_xrEnumerateDisplayRefreshRatesFB enumRates_ = nullptr;
+  PFN_xrGetDisplayRefreshRateFB getRate_ = nullptr;
+  PFN_xrRequestDisplayRefreshRateFB requestRate_ = nullptr;
+  std::vector<float> rates_;
+  float rate_ = 0, requested_ = 0;
+  double nextRateCheck_ = 0;
+
+  std::vector<XrViewConfigurationView> viewConfigs_;
+  Swapchain eye_[2], overlay_[2];
+
+  XrActionSet actionSet_ = XR_NULL_HANDLE;
+  XrAction aim_ = XR_NULL_HANDLE, select_ = XR_NULL_HANDLE, grab_ = XR_NULL_HANDLE, stick_ = XR_NULL_HANDLE;
+  XrAction accept_ = XR_NULL_HANDLE, back_ = XR_NULL_HANDLE, menu_ = XR_NULL_HANDLE;
+  XrAction stickClick_ = XR_NULL_HANDLE, peek_ = XR_NULL_HANDLE;
+  // Stick click: a tap plays or pauses, a hold recenters. Menu: a tap opens
+  // the controls, a hold peeks at the real world until released.
+  TapHold stickTap_[2] = {TapHold(0.6), TapHold(0.6)};
+  TapHold menuTap_{0.4};
+  bool peekWas_ = false, menuWas_ = false;
+  double peekSince_ = 0, menuSince_ = 0;
+  XrAction dpad_[4] = {XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE};
+  XrPath hands_[2] = {XR_NULL_PATH, XR_NULL_PATH};
+  XrSpace aimSpace_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+  bool handIsTracked_[2] = {false, false};
+  bool buttonWas_[16] = {};
+
+  std::vector<NavKey> scriptKeys_;
+  XrTime lastTime_ = 0;
+  uint64_t frames_ = 0;
+  std::string shotPath_;
+  RenderTarget shotScene_, shotOut_;
+};
+
+const char* stateName(XrSessionState s) {
+  switch (s) {
+    case XR_SESSION_STATE_IDLE: return "IDLE";
+    case XR_SESSION_STATE_READY: return "READY";
+    case XR_SESSION_STATE_SYNCHRONIZED: return "SYNCHRONIZED";
+    case XR_SESSION_STATE_VISIBLE: return "VISIBLE";
+    case XR_SESSION_STATE_FOCUSED: return "FOCUSED";
+    case XR_SESSION_STATE_STOPPING: return "STOPPING";
+    case XR_SESSION_STATE_LOSS_PENDING: return "LOSS_PENDING";
+    case XR_SESSION_STATE_EXITING: return "EXITING";
+    default: return "UNKNOWN";
+  }
+}
+
+bool XrFrontend::createInstance() {
+  uint32_t n = 0;
+  xrEnumerateInstanceExtensionProperties(nullptr, 0, &n, nullptr);
+  std::vector<XrExtensionProperties> props(n, {XR_TYPE_EXTENSION_PROPERTIES});
+  xrEnumerateInstanceExtensionProperties(nullptr, n, &n, props.data());
+  for (auto& p : props) available_[p.extensionName] = p.extensionVersion;
+
+  gfx_ = makeEglBinding(opts_.gles);
+  std::vector<std::string> want = gfx_->requiredExtensions();
+  for (auto& e : want)
+    if (!hasExt(e.c_str())) {
+      LOGE("runtime lacks %s", e.c_str());
+      return false;
+    }
+  hasCylinder_ = hasExt(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+  hasHandInteraction_ = hasExt("XR_EXT_hand_interaction");
+  hasFrameController_ = hasExt("XR_VALVE_frame_controller_interaction");
+  hasRefreshRate_ = hasExt(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+  if (hasRefreshRate_) want.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+  if (hasCylinder_) want.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+  if (hasHandInteraction_) want.push_back("XR_EXT_hand_interaction");
+  if (hasFrameController_) want.push_back("XR_VALVE_frame_controller_interaction");
+  LOGI("cylinder layers: %s, hand interaction: %s, Frame controller profile: %s, refresh rates: %s",
+       hasCylinder_ ? "yes" : "no", hasHandInteraction_ ? "yes" : "no", hasFrameController_ ? "yes" : "no",
+       hasRefreshRate_ ? "yes" : "no");
+
+  std::vector<const char*> names;
+  for (auto& e : want) names.push_back(e.c_str());
+  XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+  std::strncpy(ci.applicationInfo.applicationName, "matinee", XR_MAX_APPLICATION_NAME_SIZE - 1);
+  ci.applicationInfo.applicationVersion = 1;
+  std::strncpy(ci.applicationInfo.engineName, "matinee", XR_MAX_ENGINE_NAME_SIZE - 1);
+  ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+  ci.enabledExtensionCount = uint32_t(names.size());
+  ci.enabledExtensionNames = names.data();
+  XR_CHECK(xrCreateInstance(&ci, &instance_));
+
+  XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
+  xrGetInstanceProperties(instance_, &ip);
+  LOGI("OpenXR runtime %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion),
+       XR_VERSION_MINOR(ip.runtimeVersion), XR_VERSION_PATCH(ip.runtimeVersion));
+
+  XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
+  si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+  XR_CHECK(xrGetSystem(instance_, &si, &system_));
+
+  uint32_t bn = 0;
+  xrEnumerateEnvironmentBlendModes(instance_, system_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &bn, nullptr);
+  std::vector<XrEnvironmentBlendMode> modes(bn);
+  xrEnumerateEnvironmentBlendModes(instance_, system_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, bn, &bn,
+                                   modes.data());
+  // Passthrough is the ALPHA_BLEND blend mode; without it the Passthrough
+  // environment and peek are hidden.
+  hasAlphaBlend_ = false;
+  bool hasOpaque = false;
+  for (auto m : modes) {
+    hasAlphaBlend_ |= m == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+    hasOpaque |= m == XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  }
+  if (!hasOpaque && !modes.empty()) opaqueMode_ = modes[0];
+  LOGI("blend modes: %u, alpha blend (passthrough): %s", bn, hasAlphaBlend_ ? "yes" : "no");
+  if (hasRefreshRate_) {
+    xrGetInstanceProcAddr(instance_, "xrEnumerateDisplayRefreshRatesFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&enumRates_));
+    xrGetInstanceProcAddr(instance_, "xrGetDisplayRefreshRateFB", reinterpret_cast<PFN_xrVoidFunction*>(&getRate_));
+    xrGetInstanceProcAddr(instance_, "xrRequestDisplayRefreshRateFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&requestRate_));
+  }
+  return true;
+}
+
+bool XrFrontend::createSession() {
+  if (!gfx_->init(instance_, system_)) return false;
+  if (!gl::load(gfx_->procLoader())) return false;
+  XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};
+  ci.next = gfx_->sessionBinding();
+  ci.systemId = system_;
+  XR_CHECK(xrCreateSession(instance_, &ci, &session_));
+
+  XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+  rs.poseInReferenceSpace.orientation.w = 1;
+  rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+  XR_CHECK(xrCreateReferenceSpace(session_, &rs, &local_));
+  rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+  XR_CHECK(xrCreateReferenceSpace(session_, &rs, &view_));
+
+  uint32_t fn = 0;
+  xrEnumerateSwapchainFormats(session_, 0, &fn, nullptr);
+  std::vector<int64_t> formats(fn);
+  xrEnumerateSwapchainFormats(session_, fn, &fn, formats.data());
+  colorFormat_ = gfx_->chooseColorFormat(formats);
+  if (!colorFormat_) {
+    LOGE("runtime offers no sRGB RGBA8 swapchain format");
+    return false;
+  }
+  rates_.clear();
+  if (enumRates_ && getRate_) {
+    uint32_t rn = 0;
+    if (XR_SUCCEEDED(enumRates_(session_, 0, &rn, nullptr)) && rn > 0) {
+      rates_.resize(rn);
+      enumRates_(session_, rn, &rn, rates_.data());
+    }
+    getRate_(session_, &rate_);
+    std::string list;
+    for (float r : rates_) list += " " + std::to_string(int(std::lround(r)));
+    LOGI("display refresh %.1f Hz, offered:%s", rate_, list.c_str());
+  }
+  return true;
+}
+
+bool XrFrontend::createActions() {
+  XrActionSetCreateInfo as{XR_TYPE_ACTION_SET_CREATE_INFO};
+  std::strcpy(as.actionSetName, "player");
+  std::strcpy(as.localizedActionSetName, "Player");
+  XR_CHECK(xrCreateActionSet(instance_, &as, &actionSet_));
+  xrStringToPath(instance_, "/user/hand/left", &hands_[kLeft]);
+  xrStringToPath(instance_, "/user/hand/right", &hands_[kRight]);
+
+  auto make = [&](XrAction& a, const char* name, const char* label, XrActionType type, bool perHand) {
+    XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+    ci.actionType = type;
+    std::strcpy(ci.actionName, name);
+    std::strcpy(ci.localizedActionName, label);
+    if (perHand) {
+      ci.countSubactionPaths = 2;
+      ci.subactionPaths = hands_;
+    }
+    return XR_SUCCEEDED(xrCreateAction(actionSet_, &ci, &a));
+  };
+  bool ok = make(aim_, "aim", "Aim", XR_ACTION_TYPE_POSE_INPUT, true) &&
+            make(select_, "select", "Select", XR_ACTION_TYPE_FLOAT_INPUT, true) &&
+            make(grab_, "grab", "Grab screen", XR_ACTION_TYPE_FLOAT_INPUT, true) &&
+            make(stick_, "stick", "Navigate", XR_ACTION_TYPE_VECTOR2F_INPUT, true) &&
+            make(accept_, "accept", "Accept", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(back_, "back", "Back", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(menu_, "menu", "Controls", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(stickClick_, "stick_click", "Play or pause, hold to recenter", XR_ACTION_TYPE_BOOLEAN_INPUT, true) &&
+            make(peek_, "peek", "Peek at the room", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(dpad_[0], "nav_up", "Up", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(dpad_[1], "nav_down", "Down", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(dpad_[2], "nav_left", "Left", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(dpad_[3], "nav_right", "Right", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+  if (!ok) {
+    LOGE("xrCreateAction failed");
+    return false;
+  }
+
+  auto suggest = [&](const char* profile, std::vector<std::pair<XrAction, const char*>> binds) {
+    std::vector<XrActionSuggestedBinding> sb;
+    for (auto& [action, path] : binds) {
+      XrPath p;
+      if (XR_FAILED(xrStringToPath(instance_, path, &p))) continue;
+      sb.push_back({action, p});
+    }
+    XrPath prof;
+    xrStringToPath(instance_, profile, &prof);
+    XrInteractionProfileSuggestedBinding s{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    s.interactionProfile = prof;
+    s.countSuggestedBindings = uint32_t(sb.size());
+    s.suggestedBindings = sb.data();
+    XrResult r = xrSuggestInteractionProfileBindings(instance_, &s);
+    if (XR_FAILED(r)) LOGW("bindings for %s rejected: %d", profile, int(r));
+  };
+
+  // Shared by the controller profiles.
+  auto both = [](std::vector<std::pair<XrAction, const char*>>& v, XrAction a, const char* left, const char* right) {
+    v.push_back({a, left});
+    v.push_back({a, right});
+  };
+
+  // Either hand alone is enough: trigger, squeeze, stick (click: tap plays
+  // or pauses, hold recenters), Back and Menu (hold: peek).
+  if (hasFrameController_) {
+    std::vector<std::pair<XrAction, const char*>> b;
+    both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
+    both(b, select_, "/user/hand/left/input/trigger/value", "/user/hand/right/input/trigger/value");
+    both(b, grab_, "/user/hand/left/input/squeeze/value", "/user/hand/right/input/squeeze/value");
+    both(b, stick_, "/user/hand/left/input/thumbstick", "/user/hand/right/input/thumbstick");
+    both(b, stickClick_, "/user/hand/left/input/thumbstick/click", "/user/hand/right/input/thumbstick/click");
+    b.push_back({accept_, "/user/hand/right/input/a/click"});
+    b.push_back({back_, "/user/hand/right/input/b/click"});
+    b.push_back({back_, "/user/hand/left/input/bumper/click"});
+    b.push_back({peek_, "/user/hand/right/input/bumper/click"});
+    b.push_back({menu_, "/user/hand/right/input/menu/click"});
+    b.push_back({menu_, "/user/hand/left/input/view/click"});
+    b.push_back({dpad_[0], "/user/hand/left/input/dpad_up/click"});
+    b.push_back({dpad_[1], "/user/hand/left/input/dpad_down/click"});
+    b.push_back({dpad_[2], "/user/hand/left/input/dpad_left/click"});
+    b.push_back({dpad_[3], "/user/hand/left/input/dpad_right/click"});
+    suggest("/interaction_profiles/valve/frame_controller_valve", b);
+  }
+  {
+    std::vector<std::pair<XrAction, const char*>> b;
+    both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
+    both(b, select_, "/user/hand/left/input/trigger/value", "/user/hand/right/input/trigger/value");
+    both(b, grab_, "/user/hand/left/input/squeeze/force", "/user/hand/right/input/squeeze/force");
+    both(b, stick_, "/user/hand/left/input/thumbstick", "/user/hand/right/input/thumbstick");
+    both(b, stickClick_, "/user/hand/left/input/thumbstick/click", "/user/hand/right/input/thumbstick/click");
+    b.push_back({accept_, "/user/hand/right/input/a/click"});
+    b.push_back({back_, "/user/hand/right/input/b/click"});
+    b.push_back({menu_, "/user/hand/left/input/b/click"});
+    b.push_back({back_, "/user/hand/left/input/a/click"});
+    suggest("/interaction_profiles/valve/index_controller", b);
+  }
+  {
+    std::vector<std::pair<XrAction, const char*>> b;
+    both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
+    both(b, select_, "/user/hand/left/input/trigger/value", "/user/hand/right/input/trigger/value");
+    both(b, grab_, "/user/hand/left/input/squeeze/value", "/user/hand/right/input/squeeze/value");
+    both(b, stick_, "/user/hand/left/input/thumbstick", "/user/hand/right/input/thumbstick");
+    both(b, stickClick_, "/user/hand/left/input/thumbstick/click", "/user/hand/right/input/thumbstick/click");
+    b.push_back({accept_, "/user/hand/right/input/a/click"});
+    b.push_back({back_, "/user/hand/right/input/b/click"});
+    b.push_back({back_, "/user/hand/left/input/y/click"});
+    b.push_back({menu_, "/user/hand/left/input/menu/click"});
+    b.push_back({peek_, "/user/hand/left/input/x/click"});
+    suggest("/interaction_profiles/oculus/touch_controller", b);
+  }
+  {
+    std::vector<std::pair<XrAction, const char*>> b;
+    both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
+    both(b, select_, "/user/hand/left/input/select/click", "/user/hand/right/input/select/click");
+    b.push_back({menu_, "/user/hand/left/input/menu/click"});
+    b.push_back({back_, "/user/hand/right/input/menu/click"});
+    suggest("/interaction_profiles/khr/simple_controller", b);
+  }
+  if (hasHandInteraction_) {
+    // Hands: pinch is select, a full grasp grabs the screen.
+    std::vector<std::pair<XrAction, const char*>> b;
+    both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
+    both(b, select_, "/user/hand/left/input/pinch_ext/value", "/user/hand/right/input/pinch_ext/value");
+    both(b, grab_, "/user/hand/left/input/grasp_ext/value", "/user/hand/right/input/grasp_ext/value");
+    suggest("/interaction_profiles/ext/hand_interaction_ext", b);
+  }
+
+  for (int h = 0; h < 2; ++h) {
+    XrActionSpaceCreateInfo sc{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    sc.action = aim_;
+    sc.subactionPath = hands_[h];
+    sc.poseInActionSpace.orientation.w = 1;
+    XR_CHECK(xrCreateActionSpace(session_, &sc, &aimSpace_[h]));
+  }
+  XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+  at.countActionSets = 1;
+  at.actionSets = &actionSet_;
+  XR_CHECK(xrAttachSessionActionSets(session_, &at));
+  return true;
+}
+
+bool XrFrontend::createViewSwapchains() {
+  uint32_t n = 0;
+  xrEnumerateViewConfigurationViews(instance_, system_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &n, nullptr);
+  viewConfigs_.assign(n, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+  xrEnumerateViewConfigurationViews(instance_, system_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, n, &n,
+                                    viewConfigs_.data());
+  if (n != 2) {
+    LOGE("expected 2 views, got %u", n);
+    return false;
+  }
+  for (int e = 0; e < 2; ++e) {
+    int w = int(viewConfigs_[e].recommendedImageRectWidth), h = int(viewConfigs_[e].recommendedImageRectHeight);
+    LOGI("eye %d: %dx%d", e, w, h);
+    if (!eye_[e].create(session_, *gfx_, colorFormat_, w, h, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) return false;
+    if (!overlay_[e].create(session_, *gfx_, colorFormat_, w, h, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT))
+      return false;
+  }
+  return true;
+}
+
+void XrFrontend::pollEvents() {
+  XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
+  while (xrPollEvent(instance_, &ev) == XR_SUCCESS) {
+    switch (ev.type) {
+      case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: sessionLost_ = true; break;
+      case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+        auto* sc = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+        state_ = sc->state;
+        LOGI("session state %s", stateName(state_));
+        if (state_ == XR_SESSION_STATE_READY) {
+          XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
+          bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+          XrResult r = xrBeginSession(session_, &bi);
+          if (XR_SUCCEEDED(r))
+            running_ = true;
+          else
+            LOGE("xrBeginSession failed: %d", int(r));
+        } else if (state_ == XR_SESSION_STATE_STOPPING) {
+          XrResult r = xrEndSession(session_);
+          if (XR_FAILED(r)) LOGE("xrEndSession failed: %d", int(r));
+          running_ = false;
+        } else if (state_ == XR_SESSION_STATE_LOSS_PENDING) {
+          sessionLost_ = true;
+        } else if (state_ == XR_SESSION_STATE_EXITING) {
+          quit_ = true;
+        }
+        applyLifecycle();
+        break;
+      }
+      case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED: logInteractionProfiles(); break;
+      case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
+        // The runtime recentered LOCAL space; follow it.
+        if (app_) app_->recenter();
+        break;
+      case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
+        auto* rc = reinterpret_cast<XrEventDataDisplayRefreshRateChangedFB*>(&ev);
+        rate_ = rc->toDisplayRefreshRate;
+        LOGI("display refresh now %.1f Hz", rate_);
+        if (app_) app_->setDisplayRate(rate_);
+        break;
+      }
+      default: break;
+    }
+    ev = {XR_TYPE_EVENT_DATA_BUFFER};
+  }
+}
+
+void XrFrontend::logInteractionProfiles() {
+  for (int h = 0; h < 2; ++h) {
+    XrInteractionProfileState prof{XR_TYPE_INTERACTION_PROFILE_STATE};
+    char path[XR_MAX_PATH_LENGTH] = "none";
+    uint32_t len = 0;
+    if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(session_, hands_[h], &prof)) &&
+        prof.interactionProfile != XR_NULL_PATH)
+      xrPathToString(instance_, prof.interactionProfile, sizeof path, &len, path);
+    LOGI("interaction profile %s: %s", h == kLeft ? "left" : "right", path);
+  }
+}
+
+// Draws the scene as the compositor would show it, from one eye with a
+// wider field, then reads it back to a PNG.
+void XrFrontend::captureFlat(const XrView& eye) {
+  const int w = 1600, h = 1000;
+  if (!shotScene_.valid()) {
+    shotScene_.create(w, h, GL_SRGB8_ALPHA8);
+    shotOut_.create(w, h, GL_RGBA8);
+  }
+  float halfY = 0.75f, halfX = std::atan(std::tan(halfY) * float(w) / float(h));
+  Pose pose = toPose(eye.pose);
+  Mat4 view = Mat4::view(pose);
+  Mat4 pm = Mat4::projection(-halfX, halfX, halfY, -halfY, 0.05f, 200.0f);
+  shotScene_.bind();
+  glClearColor(0, 0, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  gl::enableSrgbWrite(true);
+  renderer_.setDrawShown(true);
+  renderer_.drawView(app_->scene(), view, pm, pose.position, true);
+  renderer_.setDrawShown(false);
+  gl::enableSrgbWrite(false);
+  shotOut_.bind();
+  renderer_.encodeToDisplay(shotScene_.texture());
+  std::vector<uint8_t> px(size_t(w) * h * 4), flipped(px.size());
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  for (int y = 0; y < h; ++y)
+    std::copy_n(&px[size_t(h - 1 - y) * w * 4], size_t(w) * 4, &flipped[size_t(y) * w * 4]);
+  for (size_t i = 3; i < flipped.size(); i += 4) flipped[i] = 255;
+  if (writePng(shotPath_, w, h, flipped))
+    LOGI("screenshot %s", shotPath_.c_str());
+  else
+    LOGE("could not write %s", shotPath_.c_str());
+  shotPath_.clear();
+}
+
+// FOCUSED: input and playback. VISIBLE (a system menu over the app): keep
+// playing, no input. Anything lower (headset off, asleep, stopping):
+// pause and save the position.
+void XrFrontend::applyLifecycle() {
+  if (!app_) return;
+  Lifecycle l = state_ == XR_SESSION_STATE_FOCUSED   ? Lifecycle::Focused
+                : state_ == XR_SESSION_STATE_VISIBLE ? Lifecycle::Visible
+                                                     : Lifecycle::Hidden;
+  app_->setLifecycle(l);
+}
+
+// Asks for a refresh rate that suits what is on screen, once a second.
+void XrFrontend::updateRefreshRate(double now) {
+  if (!requestRate_ || rates_.empty() || now < nextRateCheck_) return;
+  nextRateCheck_ = now + 1.0;
+  double fps = 0;
+  if (app_->playing()) fps = app_->video().stats().containerFps;
+  float want = chooseRefreshRate(rates_, fps);
+  if (want > 0 && want != requested_ && want != rate_) {
+    requested_ = want;
+    XrResult r = requestRate_(session_, want);
+    LOGI("asked for %.0f Hz (video %.3f fps): %d", want, fps, int(r));
+  }
+}
+
+InputFrame XrFrontend::readInput(XrTime time, float dt) {
+  InputFrame in;
+  in.time = double(time) * 1e-9;
+  in.dt = dt;
+  // The head with its flags; the app's stabiliser decides what to trust.
+  XrSpaceLocation hl{XR_TYPE_SPACE_LOCATION};
+  if (XR_SUCCEEDED(xrLocateSpace(view_, local_, time, &hl))) {
+    in.head = toPose(hl.pose);
+    in.headOrientationValid = hl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    in.headPositionValid = hl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    in.headOrientationTracked = hl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    in.headPositionTracked = hl.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+  } else {
+    in.headOrientationValid = in.headPositionValid = false;
+    in.headOrientationTracked = in.headPositionTracked = false;
+  }
+
+  XrActiveActionSet active{actionSet_, XR_NULL_PATH};
+  XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+  sync.countActiveActionSets = 1;
+  sync.activeActionSets = &active;
+  if (XR_FAILED(xrSyncActions(session_, &sync))) return in;
+
+  auto getFloat = [&](XrAction a, XrPath sub) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a;
+    gi.subactionPath = sub;
+    XrActionStateFloat s{XR_TYPE_ACTION_STATE_FLOAT};
+    xrGetActionStateFloat(session_, &gi, &s);
+    return s.isActive ? s.currentState : 0.f;
+  };
+  auto getBool = [&](XrAction a, XrPath sub = XR_NULL_PATH) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a;
+    gi.subactionPath = sub;
+    XrActionStateBoolean s{XR_TYPE_ACTION_STATE_BOOLEAN};
+    xrGetActionStateBoolean(session_, &gi, &s);
+    return s.isActive && s.currentState;
+  };
+  auto getVec = [&](XrAction a, XrPath sub) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a;
+    gi.subactionPath = sub;
+    XrActionStateVector2f s{XR_TYPE_ACTION_STATE_VECTOR2F};
+    xrGetActionStateVector2f(session_, &gi, &s);
+    return s.isActive ? Vec2{s.currentState.x, s.currentState.y} : Vec2{};
+  };
+
+  Vec2 sticks[2];
+  for (int h = 0; h < 2; ++h) {
+    PointerState p;
+    p.id = h;
+    XrInteractionProfileState prof{XR_TYPE_INTERACTION_PROFILE_STATE};
+    xrGetCurrentInteractionProfile(session_, hands_[h], &prof);
+    char path[XR_MAX_PATH_LENGTH] = {};
+    uint32_t len = 0;
+    if (prof.interactionProfile != XR_NULL_PATH)
+      xrPathToString(instance_, prof.interactionProfile, sizeof path, &len, path);
+    p.source = std::strstr(path, "hand_interaction") ? PointerSource::Hand : PointerSource::Controller;
+
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    bool tracked = XR_SUCCEEDED(xrLocateSpace(aimSpace_[h], local_, time, &loc)) &&
+                   (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+                   (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+    p.active = tracked;
+    if (tracked) {
+      Pose pose = toPose(loc.pose);
+      p.ray = {pose.position, pose.forward()};
+      p.right = pose.right();
+    }
+    // Hysteresis on analog select and grab.
+    float sel = getFloat(select_, hands_[h]);
+    float grb = getFloat(grab_, hands_[h]);
+    bool& sw = buttonWas_[h * 2], &gw = buttonWas_[h * 2 + 1];
+    sw = sw ? sel > 0.35f : sel > 0.7f;
+    gw = gw ? grb > 0.35f : grb > 0.75f;
+    p.select = sw;
+    p.grab = gw;
+    sticks[h] = getVec(stick_, hands_[h]);
+    p.stick = sticks[h];
+    if (tracked && (sw || gw || std::fabs(p.stick.x) > 0.1f || std::fabs(p.stick.y) > 0.1f)) in.userActive = true;
+    in.pointers.push_back(p);
+  }
+  // Navigation stick: the one pushed further, unless that hand is busy
+  // pushing the screen while grabbing.
+  Vec2 nav;
+  for (int h = 0; h < 2; ++h) {
+    if (in.pointers[h].grab || in.pointers[h].select) continue;
+    if (std::fabs(sticks[h].x) + std::fabs(sticks[h].y) > std::fabs(nav.x) + std::fabs(nav.y)) {
+      nav = sticks[h];
+      in.navStickPointer = h;
+    }
+  }
+  in.navStick = nav;
+
+  struct Btn { XrAction a; NavKey k; int slot; };
+  Btn btns[] = {{accept_, NavKey::Accept, 4},    {back_, NavKey::Back, 5},       {dpad_[0], NavKey::Up, 9},
+                {dpad_[1], NavKey::Down, 10},     {dpad_[2], NavKey::Left, 11},  {dpad_[3], NavKey::Right, 12}};
+  for (auto& b : btns) {
+    bool down = getBool(b.a);
+    if (down && !buttonWas_[b.slot]) in.keys.push_back(b.k);
+    buttonWas_[b.slot] = down;
+  }
+  double now = in.time;
+  for (int h = 0; h < 2; ++h) {
+    TapHold::Event e = stickTap_[h].update(getBool(stickClick_, hands_[h]), now);
+    if (e == TapHold::Event::Tap) in.keys.push_back(NavKey::PlayPause);
+    if (e == TapHold::Event::Hold) in.keys.push_back(NavKey::Recenter);
+  }
+  // Menu: tap for the controls, hold to peek until released.
+  bool menuDown = getBool(menu_);
+  TapHold::Event me = menuTap_.update(menuDown, now);
+  if (me == TapHold::Event::Tap) in.keys.push_back(NavKey::Menu);
+  bool menuPeek = menuDown && now - menuSince_ >= 0.4;
+  if (menuDown && !menuWas_) menuSince_ = now;
+  menuWas_ = menuDown;
+  // Peek button: down shows the room at once; a short press toggles.
+  bool peekDown = getBool(peek_);
+  if (peekDown && !peekWas_) peekSince_ = now;
+  if (!peekDown && peekWas_ && now - peekSince_ < 0.35) in.keys.push_back(NavKey::Peek);
+  peekWas_ = peekDown;
+  in.peek = peekDown || menuPeek;
+  for (NavKey k : scriptKeys_) in.keys.push_back(k);
+  scriptKeys_.clear();
+  return in;
+}
+
+bool XrFrontend::frame() {
+  XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+  XrFrameState fs{XR_TYPE_FRAME_STATE};
+  XR_CHECK(xrWaitFrame(session_, &wi, &fs));
+  XR_CHECK(xrBeginFrame(session_, nullptr));
+
+  float dt = lastTime_ ? float(double(fs.predictedDisplayTime - lastTime_) * 1e-9) : 0.f;
+  lastTime_ = fs.predictedDisplayTime;
+  double now = double(fs.predictedDisplayTime) * 1e-9;
+  script_.step(now, *this);
+  InputFrame in = readInput(fs.predictedDisplayTime, dt);
+  app_->update(in);
+  app_->renderSurfaces();
+  updateRefreshRate(now);
+
+  std::vector<XrCompositionLayerBaseHeader*> layers;
+  XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+  XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+  XrCompositionLayerProjectionView pv[2], ov[2];
+  std::vector<XrCompositionLayerQuad> quads;
+  std::vector<XrCompositionLayerCylinderKHR> cyls;
+  const SceneFrame& scene = app_->scene();
+  quads.reserve(scene.layers.size());
+  cyls.reserve(scene.layers.size());
+
+  // The projection layer holds the environment and meshes the compositor
+  // cannot show. In the void with nothing like that it is left out, and an
+  // unchanged quad layer is submitted again without drawing.
+  bool anyInProjection = false;
+  for (const Layer& l : scene.layers) anyInProjection |= l.inProjection;
+  bool projection = !scene.environmentEmpty() || anyInProjection;
+  bool passthrough = hasAlphaBlend_ && scene.passthrough > 0.001f;
+
+  if (fs.shouldRender) {
+    XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+    vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    vli.displayTime = fs.predictedDisplayTime;
+    vli.space = local_;
+    XrViewState vs{XR_TYPE_VIEW_STATE};
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t vc = 0;
+    XR_CHECK(xrLocateViews(session_, &vli, &vs, 2, &vc, views));
+    bool overlayUsed = !scene.overlay.empty();
+    for (int e = 0; e < 2; ++e) {
+      Pose eye = toPose(views[e].pose);
+      Mat4 view = Mat4::view(eye);
+      Mat4 pm = Mat4::projection(views[e].fov.angleLeft, views[e].fov.angleRight, views[e].fov.angleUp,
+                                 views[e].fov.angleDown, 0.05f, 200.0f);
+      if (projection) {
+        if (const RenderTarget* t = eye_[e].acquire()) {
+          t->bind();
+          gl::enableSrgbWrite(true);
+          renderer_.drawView(scene, view, pm, eye.position, false);
+          gl::enableSrgbWrite(false);
+          eye_[e].release();
+        }
+      }
+      pv[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+      pv[e].pose = views[e].pose;
+      pv[e].fov = views[e].fov;
+      pv[e].subImage.swapchain = eye_[e].handle;
+      pv[e].subImage.imageRect = {{0, 0}, {eye_[e].width, eye_[e].height}};
+      if (overlayUsed) {
+        if (const RenderTarget* t = overlay_[e].acquire()) {
+          t->bind();
+          glClearColor(0, 0, 0, 0);
+          glClear(GL_COLOR_BUFFER_BIT);
+          gl::enableSrgbWrite(true);
+          renderer_.drawOverlay(scene.overlay, pm * view, eye.position);
+          gl::enableSrgbWrite(false);
+          overlay_[e].release();
+        }
+        ov[e] = pv[e];
+        ov[e].subImage.swapchain = overlay_[e].handle;
+      }
+    }
+    if (projection) {
+      proj.space = local_;
+      proj.viewCount = 2;
+      proj.views = pv;
+      // With ALPHA_BLEND, the environment's alpha lets the room show through.
+      if (passthrough) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj));
+    }
+
+    for (const Layer& l : scene.layers) {
+      if (l.inProjection) continue;
+      auto* ss = dynamic_cast<SwapchainSurface*>(l.surface);
+      if (!ss || !ss->swapchain().released) continue;
+      XrSwapchainSubImage sub{ss->swapchain().handle, {{0, 0}, {ss->width, ss->height}}, 0};
+      XrCompositionLayerFlags flags = l.blend ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
+      if (l.shape == Layer::Shape::Cylinder && hasCylinder_) {
+        XrCompositionLayerCylinderKHR c{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+        c.layerFlags = flags;
+        c.space = local_;
+        c.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        c.subImage = sub;
+        c.pose = toXr(l.pose);
+        c.radius = l.radius;
+        c.centralAngle = l.width / l.radius;
+        c.aspectRatio = l.width / l.height;
+        cyls.push_back(c);
+        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&cyls.back()));
+      } else {
+        XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        q.layerFlags = flags;
+        q.space = local_;
+        q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        q.subImage = sub;
+        q.pose = toXr(l.pose);
+        q.size = {l.width, l.height};
+        quads.push_back(q);
+        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads.back()));
+      }
+    }
+    if (!shotPath_.empty()) captureFlat(views[0]);
+    if (overlayUsed) {
+      over.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      over.space = local_;
+      over.viewCount = 2;
+      over.views = ov;
+      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&over));
+    }
+  }
+
+  XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+  ei.displayTime = fs.predictedDisplayTime;
+  ei.environmentBlendMode = passthrough ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : opaqueMode_;
+  ei.layerCount = uint32_t(layers.size());
+  ei.layers = layers.data();
+  XR_CHECK(xrEndFrame(session_, &ei));
+  if (frames_++ == 0) LOGI("first frame submitted: %u layers", ei.layerCount);
+  app_->presented();
+  return true;
+}
+
+void XrFrontend::teardown() {
+  if (app_) {
+    app_->shutdown();
+    app_.reset();
+  }
+  if (session_) {
+    for (int e = 0; e < 2; ++e) {
+      eye_[e].destroy();
+      overlay_[e].destroy();
+      eye_[e] = {};
+      overlay_[e] = {};
+    }
+    for (auto& sp : aimSpace_)
+      if (sp) xrDestroySpace(sp), sp = XR_NULL_HANDLE;
+    if (local_) xrDestroySpace(local_);
+    if (view_) xrDestroySpace(view_);
+    local_ = view_ = XR_NULL_HANDLE;
+    xrDestroySession(session_);
+    session_ = XR_NULL_HANDLE;
+  }
+  if (actionSet_) xrDestroyActionSet(actionSet_);
+  actionSet_ = XR_NULL_HANDLE;
+  shotScene_.destroy();
+  shotOut_.destroy();
+  if (gfx_) gfx_->shutdown();
+  if (instance_) xrDestroyInstance(instance_);
+  instance_ = XR_NULL_HANDLE;
+  running_ = false;
+  state_ = XR_SESSION_STATE_UNKNOWN;
+  lastTime_ = 0;
+  requested_ = 0;
+}
+
+bool XrFrontend::startAll(const ResumeState& resume) {
+  if (!createInstance() || !createSession() || !createActions() || !createViewSwapchains()) return false;
+  if (!renderer_.init()) return false;
+  app_ = std::make_unique<App>();
+  AppOptions o = opts_.app;
+  o.resume = resume;
+  if (resume.valid()) o.media.clear();
+  if (!app_->init(o, this, gfx_->procLoader(), [] {})) return false;
+  if (rate_ > 0) app_->setDisplayRate(rate_);
+  return true;
+}
+
+int XrFrontend::run() {
+  if (!opts_.script.empty()) script_.parse(opts_.script);
+  if (!startAll({})) return 1;
+
+  while (!quit_ && !app_->quitRequested()) {
+    pollEvents();
+    if (sessionLost_) {
+      // XR_SESSION_STATE_LOSS_PENDING (or the instance going away): save
+      // what was playing, tear everything down, and try again every second
+      // until the runtime is back.
+      sessionLost_ = false;
+      ResumeState r = app_->suspend();
+      LOGW("session lost; starting again");
+      teardown();
+      bool ok = false;
+      while (!quit_ && !(ok = startAll(r))) {
+        teardown();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+      }
+      if (!ok) break;
+      continue;
+    }
+    if (!running_) {
+      // Idle, focus lost or not started yet: do not spin.
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      continue;
+    }
+    if (!frame()) break;
+  }
+  if (running_ && session_) {
+    xrRequestExitSession(session_);
+    // Let the runtime walk the session through STOPPING.
+    for (int i = 0; i < 100 && running_; ++i) {
+      pollEvents();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  teardown();
+  return 0;
+}
+
+}  // namespace
+
+int runXr(const FrontendOptions& opts) {
+  XrFrontend fe(opts);
+  return fe.run();
+}
+
+}  // namespace mt
