@@ -22,9 +22,19 @@ class ServerScreen : public Screen {
   void build() override {
     root_->axis = Axis::Column;
     root_->align = Align::Center;
-    root_->padding = Insets{0, 56, 0, 0};
-    root_->gap = 18;
-    root_->add<Label>("Server", look::kTitle, FontWeight::SemiBold);
+    root_->padding = Insets{0, 36, 0, 0};
+    root_->gap = 14;
+    // Title and buttons share a row, so both sections and the keyboard fit
+    // on the page when Seerr is linked.
+    Node* header = root_->add<Node>();
+    header->axis = Axis::Row;
+    header->align = Align::Center;
+    header->gap = 28;
+    header->add<Label>("Server", look::kTitle, FontWeight::SemiBold);
+    save_ = header->add<ActionButton>(Icon::Check, "Save", ActionButton::Kind::Primary);
+    save_->onActivate = [this] { save(); };
+    find_ = header->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
+    find_->onActivate = [this] { find(); };
     a_ = b_.host().addresses();
     jfState_ = section("Jellyfin", jfMain_, jfLocal_, "jellyfin.example.com", "192.168.1.10:8096");
     seerrRow_ = lastSection_;
@@ -33,20 +43,13 @@ class ServerScreen : public Screen {
     seerrRow_->setVisible(a_.seerrLinked);
     status_ = root_->add<Label>("", look::kBody, FontWeight::Medium);
     status_->color = theme().accent;
-    Node* buttons = root_->add<Node>();
-    buttons->axis = Axis::Row;
-    buttons->gap = 18;
-    save_ = buttons->add<ActionButton>(Icon::Check, "Save", ActionButton::Kind::Primary);
-    save_->onActivate = [this] { save(); };
-    find_ = buttons->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
-    find_->onActivate = [this] { find(); };
     kb_ = root_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096", ":5055"},
                                80);
     kb_->onText = [this](const std::string& s) { typing_->insert(s); };
     kb_->onErase = [this] { typing_->erase(); };
     kb_->onClear = [this] { typing_->setText(""); };
     kb_->onDone = [this] { save(); };
-    kb_->setUpTarget(save_);
+    kb_->setUpTarget(a_.seerrLinked ? seerrLocal_ : jfLocal_);
     jfMain_->setText(a_.jellyfin);
     jfLocal_->setText(a_.jellyfinLocal);
     seerrMain_->setText(a_.seerr);
