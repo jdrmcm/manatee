@@ -1010,6 +1010,9 @@ static void testInputAndPlaybackRules() {
   CHECK(pol.failed("hevc/deep") && !pol.failed(DecodePolicy::key("hevc", false)));
   DecodePolicy v4l2("v4l2m2m-copy,auto-safe");
   CHECK(v4l2.failed("hevc/deep") && !v4l2.failed("hevc/8-bit") && !DecodePolicy("auto-safe").failed("hevc/deep"));
+  v4l2.setTenBitHevc(true);
+  CHECK(!v4l2.failed("hevc/deep") && v4l2.failed("h264/deep") && v4l2.failed("vp9/deep"));
+  CHECK(v4l2.tooDeep("Main 12", 0) && v4l2.tooDeep("", 12) && !v4l2.tooDeep("Main 10", 10));
 
   std::vector<Chapter> ch{{0, "Opening Credits"}, {90, "Part A"}, {1300, "Ending"}, {1390, "Preview"}};
   CHECK(near(float(upNextLead(ch, 1420, 30)), 120));

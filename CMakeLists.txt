@@ -17,6 +17,7 @@ endif()
 option(MATINEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
 option(MATINEE_XR "Build the OpenXR front end" ON)
 option(MATINEE_TESTS "Build unit tests" ON)
+option(MATINEE_Q10C "Build libmatinee_q10c, the Steam Frame's 10-bit decode helper (Vulkan)" OFF)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
@@ -133,6 +134,21 @@ target_compile_definitions(matinee PRIVATE
 
 install(TARGETS matinee RUNTIME DESTINATION bin)
 install(DIRECTORY assets/ DESTINATION share/matinee)
+
+if(MATINEE_Q10C)
+  # Loaded by the patched libavcodec (patches/ffmpeg/0005) and by the app,
+  # both with dlopen; see src/video/q10c/q10c.h.
+  pkg_check_modules(VULKAN REQUIRED IMPORTED_TARGET vulkan)
+  find_program(GLSLANG glslangValidator REQUIRED)
+  set(Q10C_SPV ${CMAKE_BINARY_DIR}/generated/q10c_spv.h)
+  add_custom_command(OUTPUT ${Q10C_SPV}
+    COMMAND ${GLSLANG} -V --target-env vulkan1.3 --vn q10c_spv -o ${Q10C_SPV} ${CMAKE_SOURCE_DIR}/src/video/q10c/q10c.comp
+    DEPENDS src/video/q10c/q10c.comp VERBATIM)
+  add_library(matinee_q10c SHARED src/video/q10c/q10c.cpp ${Q10C_SPV})
+  target_include_directories(matinee_q10c PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+  target_link_libraries(matinee_q10c PRIVATE PkgConfig::VULKAN)
+  set_target_properties(matinee_q10c PROPERTIES CXX_VISIBILITY_PRESET hidden)
+endif()
 
 if(MATINEE_TESTS)
   enable_testing()

@@ -62,7 +62,7 @@ Notes:
 | Decoder hardware | Reported | Qualcomm video block, exposed on the SteamOS host as a V4L2 memory-to-memory node `/dev/video-dec0` (Iris driver). HEVC Main and Main10 decode in hardware worked in a modified container. [mixed-news][decode] |
 | Android apps (Lepton) | Reported | The stock Lepton container does not pass the decoder through. Valve tracks the work item. [mixed-news][decode] |
 | Native Linux apps | Tested | The `video` group can open `/dev/video-dec0` (`iris_driver`). It takes H.264, HEVC and VP9. 8-bit HEVC and H.264 play in hardware in matinee (patched libavcodec, `v4l2m2m-copy`) at 16 to 18% of a core. Details in `steam-frame-deploy.md`. |
-| 10-bit output | Tested: none usable | For a 10-bit stream the decoder lists only Q10C (UBWC-compressed TP10). NV12 is accepted but gets clipped 10-bit values; there is no P010. Mesa (Zink, Turnip) cannot sample Q10C. HEVC Main10 therefore decodes in software (about 1.8 cores at 4K). Some Main10 streams crash the decoder firmware. |
+| 10-bit output | Tested: Q10C only, read on the GPU | For a 10-bit stream the decoder lists only Q10C (UBWC-compressed TP10); NV12 is accepted but gets clipped 10-bit values, and there is no P010 on this kernel (SteamOS 0.5.9). GL through Zink cannot import Q10C, but Turnip's Vulkan reads it through TP10 texture descriptors (the FramePlayerX method). matinee converts each picture to P010 that way: HEVC Main10 plays in hardware at about 19% of a core at 4K, bit-exact against software decoding. [SteamOS#2946][p010] tracks P010 output; mainline Linux 7.2 Iris has it. |
 | Vulkan Video | Tested: no | Turnip does not offer `VK_KHR_video_decode_queue`. |
 | VA-API | Unknown | Not expected on Qualcomm. |
 | AV1 | Tested: no hardware | The decoder node lists no AV1. Software (dav1d) plays 1080p 10-bit at 40% of one core. |
@@ -72,13 +72,13 @@ Notes:
 GL plus libmpv is not ruled out:
 
 1. The runtime takes an EGL GL/GLES context (`XR_MNDX_egl_enable`), so the libmpv OpenGL render API can draw straight into OpenXR swapchain images.
-2. Hardware decode goes through V4L2 M2M: FFmpeg's `hevc_v4l2m2m` and friends, selected in mpv with `hwdec=v4l2m2m-copy` (tested: works for 8-bit with the patched libavcodec). Capture buffers export as dmabufs, and Zink imports dmabufs, but mpv's zero-copy DRM path is for stateless decoders, so the copy path is what runs.
+2. Hardware decode goes through V4L2 M2M: FFmpeg's `hevc_v4l2m2m` and friends, selected in mpv with `hwdec=v4l2m2m-copy` (tested: works for 8-bit with the patched libavcodec, and for HEVC Main10 with the Q10C converter, `video/q10c/`). Capture buffers export as dmabufs, and Zink imports dmabufs, but mpv's zero-copy DRM path is for stateless decoders, so the copy path is what runs.
 3. If GL turns out too slow or broken on Zink, the fallback is a Vulkan renderer with libplacebo, or GL rendering into images shared with a Vulkan swapchain. The code keeps the graphics binding (`src/platform/xr/graphics_binding.h`) and the video backend (`src/video/video_backend.h`) behind small interfaces so either can change without touching the screen, UI or input code.
 
 Things to test first on a device:
 
 - `xrGetOpenGLESGraphicsRequirementsKHR` / EGL binding succeeds and the GL version reported (tested: yes, GL and GLES).
-- mpv with `hwdec=v4l2m2m-copy` on a 4K HEVC Main10 file (tested: wrong picture with stock FFmpeg; the decoder has no usable 10-bit output, and matinee now falls back to software).
+- mpv with `hwdec=v4l2m2m-copy` on a 4K HEVC Main10 file (tested: wrong picture with stock FFmpeg, as the decoder has no usable plain 10-bit output; right with the patched libavcodec and the Q10C converter).
 - mpv with `hwdec=drm` (tested: the bundled mpv says `Unsupported hwdec: drm`, and `drm-copy` the same; its DRM path is for stateless decoders, and Iris is stateful).
 - Whether `XR_VALVE_frame_controller_interaction` is listed by the device runtime (tested: yes).
 - Refresh rates offered by `XR_FB_display_refresh_rate` (tested: one rate at a time, 120 or 72 Hz).
@@ -91,6 +91,8 @@ Things to test first on a device:
 - [Khronos OpenXR runtime extension matrix][matrix]
 - [mixed-news: Lepton hardware video decode work item][decode]
 - [vr.org: SteamOS 0.5.8 beta, alpha blend passthrough][passthrough]
+- [SteamOS issue 2946: P010 output from the video decoder][p010]
+- [FramePlayerX: Q10C through TP10 descriptors](https://github.com/remotesojourner/frameplayerx)
 - [The Register: Arch Linux ARM64 for Steam Frame](https://theregister.com/os-platforms/2026/07/21/valves-steam-frame-pushes-arch-linux-toward-official-arm64-support/5275459)
 
 [compat]: https://partner.steamgames.com/doc/steamhardware/steamframe/compatibility
@@ -99,3 +101,4 @@ Things to test first on a device:
 [matrix]: https://github.khronos.org/OpenXR-Inventory/runtime_extension_support.html
 [decode]: https://mixed-news.com/en/valve-steam-frame-lepton-hardware-video-decoder-work-item/
 [passthrough]: https://vr.org/articles/steam-frame-steamos-0-5-8-beta-passthrough-pc-vr-openxr-alpha-blend-x-plane-12-2026
+[p010]: https://github.com/ValveSoftware/SteamOS/issues/2946

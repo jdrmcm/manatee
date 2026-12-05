@@ -1,0 +1,182 @@
+V4L2 decoders: HDR10 transfer, mastering metadata and chroma location.
+
+HDR10 pictures from the iris decoder were not tone mapped as the software
+decoder's are:
+- The driver reports the PQ transfer (V4L2_XFER_FUNC_SMPTE2084), which the
+  wrapper dropped, so frames had an unknown transfer.
+- The driver passes no HDR10 metadata, so frames had no mastering display
+  or content light level, and a player took the 10000-nit worst case. The
+  decoder now reads both SEI messages from HEVC packets (only the units
+  before the first slice) and puts the last ones seen on every frame, as
+  FFmpeg's HEVC decoder does.
+- Frames had no chroma location. H.264 and HEVC get the codecs' default
+  (left) unless the codec context has one.
+
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -188,6 +188,7 @@
+     switch (xfer) {
+     case V4L2_XFER_FUNC_709: return AVCOL_TRC_BT709;
+     case V4L2_XFER_FUNC_SRGB: return AVCOL_TRC_IEC61966_2_1;
++    case V4L2_XFER_FUNC_SMPTE2084: return AVCOL_TRC_SMPTE2084;
+     default:
+         break;
+     }
+@@ -443,6 +444,22 @@
+     frame->pts = v4l2_get_pts(avbuf);
+     frame->pkt_dts = AV_NOPTS_VALUE;
+ 
++    if (s->has_mastering) {
++        AVMasteringDisplayMetadata *m = av_mastering_display_metadata_create_side_data(frame);
++        if (m)
++            *m = s->mastering;
++    }
++    if (s->has_light) {
++        AVContentLightMetadata *l = av_content_light_metadata_create_side_data(frame);
++        if (l)
++            *l = s->light;
++    }
++
++    /* H.264 and HEVC put chroma left unless the stream says otherwise. */
++    if (s->avctx && (s->avctx->codec_id == AV_CODEC_ID_H264 || s->avctx->codec_id == AV_CODEC_ID_HEVC))
++        frame->chroma_location = s->avctx->chroma_sample_location != AVCHROMA_LOC_UNSPECIFIED ?
++                                 s->avctx->chroma_sample_location : AVCHROMA_LOC_LEFT;
++
+     /* these values are updated also during re-init in v4l2_process_driver_event */
+     frame->height = avbuf->context->height;
+     frame->width = avbuf->context->width;
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -23,6 +23,7 @@
+ 
+ #include <linux/videodev2.h>
+ #include <sys/ioctl.h>
++#include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/opt.h"
+@@ -135,6 +136,93 @@
+     return 0;
+ }
+ 
++/* One SEI NAL unit's payload (after the NAL header): the HDR10 messages,
++ * mastering display colour volume (137) and content light level (144). */
++static void v4l2_parse_sei(V4L2m2mContext *s, const uint8_t *in, int size)
++{
++    static const int rgb[3] = { 2, 0, 1 }; /* the SEI lists G, B, R */
++    uint8_t buf[512];
++    int n = 0, zeros = 0, i = 0, c;
++
++    /* drop emulation prevention bytes */
++    for (c = 0; c < size && n < sizeof(buf); c++) {
++        if (zeros >= 2 && in[c] == 3) {
++            zeros = 0;
++            continue;
++        }
++        zeros = in[c] ? 0 : zeros + 1;
++        buf[n++] = in[c];
++    }
++
++    while (i < n && buf[i] != 0x80) {
++        int type = 0, len = 0;
++        const uint8_t *b;
++
++        while (i < n && buf[i] == 0xff)
++            type += buf[i++];
++        if (i >= n)
++            return;
++        type += buf[i++];
++        while (i < n && buf[i] == 0xff)
++            len += buf[i++];
++        if (i >= n)
++            return;
++        len += buf[i++];
++        if (i + len > n)
++            return;
++        b = buf + i;
++
++        if (type == 137 && len >= 24) {
++            AVMasteringDisplayMetadata *m = &s->mastering;
++            for (c = 0; c < 3; c++) {
++                m->display_primaries[c][0] = av_make_q(AV_RB16(b + 4 * rgb[c]), 50000);
++                m->display_primaries[c][1] = av_make_q(AV_RB16(b + 4 * rgb[c] + 2), 50000);
++            }
++            m->white_point[0] = av_make_q(AV_RB16(b + 12), 50000);
++            m->white_point[1] = av_make_q(AV_RB16(b + 14), 50000);
++            m->max_luminance  = av_make_q(AV_RB32(b + 16), 10000);
++            m->min_luminance  = av_make_q(AV_RB32(b + 20), 10000);
++            m->has_primaries  = m->has_luminance = 1;
++            s->has_mastering  = 1;
++        } else if (type == 144 && len >= 4) {
++            s->light.MaxCLL  = AV_RB16(b);
++            s->light.MaxFALL = AV_RB16(b + 2);
++            s->has_light     = 1;
++        }
++        i += len;
++    }
++}
++
++/* The driver passes no HDR10 metadata on, so read it from the SEI units of
++ * an Annex B HEVC packet, up to its first slice. */
++static void v4l2_read_hevc_sei(V4L2m2mContext *s, const AVPacket *pkt)
++{
++    const uint8_t *p = pkt->data, *end = pkt->data + pkt->size;
++
++    while (end - p > 3) {
++        const uint8_t *nal, *next;
++        int type;
++
++        if (p[0] || p[1] || p[2] != 1) {
++            p++;
++            continue;
++        }
++        nal = p + 3;
++        if (end - nal < 2)
++            return;
++        type = (nal[0] >> 1) & 0x3f;
++        if (type < 32) /* a slice: SEI comes before */
++            return;
++        for (next = nal; end - next > 2 && (next[0] || next[1] || next[2] > 1); next++)
++            ;
++        if (end - next <= 2)
++            next = end;
++        if (type == 39 && next - nal > 2) /* prefix SEI */
++            v4l2_parse_sei(s, nal + 2, next - nal - 2);
++        p = next;
++    }
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -160,6 +248,8 @@
+              * drivers that only signal the end after new input. */
+             if (!s->draining && !s->sent_since_flush)
+                 return AVERROR_EOF;
++        } else if (avctx->codec_id == AV_CODEC_ID_HEVC) {
++            v4l2_read_hevc_sei(s, &s->buf_pkt);
+         }
+     }
+ 
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -30,6 +30,7 @@
+ #include <linux/videodev2.h>
+ 
+ #include "libavcodec/avcodec.h"
++#include "libavutil/mastering_display_metadata.h"
+ #include "v4l2_context.h"
+ 
+ #define container_of(ptr, type, member) ({ \
+@@ -65,6 +66,11 @@
+ 
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+     void *q10c;
++
++    /* HDR10 metadata from the stream's SEI (HEVC), put on every frame */
++    AVMasteringDisplayMetadata mastering;
++    AVContentLightMetadata light;
++    int has_mastering, has_light;
+     AVPacket buf_pkt;
+ 
+     /* Reference to a frame. Only used during encoding */

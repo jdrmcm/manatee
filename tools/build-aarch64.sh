@@ -8,6 +8,7 @@
 #   dist-aarch64/lib/         the libraries it needs beyond glibc and the
 #                             graphics driver (with BUNDLE=1), libavcodec
 #                             rebuilt with patches/ffmpeg (V4L2 decoding)
+#                             and libmatinee_q10c (10-bit decoding)
 #   dist-aarch64/matinee.sh   runs it with those libraries
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,11 +17,13 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -v "$here:/s
   set -e
   cmake -S . -B build-aarch64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=/opt/aarch64-toolchain.cmake \
-    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF >/dev/null
+    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF -DMATINEE_Q10C=ON >/dev/null
   ninja -C build-aarch64
   rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/matinee dist-aarch64/lib
   cp -p build-aarch64/matinee dist-aarch64/bin/
   cp -rp assets/. dist-aarch64/share/matinee/
+  mkdir -p dist-aarch64/share/matinee/licenses
+  cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/matinee/licenses/
   cat > dist-aarch64/matinee.sh <<"SH"
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -68,6 +71,8 @@ SH
       touch "$ff/.built-$sum"
     fi
     aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libavcodec.so.61 "$ff/libavcodec/libavcodec.so.61"
+    # The 10-bit converter libavcodec loads (it uses the device Vulkan).
+    aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libmatinee_q10c.so build-aarch64/libmatinee_q10c.so
     echo "libavcodec: FFmpeg $ver with $(ls patches/ffmpeg | wc -l) patches"
   fi
   file dist-aarch64/bin/matinee

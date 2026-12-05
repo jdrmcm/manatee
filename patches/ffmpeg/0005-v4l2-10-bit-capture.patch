@@ -1,0 +1,405 @@
+V4L2 decoders: 10-bit capture as P010, or Q10C through a converter.
+
+For a 10-bit stream the Qualcomm iris decoder (Steam Frame, SteamOS 0.5.9)
+lists only Q10C, its UBWC-compressed TP10, which the CPU cannot read; with
+0001 such streams fail and go to software. Now:
+- When the driver signals a 10-bit stream (it lists Q10C and not Q08C) and
+  offers P010, the decoder takes P010 as it is. Mainline iris has P010;
+  this kernel does not yet.
+- When nothing plain is offered but Q10C is, and the converter library
+  (libmatinee_q10c.so, loaded with dlopen) says it can convert on this
+  GPU, the decoder takes Q10C. Each picture is converted on the GPU into
+  P010 in a buffer of the library's, which the frame holds, and the
+  capture buffer goes straight back to the driver. The caller sees plain
+  P010 frames.
+- A failed conversion fails the decode, so the caller falls back to
+  software; the library then refuses for the rest of the process.
+- MATINEE_Q10C=0 turns the converter off; MATINEE_Q10C=PATH loads another
+  copy of the library.
+- Colours the driver leaves unspecified come from the codec context.
+- P010 is added to the format map, with the same single-buffer plane
+  layout as NV12.
+
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -175,7 +175,8 @@
+ OBJS-$(CONFIG_VP3DSP)                  += vp3dsp.o
+ OBJS-$(CONFIG_VP56DSP)                 += vp56dsp.o
+ OBJS-$(CONFIG_VP8DSP)                  += vp8dsp.o
+-OBJS-$(CONFIG_V4L2_M2M)                += v4l2_m2m.o v4l2_context.o v4l2_buffers.o v4l2_fmt.o
++OBJS-$(CONFIG_V4L2_M2M)                += v4l2_m2m.o v4l2_context.o v4l2_buffers.o v4l2_fmt.o \
++                                          v4l2_q10c.o
+ OBJS-$(CONFIG_WMA_FREQS)               += wma_freqs.o
+ OBJS-$(CONFIG_WMV2DSP)                 += wmv2dsp.o
+ 
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -33,6 +33,7 @@
+ #include "v4l2_context.h"
+ #include "v4l2_buffers.h"
+ #include "v4l2_m2m.h"
++#include "v4l2_q10c.h"
+ 
+ #define USEC_PER_SEC 1000000
+ static AVRational v4l2_timebase = { 1, USEC_PER_SEC };
+@@ -314,6 +315,7 @@
+     switch (avbuf->context->av_pix_fmt) {
+     case AV_PIX_FMT_NV12:
+     case AV_PIX_FMT_NV21:
++    case AV_PIX_FMT_P010:
+         if (avbuf->num_planes > 1)
+             break;
+         frame->linesize[1] = avbuf->plane_info[0].bytesperline;
+@@ -416,14 +418,20 @@
+ 
+ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+ {
++    V4L2m2mContext *s = buf_to_m2mctx(avbuf);
++    int q10c = avbuf->context->format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC10C;
+     int ret;
+ 
+     av_frame_unref(frame);
+ 
+-    /* 1. get references to the actual data */
+-    ret = v4l2_buffer_buf_to_swframe(frame, avbuf);
+-    if (ret)
++    /* 1. get references to the actual data, or for Q10C a P010 copy (the
++     *    buffer goes back to the driver below) */
++    ret = q10c ? ff_v4l2_q10c_to_frame(s, avbuf, frame) : v4l2_buffer_buf_to_swframe(frame, avbuf);
++    if (ret) {
++        if (q10c)
++            s->failed = 1;
+         return ret;
++    }
+ 
+     /* 2. get frame information */
+     if (avbuf->buf.flags & V4L2_BUF_FLAG_KEYFRAME)
+@@ -446,6 +454,23 @@
+         frame->decode_error_flags |= FF_DECODE_ERROR_INVALID_BITSTREAM;
+     }
+ 
++    if (q10c) {
++        /* The driver may say nothing of the colours: keep the stream's. */
++        if (s->avctx) {
++            if (frame->color_primaries == AVCOL_PRI_UNSPECIFIED)
++                frame->color_primaries = s->avctx->color_primaries;
++            if (frame->color_trc == AVCOL_TRC_UNSPECIFIED)
++                frame->color_trc = s->avctx->color_trc;
++            if (frame->colorspace == AVCOL_SPC_UNSPECIFIED)
++                frame->colorspace = s->avctx->colorspace;
++        }
++        ret = ff_v4l2_buffer_enqueue(avbuf);
++        if (ret) {
++            av_frame_unref(frame);
++            return ret;
++        }
++    }
++
+     return 0;
+ }
+ 
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -33,6 +33,7 @@
+ #include "v4l2_buffers.h"
+ #include "v4l2_fmt.h"
+ #include "v4l2_m2m.h"
++#include "v4l2_q10c.h"
+ 
+ struct v4l2_format_update {
+     uint32_t v4l2_fmt;
+@@ -549,6 +550,16 @@
+     memset(&fdesc, 0, sizeof(fdesc));
+     fdesc.type = ctx->type;
+ 
++    /* A 10-bit stream (iris lists its compressed 10-bit format and not the
++     * 8-bit one): plain P010 when the driver offers it. */
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) &&
++        v4l2_format_offered(ctx, V4L2_PIX_FMT_QC10C) &&
++        !v4l2_format_offered(ctx, V4L2_PIX_FMT_QC08C) &&
++        !v4l2_try_raw_format(ctx, AV_PIX_FMT_P010)) {
++        *p = AV_PIX_FMT_P010;
++        return 0;
++    }
++
+     if (pixfmt != AV_PIX_FMT_NONE) {
+         ret = v4l2_try_raw_format(ctx, pixfmt);
+         if (!ret)
+@@ -558,7 +569,7 @@
+     for (;;) {
+         ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_ENUM_FMT, &fdesc);
+         if (ret)
+-            return AVERROR(EINVAL);
++            break;
+ 
+         pixfmt = ff_v4l2_format_v4l2_to_avfmt(fdesc.pixelformat, AV_CODEC_ID_RAWVIDEO);
+         ret = v4l2_try_raw_format(ctx, pixfmt);
+@@ -572,6 +583,22 @@
+         return 0;
+     }
+ 
++    /* Nothing plain: Q10C, turned into P010 by the converter. */
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && v4l2_format_offered(ctx, V4L2_PIX_FMT_QC10C) &&
++        ff_v4l2_q10c_available()) {
++        struct v4l2_format *fmt = &ctx->format;
++        if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type))
++            fmt->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_QC10C;
++        else
++            fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_QC10C;
++        fmt->type = ctx->type;
++        if (!ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt)) {
++            av_log(logger(ctx), AV_LOG_INFO, "capture format Q10C, converted to P010\n");
++            *p = AV_PIX_FMT_P010;
++            return 0;
++        }
++    }
++
+     return AVERROR(EINVAL);
+ }
+ 
+--- a/libavcodec/v4l2_fmt.c
++++ b/libavcodec/v4l2_fmt.c
+@@ -51,6 +51,9 @@
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YUV410) },
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YVU410) },
+     { AV_FMT(NV12),        AV_CODEC(RAWVIDEO),    V4L2_FMT(NV12) },
++#ifdef V4L2_PIX_FMT_P010
++    { AV_FMT(P010),        AV_CODEC(RAWVIDEO),    V4L2_FMT(P010) },
++#endif
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
+ #ifdef V4L2_PIX_FMT_SRGGB8
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -36,6 +36,7 @@
+ #include "v4l2_context.h"
+ #include "v4l2_fmt.h"
+ #include "v4l2_m2m.h"
++#include "v4l2_q10c.h"
+ 
+ static inline int v4l2_splane_video(struct v4l2_capability *cap)
+ {
+@@ -225,6 +226,7 @@
+     if (atomic_load(&s->refcount))
+         while(sem_wait(&s->refsync) == -1 && errno == EINTR);
+ 
++    ff_v4l2_q10c_close(s);
+     ff_v4l2_context_release(&s->capture);
+ 
+     /* 3. get the new capture format */
+@@ -252,6 +254,7 @@
+ {
+     V4L2m2mContext *s = context;
+ 
++    ff_v4l2_q10c_close(s);
+     ff_v4l2_context_release(&s->capture);
+     sem_destroy(&s->refsync);
+ 
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -64,6 +64,8 @@
+ 
+     /* 2.1 update the AVCodecContext */
+     avctx->pix_fmt = ff_v4l2_format_v4l2_to_avfmt(capture->format.fmt.pix_mp.pixelformat, AV_CODEC_ID_RAWVIDEO);
++    if (capture->format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC10C)
++        avctx->pix_fmt = AV_PIX_FMT_P010;
+     capture->av_pix_fmt = avctx->pix_fmt;
+ 
+     /* 3. set the crop parameters */
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -62,6 +62,9 @@
+ 
+     /* packets queued since the start or the last flush */
+     int sent_since_flush;
++
++    /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
++    void *q10c;
+     AVPacket buf_pkt;
+ 
+     /* Reference to a frame. Only used during encoding */
+--- a/libavcodec/v4l2_q10c.c
++++ b/libavcodec/v4l2_q10c.c
+@@ -0,0 +1,133 @@
++/*
++ * V4L2 decoders: Q10C capture (Qualcomm's compressed 10-bit) through a
++ * converter library
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/* The CPU cannot read Q10C, so a library loaded at run time (matinee's
++ * libmatinee_q10c.so, src/video/q10c/q10c.h there) reads the buffer on the
++ * GPU and writes P010 into a buffer of its own, which the frame then holds.
++ * Without the library, or after it fails, Q10C is never chosen and 10-bit
++ * streams fail here as before, so the caller decodes them in software. */
++
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "libavutil/buffer.h"
++#include "libavutil/pixfmt.h"
++#include "v4l2_q10c.h"
++
++#define MT_Q10C_API_VERSION 1
++
++/* Keep in step with q10c.h. */
++typedef struct MtQ10cFrame {
++    int v4l2_fd;
++    unsigned index, length, fmt_width, fmt_height, stride, sizeimage, width, height;
++    uint8_t *data[2];
++    int linesize[2];
++    void *buffer;
++    uint8_t *buffer_data;
++    size_t buffer_size;
++} MtQ10cFrame;
++
++typedef struct MtQ10cApi {
++    unsigned version;
++    int (*available)(void);
++    void *(*open)(void);
++    int (*convert)(void *session, MtQ10cFrame *frame);
++    void (*release)(void *buffer);
++    void (*close)(void *session);
++} MtQ10cApi;
++
++static const MtQ10cApi *api;
++static pthread_once_t api_once = PTHREAD_ONCE_INIT;
++
++static void load_api(void)
++{
++    const char *name = getenv("MATINEE_Q10C");
++    const MtQ10cApi *(*get)(void);
++    void *lib;
++
++    if (name && !strcmp(name, "0"))
++        return;
++    lib = dlopen(name && *name ? name : "libmatinee_q10c.so", RTLD_NOW | RTLD_LOCAL);
++    if (!lib)
++        return;
++    get = (const MtQ10cApi *(*)(void))dlsym(lib, "mt_q10c_api");
++    if (get && get() && get()->version == MT_Q10C_API_VERSION)
++        api = get();
++    /* never closed: frames may hold its buffers */
++}
++
++int ff_v4l2_q10c_available(void)
++{
++    pthread_once(&api_once, load_api);
++    return api && api->available();
++}
++
++static void release_buffer(void *opaque, uint8_t *data)
++{
++    api->release(opaque);
++}
++
++int ff_v4l2_q10c_to_frame(V4L2m2mContext *s, V4L2Buffer *avbuf, AVFrame *frame)
++{
++    V4L2Context *ctx = avbuf->context;
++    struct v4l2_pix_format_mplane *pix = &ctx->format.fmt.pix_mp;
++    MtQ10cFrame f = { 0 };
++
++    if (!api || !V4L2_TYPE_IS_MULTIPLANAR(ctx->type) || avbuf->num_planes != 1)
++        return AVERROR(EINVAL);
++    if (!s->q10c && !(s->q10c = api->open()))
++        return AVERROR(EINVAL);
++
++    f.v4l2_fd    = s->fd;
++    f.index      = avbuf->buf.index;
++    f.length     = avbuf->plane_info[0].length;
++    f.fmt_width  = pix->width;
++    f.fmt_height = pix->height;
++    f.stride     = pix->plane_fmt[0].bytesperline;
++    f.sizeimage  = pix->plane_fmt[0].sizeimage;
++    f.width      = ctx->width;
++    f.height     = ctx->height;
++    if (api->convert(s->q10c, &f)) {
++        av_log(s->avctx, AV_LOG_ERROR, "Q10C conversion failed\n");
++        return AVERROR_EXTERNAL;
++    }
++
++    frame->buf[0] = av_buffer_create(f.buffer_data, f.buffer_size, release_buffer, f.buffer, 0);
++    if (!frame->buf[0]) {
++        api->release(f.buffer);
++        return AVERROR(ENOMEM);
++    }
++    frame->format      = AV_PIX_FMT_P010;
++    frame->data[0]     = f.data[0];
++    frame->data[1]     = f.data[1];
++    frame->linesize[0] = f.linesize[0];
++    frame->linesize[1] = f.linesize[1];
++    return 0;
++}
++
++void ff_v4l2_q10c_close(V4L2m2mContext *s)
++{
++    if (s->q10c && api)
++        api->close(s->q10c);
++    s->q10c = NULL;
++}
+--- a/libavcodec/v4l2_q10c.h
++++ b/libavcodec/v4l2_q10c.h
+@@ -0,0 +1,46 @@
++/*
++ * V4L2 decoders: Q10C capture (Qualcomm's compressed 10-bit) through a
++ * converter library
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef AVCODEC_V4L2_Q10C_H
++#define AVCODEC_V4L2_Q10C_H
++
++#include <linux/videodev2.h>
++#include "libavutil/frame.h"
++#include "v4l2_buffers.h"
++#include "v4l2_m2m.h"
++
++#ifndef V4L2_PIX_FMT_QC08C
++#define V4L2_PIX_FMT_QC08C v4l2_fourcc('Q', '0', '8', 'C')
++#endif
++#ifndef V4L2_PIX_FMT_QC10C
++#define V4L2_PIX_FMT_QC10C v4l2_fourcc('Q', '1', '0', 'C')
++#endif
++
++/* 1 when the converter library loads and can convert on this GPU. */
++int ff_v4l2_q10c_available(void);
++
++/* Fills frame with a P010 copy of the Q10C picture in avbuf. */
++int ff_v4l2_q10c_to_frame(V4L2m2mContext *s, V4L2Buffer *avbuf, AVFrame *frame);
++
++/* Drops the converter's imports of the capture buffers. */
++void ff_v4l2_q10c_close(V4L2m2mContext *s);
++
++#endif /* AVCODEC_V4L2_Q10C_H */

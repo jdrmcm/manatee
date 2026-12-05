@@ -1,0 +1,94 @@
+V4L2 decoders: drop pictures the driver flags as failed.
+
+The iris decoder flags pictures it could not decode with
+V4L2_BUF_FLAG_ERROR and fills them with grey. The wrapper passed them on
+with an error flag the player ignores, so a broken GOP showed as seconds
+of bright grey in an HDR film (that case was the wrong parameter sets
+0009 fixes; no flagged picture is known after it, so this is a guard).
+Now such pictures go back to the driver, so the player keeps
+its last good picture. After 720 in a row (30 s at 24 fps) the decode
+fails, so the player can fall back to software instead of showing nothing.
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -715,26 +715,54 @@
+     return ff_v4l2_buffer_enqueue(avbuf);
+ }
+ 
++/* Pictures the driver flags as failed in a row before the decode fails:
++ * 30 s at 24 fps. */
++#define MAX_FAILED_PICTURES 720
++
+ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+ {
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+     V4L2Buffer *avbuf;
+ 
+-    /*
+-     * timeout=-1 blocks until:
+-     *  1. decoded frame available
+-     *  2. an input buffer is ready to be dequeued
+-     */
+-    avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
+-    if (!avbuf) {
+-        if (ctx_to_m2mctx(ctx)->failed)
+-            return AVERROR(EINVAL);
+-        if (ctx->done)
+-            return AVERROR_EOF;
++    for (;;) {
++        /*
++         * timeout=-1 blocks until:
++         *  1. decoded frame available
++         *  2. an input buffer is ready to be dequeued
++         */
++        avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
++        if (!avbuf) {
++            if (s->failed)
++                return AVERROR(EINVAL);
++            if (ctx->done)
++                return AVERROR_EOF;
+ 
+-        return AVERROR(EAGAIN);
+-    }
++            return AVERROR(EAGAIN);
++        }
+ 
+-    return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
++        /* A picture the driver could not decode (iris flags some streams'
++         * opening pictures and shows grey for them): give the buffer back,
++         * so the player keeps the last good picture. Many in a row fail the
++         * decode, so the player can fall back to software. */
++        if (avbuf->buf.flags & V4L2_BUF_FLAG_ERROR) {
++            if (++s->failed_pictures == 1)
++                av_log(logger(ctx), AV_LOG_WARNING, "dropping pictures the driver failed to decode\n");
++            if (s->failed_pictures > MAX_FAILED_PICTURES) {
++                av_log(logger(ctx), AV_LOG_ERROR, "the driver failed %d pictures in a row\n", s->failed_pictures);
++                s->failed = 1;
++                return AVERROR_INVALIDDATA;
++            }
++            ff_v4l2_buffer_enqueue(avbuf);
++            if (s->draining)
++                continue;
++            return AVERROR(EAGAIN);
++        }
++        if (s->failed_pictures)
++            av_log(logger(ctx), AV_LOG_VERBOSE, "%d pictures dropped\n", s->failed_pictures);
++        s->failed_pictures = 0;
++
++        return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
++    }
+ }
+ 
+ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt)
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -67,6 +67,9 @@
+     /* a source change event has been handled */
+     int source_changed;
+ 
++    /* pictures in a row the driver flagged as failed */
++    int failed_pictures;
++
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+     void *q10c;
+ 

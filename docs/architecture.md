@@ -25,6 +25,8 @@ src/
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
                         hardware decode policy
+    q10c/               libmatinee_q10c: the Steam Frame decoder's 10-bit
+                        pictures to P010 on the GPU (Vulkan), for libavcodec
   platform/
     egl_context.*       windowless EGL context (headless, OpenXR)
     desktop/            SDL3 window and the offscreen headless mode
@@ -38,6 +40,7 @@ tools/                  test clip generator, fake Jellyfin and Seerr
                         subset, aarch64 cross build
 assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
 patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
+NOTICE                  the Apache-2.0 method adapted in video/q10c/
 ```
 
 Two static libraries split the code: `matinee_media` (core, net, media) has
@@ -113,19 +116,71 @@ is `v4l2m2m-copy,auto-safe` when a V4L2 decoder node (`/dev/video-dec0`)
 is there, else `auto-safe` (`video/decode_policy.h`). The policy:
 
 - mpv tries the hardware first. When the hardware cannot take a stream
-  (AV1 on the Steam Frame, 10-bit HEVC, a busy or failing decoder), mpv
-  falls back to software on its own; the patched libavcodec makes those
-  cases fail with an error instead of a wrong picture or a hang.
-- A failure is remembered by codec and profile (`hevc/Main 10`) for the
-  session: an `on_preloaded` hook sets `file-local-options/hwdec=no` for
-  the next such file, so it starts in software.
+  (AV1 on the Steam Frame, a busy or failing decoder), mpv falls back to
+  software on its own; the patched libavcodec makes those cases fail with
+  an error instead of a wrong picture or a hang.
+- A failure is remembered by codec and bit depth class (`hevc/deep`) for
+  the session: an `on_preloaded` hook sets `file-local-options/hwdec=no`
+  for the next such file, so it starts in software.
+- With V4L2 first, streams known to have more than 8 bits (from the codec
+  profile, or the bit depth Jellyfin reports) start in software, except
+  10-bit HEVC when the Q10C converter works. 12-bit always starts in
+  software.
 - If the hardware hands over 8-bit pictures for a 10-bit profile, the file
   is moved to software at once.
 
 The aarch64 bundle carries libavcodec rebuilt from the FFmpeg release
 Debian ships, with the V4L2 fixes in `patches/ffmpeg/` (each patch says
 what it fixes): capture formats come from the driver's list, the decoder
-can be flushed (end of file, seek), and no wait is unbounded.
+can be flushed (end of file, seek), no wait is unbounded, capture buffers
+are made after the stream's format is known, pictures the driver fails go
+back to it, HDR10 transfer and metadata reach the frames, 10-bit pictures
+come out as P010, and an HEVC keyframe keeps its own parameter sets.
+
+### 10-bit on the Steam Frame
+
+The Iris decoder gives a 10-bit stream only as Q10C, its UBWC-compressed
+TP10, which the CPU cannot read. When a driver offers P010 for a 10-bit
+stream, libavcodec takes it as it is. Otherwise libavcodec takes Q10C and
+hands each picture to `libmatinee_q10c.so` (`video/q10c/`, loaded with
+`dlopen`), which converts it on the GPU and returns P010 in host memory
+that the frame then owns. mpv sees ordinary P010 frames, so its tone
+mapping, subtitles and timing are unchanged.
+
+The converter has its own Vulkan instance and device on the same GPU, no
+window. It imports each capture buffer once (`VIDIOC_EXPBUF`, a dmabuf),
+binds each plane as a compressed 32-bit "carrier" image, fetches the
+carrier's texture descriptor through `VK_EXT_descriptor_buffer`, and
+rewrites its format and width into Turnip's TP10 formats; a compute pass
+then reads the samples and writes P010 words into a pooled buffer of
+cached host memory. A texture reads at most 2^24 samples right, so planes
+go in bands of rows. The method is FramePlayerX's (see `NOTICE`).
+
+Libavcodec holds the conversion in the frame's buffer, not in the capture
+buffer, which goes straight back to the driver: on this driver capture
+buffers are also the reference pictures. A 4K picture takes about 3 to 4.5
+ms on the GPU, and the whole path runs at about 200 fps.
+
+Guards, any of which leaves 10-bit HEVC in software for the process: the
+GPU must be Turnip (Mesa 25 or later) with descriptor buffers, buffer
+addresses, DRM modifiers and dmabuf import, 64-byte texture descriptors
+and compressed 32-bit images; a check at start lays out the measured
+1080p picture and requires the descriptor fields and plane sizes to be as
+expected; every capture buffer's size must match the Q10C layout; the
+first five pictures of each decoder must look like pictures (neighbouring
+samples close, not noise); and any Vulkan error (device lost, a fence
+that does not signal in 2 s) turns the converter off. A failed conversion
+fails the decode, mpv moves to software, and the decode policy keeps
+`hevc/deep` in software for the session. `MATINEE_Q10C=0` turns it off.
+
+The app asks the same library whether it works (on a background thread at
+start, about 20 ms) and only then lets 10-bit HEVC go to the hardware.
+
+A zero-copy path would skip the copy in mpv's upload: export the P010
+planes as Vulkan memory, import them into the app's GL context with
+`GL_EXT_memory_object_fd`, and give mpv a custom hwdec that wraps them as
+textures. The copy path costs about 19% of a core at 4K, so this is not
+built.
 
 The render context runs with `MPV_RENDER_PARAM_ADVANCED_CONTROL`, so the
 render thread must never make a synchronous mpv call: the core can be

@@ -1,0 +1,43 @@
+// Copies one band of a Q10C plane, read through a TP10 texture (see
+// q10c.cpp), into a P010 plane in a buffer. Each invocation writes one
+// 32-bit word: two luma samples, or one chroma pair.
+//
+// Adapted from FramePlayerX (shaders/q10c.wgsl), Copyright 2026
+// remotesojourner, Apache License 2.0; see NOTICE. Changed: GLSL, writes a
+// buffer through its address instead of storage images, no Dolby Vision.
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(constant_id = 0) const bool CHROMA = false;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D tp10;
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Words { uint w[]; };
+
+layout(push_constant) uniform Band {
+  Words dst;   // the band's first output row
+  uint pitch;  // output words a row
+  uint words;  // words to write a row
+  uint rows;
+  uint width;  // texels a row in tp10
+} band;
+
+// P010 keeps the 10 bits at the top of 16.
+uint p010(float v) { return uint(round(clamp(v, 0.0, 1.0) * 1023.0)) << 6; }
+
+void main() {
+  uvec2 id = gl_GlobalInvocationID.xy;
+  if (id.x >= band.words || id.y >= band.rows) return;
+  uint word;
+  if (CHROMA) {
+    vec2 uv = texelFetch(tp10, ivec2(id), 0).rg;
+    word = p010(uv.r) | (p010(uv.g) << 16);
+  } else {
+    uint x = id.x * 2u;
+    float a = texelFetch(tp10, ivec2(x, id.y), 0).r;
+    float b = x + 1u < band.width ? texelFetch(tp10, ivec2(x + 1u, id.y), 0).r : a;
+    word = p010(a) | (p010(b) << 16);
+  }
+  band.dst.w[id.y * band.pitch + id.x] = word;
+}

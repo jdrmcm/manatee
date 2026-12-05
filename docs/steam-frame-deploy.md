@@ -18,7 +18,8 @@ BUNDLE=1 tools/build-aarch64.sh
 |---|---|
 | `dist-aarch64/bin/matinee` | aarch64 ELF, needs glibc 2.38 or later |
 | `dist-aarch64/share/matinee/` | fonts (Noto Sans, the CJK subset, licences) |
-| `dist-aarch64/lib/` | with `BUNDLE=1`: 199 libraries (mpv, FFmpeg, curl, SQLite, ...), 200 MB |
+| `dist-aarch64/lib/` | with `BUNDLE=1`: 200 libraries (mpv, FFmpeg, curl, SQLite, ...), 200 MB |
+| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, and the Apache licence for `video/q10c/` |
 | `dist-aarch64/matinee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
 With `BUNDLE=1` the script also downloads the FFmpeg release that matches
@@ -28,6 +29,12 @@ Debian's. The build is cached in `build-aarch64/ffmpeg-VERSION/` and redone
 when the patches change. Debian's libavcodec also has decoders that only
 come through outside libraries (teletext, ARIB captions, JPEG XL images);
 the rebuilt one leaves those out.
+
+`lib/libmatinee_q10c.so` is the 10-bit converter (`src/video/q10c/`,
+built with `-DMATINEE_Q10C=ON`; the container adds Debian's Vulkan headers
+and glslang for its compute shader). It links the device's own
+`libvulkan.so.1` and so uses SteamOS's loader and Turnip; the bundle ships
+no Vulkan loader or driver.
 
 SteamOS has no libmpv and no OpenXR loader, so the bundle is needed. It
 leaves out glibc, libstdc++, the graphics stack (EGL, GL, GLES, gbm, drm,
@@ -137,6 +144,11 @@ From a probe that feeds a stream and reads the driver's answers:
   Y 171 comes out 171) and keeps references the same way, so colours are
   wrong and motion smears. FFmpeg kept the NV12 it chose before the stream
   started: that is the broken Main10 picture.
+- The driver settles the stream's format within 2 ms of the first packet,
+  before the source change event is read. In between it reports NV12 at
+  the stream's size (3840x2176 for a 3840x2160 stream, 3840x1600 for a
+  3840x1600 one), which is what FFmpeg read when it made its capture
+  buffers. See the firmware crash below.
 - Q10C is UBWC-compressed TP10. Its size (16736256 bytes at 3840x2160,
   line pitch 5120) matches the NV12_BPP10_UBWC layout: Y metadata, Y,
   UV metadata, UV. No other 10-bit format is offered: this driver has no
@@ -149,12 +161,65 @@ From a probe that feeds a stream and reads the driver's answers:
   only for RGB formats (AB30, AB24 and others), not for NV12 or P010.
   Importing Q10C planes as AB30, AB24, AR24 or GR32 with that modifier
   succeeds, but only the tiles the decoder left uncompressed come out
-  right: the GPU decompresses TP10 differently. So no GPU path reads
-  Q10C either, and **HEVC Main10 cannot be decoded in hardware on this
-  kernel and Mesa**. It would take P010 output in the Iris driver, or TP10
-  UBWC sampling in Turnip.
+  right: the GPU decompresses TP10 differently. GL cannot read Q10C.
+- Turnip's Vulkan can (the FramePlayerX method): a plane bound as a
+  compressed 32-bit image, its texture descriptor rewritten to the GPU's
+  TP10 format, reads exactly. 3840x1600 Q10C is 12369920 bytes, as the
+  layout arithmetic gives.
 - GStreamer on the device has no V4L2 plugin; there was nothing to learn
   from it.
+
+### 10-bit HEVC through Q10C (tested)
+
+See `architecture.md` for how it works. On the device (SteamOS 0.5.9,
+Mesa 26.3, Turnip on Adreno 750) the converter's checks pass in 18 ms.
+
+- **Bit-exact.** A tool decodes the same packets with `hevc_v4l2m2m` and
+  with FFmpeg's software decoder and compares every sample: no difference
+  in 403 pictures of the Main10 clip from 25 s, 300 of the HDR10 clip, and
+  of a streamed HDR10 film (3840x1600): 2603 from the start, 303 from
+  709 s, 603 from 3620 s.
+- **Through mpv.** Frames drawn headless by the same libmpv path, hardware
+  against software, same frame: Main10 SDR 66.5 dB PSNR (max difference 2
+  of 255), HDR10 tone mapped 54 dB (max 8). The decoded samples are the
+  same; the rest is mpv's upload and peak detection.
+- **HDR10 needed two fixes** (patch 0006): the PQ transfer the driver
+  reports was dropped, and the mastering display and light level SEI
+  never reached the frames, so mpv tone mapped from 10000 nits instead of
+  1000 (18 dB against software before, 54 dB after).
+- **Speed.** About 200 fps for decode plus conversion at 4K; the GPU pass
+  takes 2.3 to 4.5 ms a picture.
+- **Fallback.** With `MATINEE_Q10C=0`, or on any converter failure, the
+  10-bit stream fails at the source change and plays in software as
+  before.
+
+### The firmware crash (found and fixed)
+
+One HDR10 film (3840x1600) crashed the Iris firmware whenever it reached
+the hardware decoder, with SteamOS's FFmpeg too: SMMU translation faults
+from the video block, then `received system error of type 0x5000003`
+and a firmware reload. It was not the content. FFmpeg makes its capture
+buffers right after the first packet, from the format the driver reports
+then, and remade them at the source change only if the size had changed.
+For a 3840x2160 stream the early format was NV12 3840x2176, so they were
+remade. For 3840x1600 the early NV12 had the final size, so decoding
+resumed on 8-bit buffers for a 10-bit stream and the firmware wrote past
+them. Patch 0007 remakes the capture buffers at the first source change
+and on any format change. The film then decodes in Q10C with no fault.
+Any 10-bit stream whose height is a multiple of 16 was at risk (2160 is
+not: 2176). Tested once each way; no other crash since.
+
+The same film then showed grey for its whole black opening GOP, and again
+for a GOP at 82 s: Iris flagged every picture there as failed. The cause
+was FFmpeg's `hevc_mp4toannexb` filter, which the V4L2 decoders use. It
+put the PPS from the file header right before each keyframe, after the
+keyframe's own PPS, so a GOP whose PPS differs from the header's (other
+QP and reference defaults) decoded with the wrong one. FFmpeg's software
+decoder does not use the filter. Patch 0009 keeps a keyframe's own
+parameter sets; the first 2603 pictures of the film, and 603 from 3620 s,
+are then exact with nothing dropped. Patch 0008 stays as a guard: pictures
+the driver flags as failed go back to it instead of out as grey, and 720
+in a row fail the decode so mpv goes to software.
 
 ### The end-of-file hang (fixed)
 
@@ -174,11 +239,12 @@ and quits in under half a second, headless and in XR.
 
 Two more faults turned up on the way. When mpv closes the decoder while it
 still holds a decoded frame (as on every fallback to software), the last
-release logged through a freed codec context and crashed. And some HEVC
-Main10 streams crash the Iris firmware outright (`received system error
-of type 0x5000003` in the kernel log), SteamOS's own FFmpeg 8 included;
-the driver reloads the firmware and the decoder comes back as a new
-`/dev/videoN`, while `/dev/video-dec0` keeps pointing at the old one. Poll
+release logged through a freed codec context and crashed. And a Main10
+stream crashed the Iris firmware outright (`received system error of
+type 0x5000003` in the kernel log), SteamOS's own FFmpeg 8 included (the
+cause and fix are above); the driver reloads the firmware and the decoder
+may come back as a new `/dev/videoN`, while `/dev/video-dec0` keeps
+pointing at the old one. Poll
 then reports an error at once instead of timing out. The patches fail the
 decode in both cases. A firmware crash also seems to upset SteamVR: an app
 in XR at the time crashed inside `xrEndFrame` twice.
@@ -190,14 +256,13 @@ decoder is found (the `/dev/video-dec0` link, or a video4linux device
 named as a decoder), see `video/decode_policy.h` and `architecture.md`.
 
 - 8-bit HEVC and H.264 decode in hardware.
-- Streams the server says have more than 8 bits go straight to software:
-  the hardware cannot give a usable 10-bit picture, and trying can crash
-  the firmware.
-- A 10-bit local file (the bit depth is not known before decoding) tries
-  the hardware, finds no usable capture format at the source change, fails
-  three times within 0.1 s, and mpv restarts it in software from the first
-  packet: the picture starts about 0.3 to 0.8 s after load, with no error
-  shown.
+- 10-bit HEVC decodes in hardware, local or streamed, when the Q10C
+  converter works (the app asks it at start; the log says `10-bit HEVC:
+  hardware, Q10C converted on the GPU`). Otherwise streams the server says
+  have more than 8 bits go straight to software, and a 10-bit local file
+  fails at the source change within 0.1 s and mpv restarts it in software
+  (picture 0.3 to 0.8 s after load, no error shown).
+- 10-bit H.264 and VP9 and anything over 10 bits go to software.
 - AV1 has no V4L2 decoder; mpv's Vulkan attempt fails at once and dav1d
   decodes it.
 - Any codec and bit depth that fails starts in software for the rest of
@@ -217,15 +282,19 @@ logged `mpv_render_context_render() not being called or stuck`.
 | hevc10-4k (Main10), 60 s | software after fallback | 3 passes, a seek, EOF, quit | 0 | - | 182% over 160 s |
 | Jellyfin film, HEVC Main10 HDR10 3840x1600, streamed | software (server bit depth) | 2 min, a seek | 0 | 2.0 to 2.9 ms | 181% over 120 s |
 | av1-1080p (10-bit), 20 s | dav1d | 4 passes, a seek, EOF, quit | 0 | - | 48% over 60 s |
+| hevc10-4k (Main10), 60 s | v4l2m2m-copy, Q10C converted | 55 s, seek, 55 s, seek, EOF, quit | 0 | 0.8 ms | 19% over 130 s |
+| hevc10-4k, same script | software (`--hwdec no`) | as above | 0 | 0.6 ms | 199% over 130 s |
+| hdr10-4k (Main10 HDR10), 20 s | v4l2m2m-copy, Q10C converted | 8 seeks back to the start, EOF, quit | 0 | 1.0 ms | 19% over 135 s |
+| Jellyfin film, HEVC Main10 HDR10 3840x1600, streamed | v4l2m2m-copy, Q10C converted | 80 s from the start, seek to 60 min, 85 s | 0 | 6.1 ms | 23% over 160 s |
 
 The same clips in software before: HEVC 8-bit 4K 66%, h264-1080p 27%.
 Quit took under 0.5 s after the script's last step in every run. Frames
 captured headless through the same libmpv, libavcodec and GL path are
 clean for 8-bit HEVC in hardware and for Main10 after the fallback.
 
-So for HEVC Main10, most of a real library, the CPU cost stays where it
-was (about 1.8 cores). Hardware Main10 needs P010 output from the Iris
-driver or TP10 UBWC sampling in Turnip; neither is in this SteamOS.
+The Q10C rows ran at 72 Hz. So HEVC Main10, most of a real library, now
+costs about a fifth of a core instead of two, the same as 8-bit. The
+conversion itself takes 1.5 to 4.5 ms of GPU time a picture.
 
 
 ## Measurements still to take

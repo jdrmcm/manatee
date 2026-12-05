@@ -2,6 +2,8 @@
 // /dev/video-dec0) gets mpv's v4l2m2m-copy first, then mpv's safe list.
 // Streams the hardware got wrong or failed on go to software, and the same
 // codec and bit depth class skip the hardware for the rest of the session.
+// 10-bit HEVC goes to the hardware only when the Q10C converter
+// (video/q10c/) works on this device.
 #pragma once
 
 #include <filesystem>
@@ -55,19 +57,30 @@ class DecodePolicy {
  public:
   DecodePolicy() = default;
   // With V4L2 first, streams known to have more than 8 bits go straight to
-  // software: Iris gives 10-bit pictures only in its compressed format,
-  // which nothing here can read, and some 10-bit streams crash its firmware.
-  explicit DecodePolicy(const std::string& hwdec) {
-    if (hwdec.rfind("v4l2m2m", 0) == 0)
-      for (const char* c : {"h264", "hevc", "vp9"}) failed_.insert(key(c, true));
-  }
+  // software: Iris gives 10-bit pictures only in its compressed format
+  // (Q10C), which only the converter reads, and only for HEVC.
+  explicit DecodePolicy(const std::string& hwdec) : v4l2_(hwdec.rfind("v4l2m2m", 0) == 0) {}
   // A stream class: codec and whether it has more than 8 bits per sample.
   static std::string key(const std::string& codec, bool deep) { return codec + (deep ? "/deep" : "/8-bit"); }
-  bool failed(const std::string& key) const { return failed_.count(key) > 0; }
+  // The Q10C converter works: 10-bit HEVC may go to the hardware.
+  void setTenBitHevc(bool on) { tenBitHevc_ = on; }
+  bool failed(const std::string& key) const {
+    if (failed_.count(key)) return true;
+    if (!v4l2_) return false;
+    if (key == "hevc/deep") return !tenBitHevc_;
+    return key.ends_with("/deep");
+  }
+  // More than 10 bits (the server's bit depth or a 12-bit profile): no V4L2
+  // decoder here takes it.
+  bool tooDeep(const std::string& profile, int depth) const {
+    return v4l2_ && (depth > 10 || profile.find("12") != std::string::npos);
+  }
   void recordFailure(const std::string& key) { failed_.insert(key); }
 
  private:
   std::set<std::string> failed_;
+  bool v4l2_ = false;
+  bool tenBitHevc_ = false;
 };
 
 }  // namespace mt

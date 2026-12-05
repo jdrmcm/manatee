@@ -1,0 +1,41 @@
+hevc_mp4toannexb: keep a keyframe's own parameter sets.
+
+The filter put the extradata's VPS, SPS and PPS right before the first
+IRAP unit of every keyframe packet, after any parameter sets the packet
+carries itself, so those were replaced. A stream that changes its PPS
+between keyframes (here an HDR10 film whose black opening and some later
+GOPs use other QP and reference defaults than the PPS in its hvcC) then
+decoded those GOPs with the wrong PPS on V4L2 hardware decoders, which
+use this filter: grey or broken pictures flagged as errors until the next
+keyframe. FFmpeg's own decoder does not use the filter and was right.
+Leave the extradata out when the packet has an SPS and a PPS of its own.
+
+--- a/libavcodec/bsf/hevc_mp4toannexb.c
++++ b/libavcodec/bsf/hevc_mp4toannexb.c
+@@ -125,7 +125,7 @@
+     AVPacket *in;
+     GetByteContext gb;
+ 
+-    int got_irap = 0;
++    int got_irap = 0, got_sps = 0, got_pps = 0;
+     int i, ret = 0;
+ 
+     ret = ff_bsf_get_packet(ctx, &in);
+@@ -159,10 +159,15 @@
+ 
+         nalu_type = (bytestream2_peek_byte(&gb) >> 1) & 0x3f;
+ 
+-        /* prepend extradata to IRAP frames */
++        got_sps |= nalu_type == HEVC_NAL_SPS;
++        got_pps |= nalu_type == HEVC_NAL_PPS;
++
++        /* prepend extradata to IRAP frames, unless the packet carries its
++         * own parameter sets: the extradata ones would come after them and
++         * replace them, and a stream may change them between IRAPs */
+         is_irap = nalu_type >= HEVC_NAL_BLA_W_LP &&
+                   nalu_type <= HEVC_NAL_RSV_IRAP_VCL23;
+-        add_extradata = is_irap && !got_irap;
++        add_extradata = is_irap && !got_irap && !(got_sps && got_pps);
+         extra_size    = add_extradata * ctx->par_out->extradata_size;
+         got_irap     |= is_irap;
+ 

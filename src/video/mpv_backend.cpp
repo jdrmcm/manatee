@@ -1,5 +1,6 @@
 #include "video/mpv_backend.h"
 
+#include <dlfcn.h>
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <mpv/render_gl.h>
@@ -7,10 +8,12 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <sstream>
 
 #include "core/log.h"
 #include "video/decode_policy.h"
+#include "video/q10c/q10c.h"
 
 namespace mt {
 
@@ -49,6 +52,17 @@ double nodeDouble(const mpv_node* n) {
 }
 bool nodeFlag(const mpv_node* n) { return n && n->format == MPV_FORMAT_FLAG && n->u.flag; }
 
+// Whether the Q10C converter (libmatinee_q10c.so, bundled for the Steam
+// Frame) loads and works on this GPU. The patched libavcodec loads the same
+// library; never closed.
+bool q10cAvailable() {
+  void* lib = dlopen("libmatinee_q10c.so", RTLD_NOW | RTLD_LOCAL);
+  if (!lib) return false;
+  auto get = reinterpret_cast<const MtQ10cApi* (*)()>(dlsym(lib, "mt_q10c_api"));
+  const MtQ10cApi* api = get ? get() : nullptr;
+  return api && api->version == MT_Q10C_API_VERSION && api->available();
+}
+
 }  // namespace
 
 struct MpvBackend::Impl {
@@ -63,6 +77,7 @@ struct MpvBackend::Impl {
   std::vector<LoadOptions::Subtitle> pendingSubs;  // added once the file opens
   // Decode policy (only when hwdec was not set by hand)
   DecodePolicy policy;
+  std::future<bool> q10c;  // the converter's check, until the first file asks
   uint64_t hookId = 0;
   std::string videoKey;  // DecodePolicy::key of the file, empty while unknown
   std::string videoCodec;
@@ -185,6 +200,7 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   mpv_observe_property(m, kPixFmt, "video-params/pixelformat", MPV_FORMAT_STRING);
   mpv_observe_property(m, kHwPixFmt, "video-params/hw-pixelformat", MPV_FORMAT_STRING);
   if (opts.autoHwdec) mpv_hook_add(m, kHookPreloaded, "on_preloaded", 0);
+  if (opts.autoHwdec && opts.hwdec.rfind("v4l2m2m", 0) == 0) d_->q10c = std::async(std::launch::async, q10cAvailable);
   return true;
 }
 
@@ -398,7 +414,12 @@ void MpvBackend::poll() {
         d_->videoDeep = deepProfile(profile) || d_->loadDepth > 8;
         bool known = !profile.empty() || d_->loadDepth > 0;
         d_->videoKey = codec.empty() || !known ? std::string() : DecodePolicy::key(codec, d_->videoDeep);
-        if (d_->policy.failed(d_->videoKey)) {
+        if (d_->q10c.valid()) {
+          bool on = d_->q10c.get();
+          d_->policy.setTenBitHevc(on);
+          LOGI("10-bit HEVC: %s", on ? "hardware, Q10C converted on the GPU" : "software");
+        }
+        if (d_->policy.failed(d_->videoKey) || d_->policy.tooDeep(profile, d_->loadDepth)) {
           // Failed earlier this session: straight to software.
           d_->hwDropped = true;
           const char* no = "no";

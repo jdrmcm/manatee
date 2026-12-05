@@ -1,0 +1,23 @@
+matinee is under the MIT License (see LICENSE).
+
+src/video/q10c/ (the Q10C to P010 converter for the Steam Frame decoder)
+adapts the method of FramePlayerX (https://github.com/remotesojourner/frameplayerx),
+Copyright 2026 remotesojourner, from crates/fp-render/src/q10c.rs and
+shaders/q10c.wgsl, under the Apache License 2.0 (src/video/q10c/LICENSE-APACHE).
+FramePlayerX's own NOTICE:
+
+  FramePlayerX
+  Copyright 2026 remotesojourner
+
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+  FramePlayerX is a modified version of FramePlayer
+  (https://github.com/yellkell/frameplayer), Copyright (c) 2026 yellkell,
+  which was released under the MIT License or the Apache License 2.0 at the
+  recipient's option. FramePlayerX uses it under the Apache License 2.0.
+
+What changed: rewritten in C++ and GLSL against the Vulkan C API with a
+headless device of its own; the compute pass writes P010 into host memory
+for libavcodec instead of storage images for a renderer; no Dolby Vision;
+imports are kept per V4L2 buffer; a check of the first converted pictures.
+The two files carry a header naming the source.

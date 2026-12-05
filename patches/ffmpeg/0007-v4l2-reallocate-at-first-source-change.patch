@@ -1,0 +1,48 @@
+V4L2 decoders: reallocate the capture buffers at the first source change.
+
+The wrapper makes its capture buffers in v4l2_try_start, from the format
+the driver reports just after the first packet, before the source change
+event. At the event it reallocated only when the size had changed. The
+iris decoder (Steam Frame) settles a stream's format within milliseconds
+of the first packet, so what the wrapper read depended on timing. A 10-bit
+3840x1600 film resumed on 8-bit buffers of the right size: the firmware
+wrote past them (SMMU faults, "received system error of type 0x5000003",
+firmware restart), with SteamOS's FFmpeg too. Reallocate at the first
+source change and whenever the pixel format changes, as the V4L2 stateful
+decoder interface asks (capture buffers come after the event).
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -202,7 +202,19 @@
+         return 0;
+     }
+ 
+-    if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
++    /* The capture buffers were made in v4l2_try_start, before the driver
++     * had settled the stream's format, so the format read then can be stale
++     * even when the size is right. Resuming a 10-bit stream on 8-bit buffers
++     * of the right size made the iris firmware write past them (SMMU faults,
++     * firmware restart). Reallocate at the first source change and whenever
++     * the pixel format changes, as the V4L2 decoder interface asks. */
++    if (!s->source_changed || v4l2_resolution_changed(&s->capture, &cap_fmt) ||
++        cap_fmt.fmt.pix_mp.pixelformat != s->capture.format.fmt.pix_mp.pixelformat) {
++        av_log(logger(ctx), AV_LOG_VERBOSE, "capture %s %ux%u, reallocating for %s %ux%u\n",
++               av_fourcc2str(s->capture.format.fmt.pix_mp.pixelformat),
++               v4l2_get_width(&s->capture.format), v4l2_get_height(&s->capture.format),
++               av_fourcc2str(cap_fmt.fmt.pix_mp.pixelformat), v4l2_get_width(&cap_fmt), v4l2_get_height(&cap_fmt));
++        s->source_changed = 1;
+         s->capture.height = v4l2_get_height(&cap_fmt);
+         s->capture.width = v4l2_get_width(&cap_fmt);
+         s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -64,6 +64,9 @@
+     /* packets queued since the start or the last flush */
+     int sent_since_flush;
+ 
++    /* a source change event has been handled */
++    int source_changed;
++
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+     void *q10c;
+ 
