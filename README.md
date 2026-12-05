@@ -65,6 +65,7 @@ room. The quick bar holds plane mode, the environments and brightness.
 - [docs/testing.md](docs/testing.md): scripted runs, screenshots, measurements
 - [docs/steam-frame-target.md](docs/steam-frame-target.md): what the headset offers
 - [docs/steam-frame-deploy.md](docs/steam-frame-deploy.md): building for the headset and what to check on it
+- [docs/roadmap.md](docs/roadmap.md): what is planned and what is still unproven
 
 ## Licence
 
