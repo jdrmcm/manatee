@@ -7,7 +7,8 @@ ninja -C build && ./build/matinee_tests
 ```
 
 They cover screen math (facing, move, push, resize, curved hit test,
-recenter), the settings round trip, focus navigation, Jellyfin JSON to
+recenter), the settings round trip, focus navigation (staggered keyboard
+rows too), finger scrolling, Jellyfin JSON to
 model mapping and library query paths, the repository's store-then-server
 answers (with a fake transport, including the server going away), session
 file permissions, virtual list scrolling and node reuse, the store
@@ -105,14 +106,46 @@ Commands, separated by `;` or new lines:
 | `trace PATH`, `trace-stop` | CSV per frame: raw and stabilised head, offset, screen center in the runtime's eye frame |
 | `session focused\|visible\|hidden\|lost` | lifecycle; `lost` tears the app down and starts it again |
 | `pointer hand\|mouse` | the mouse acts as a hand (pinch only, dock shows) |
-| `pstick X Y` | the pointer's own stick (scrolls what the ray is on) |
+| `pstick X Y` | the pointer's own stick (moves focus; pushes and pulls while grabbing) |
+| `jitter DEG` | shake the pointer ray by up to DEG degrees each frame (a shaky hand; 0 stops) |
+| `focus` | print a `FOCUS` line: the focused node's frame and, for a key, its label |
 | `rss` | print the process's resident memory |
 | `quit` | exit |
 
-In XR mode scripts handle keys, timing, stats, `session lost` and quit
-only. `--no-passthrough` makes the desktop act as a runtime without
+In XR mode scripts also drive a simulated right controller: `point`,
+`move`, `down`, `up`, `click`, `stick`, `pstick` and `jitter` take over
+the right hand after the OpenXR action read, so everything after it is the
+real input path. The controller is held low and right, 2.2 m in front of the screen, and
+aims at the point on the screen given in 0..1 across and down (`point
+0.5 0.5` is the screen's center). `fault` changes the head's flags the
+same way, `session focused` treats the session as focused whatever the
+runtime says (so input reaches the app with the headset idle; `session
+auto` follows the runtime again), and `shot` with a simulated controller
+looks from the left eye toward the screen. Shots work while the headset is
+idle; `~/devkit-utils/deckard-capture` only shows a picture while the
+compositor renders (someone wears the headset).
+
+```sh
+~/matinee/app/matinee.sh --xr --mute --offline --config-dir ~/matinee/tmp/cfg media/h264-1080p.mp4 \
+  --script "wait-loaded; session focused; point 0.6 0.5; fault lost 10; wait 4.5; shot /tmp/badge.png; quit"
+``` `--no-passthrough` makes the desktop act as a runtime without
 `ALPHA_BLEND`. `MATINEE_NO_SYSTEM_FONTS=1` ignores installed CJK fonts, as
 on a headset without them.
+
+## Pointer runs
+
+Drag scrolling, hover and the stick after the ray (real library, read
+only: do not click Continue Watching or Next Up, which play):
+
+```sh
+./build/matinee --headless --mute --dev-session --config-dir /tmp/mt --size 1600x900 \
+  --script "wait-idle 30; point 0.6 0.64; wait 0.3; down; move 0.45 0.645 0.15; wait 0.1; up; \
+            wait 1.5; shot /tmp/mt/fling.png; point 0.55 0.64; wait 0.2; key right; wait 0.5; focus; quit"
+```
+
+Handles under a shaky hand: `pointer hand; jitter 0.6; point 0.81 0.81`
+on a playing file, then shots 0.1 s apart; the hot corner should stay hot
+and still.
 
 ## Tracking faults
 

@@ -2,7 +2,8 @@
 // quad or cylinder layers, so it samples them once. The projection layer
 // holds the environment and anything the runtime cannot show as a layer
 // (curved screens without XR_KHR_composition_layer_cylinder). Rays, cursors
-// and handles go into a second, alpha-blended projection layer on top.
+// and handles go out as small quad layers after all the others, so they show
+// on top of the panels and the screen (see scene/overlay_cards.h).
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -17,8 +18,10 @@
 #include "gfx/png_writer.h"
 #include "gfx/scene_renderer.h"
 #include "input/gestures.h"
+#include "input/tracking_sim.h"
 #include "platform/frontend.h"
 #include "platform/xr/graphics_binding.h"
+#include "scene/overlay_cards.h"
 #include "video/display_rate.h"
 
 namespace mt {
@@ -155,12 +158,30 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   bool supportsCylinderLayers() const override { return hasCylinder_; }
   bool supportsPassthrough() const override { return hasAlphaBlend_; }
 
-  // Scripts in XR mode drive keys, timing and stats; pointers come from the user.
-  void scriptPoint(float, float) override {}
-  void scriptButton(bool, bool) override {}
+  // Scripts in XR mode drive keys, timing and stats. Pointer commands
+  // (point, move, down, up, click, stick, pstick) take over the right hand
+  // with a simulated controller, fed in after the OpenXR action read, so
+  // the rest of the input path is the real one; `fault` changes the head's
+  // flags the same way. This works while the headset is idle.
+  void scriptPoint(float nx, float ny) override {
+    simPointer_ = true;
+    simAim_ = {nx, ny};
+  }
+  void scriptButton(bool grab, bool down) override {
+    simPointer_ = true;
+    (grab ? simGrab_ : simSelect_) = down;
+  }
   void scriptKey(NavKey k) override { scriptKeys_.push_back(k); }
   void scriptWheel(float) override {}
-  void scriptStick(float, float) override {}
+  void scriptStick(float x, float y) override {
+    simPointer_ = true;
+    simStick_ = {x, y};
+  }
+  void scriptPointerStick(float x, float y) override { scriptStick(x, y); }
+  void scriptJitter(float deg) override { jitter_ = deg; }
+  void scriptFault(const std::vector<std::string>& a) override {
+    if (!a.empty() && !trackingSim_.command(a, lastNow_)) LOGW("script: unknown fault %s", a[0].c_str());
+  }
   void scriptHead(float, float) override {}
   // A flat picture of what goes to the compositor: the projection layer
   // and every quad or cylinder layer, drawn from the head.
@@ -168,8 +189,13 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   void scriptText(const std::string&) override {}
   void scriptPerf(bool) override {}
   void scriptQuit() override { quit_ = true; }
+  // `session focused` treats the session as focused whatever the runtime
+  // says (input reaches the app with the headset idle); `session auto`
+  // follows the runtime again.
   void scriptSession(const std::string& state) override {
     if (state == "lost") sessionLost_ = true;
+    forceFocus_ = state == "focused";
+    applyLifecycle();
   }
   App& scriptApp() override { return *app_; }
 
@@ -219,7 +245,12 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   double nextRateCheck_ = 0;
 
   std::vector<XrViewConfigurationView> viewConfigs_;
-  Swapchain eye_[2], overlay_[2];
+  Swapchain eye_[2];
+  // Rays, cursors and handles, one cell each, shown as quad layers.
+  static constexpr int kAtlas = 512;
+  Swapchain overlayAtlas_;
+  uint32_t maxLayers_ = 16;
+  bool overlayOff_ = false;  // the runtime refused them once
 
   XrActionSet actionSet_ = XR_NULL_HANDLE;
   XrAction aim_ = XR_NULL_HANDLE, select_ = XR_NULL_HANDLE, grab_ = XR_NULL_HANDLE, stick_ = XR_NULL_HANDLE;
@@ -238,6 +269,14 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   bool buttonWas_[16] = {};
 
   std::vector<NavKey> scriptKeys_;
+  bool forceFocus_ = false;
+  bool simPointer_ = false, simSelect_ = false, simGrab_ = false;
+  Vec2 simAim_{0.5f, 0.5f}, simStick_, simSize_;
+  Pose simScreen_;
+  float jitter_ = 0;
+  uint32_t noise_ = 12345;
+  TrackingSim trackingSim_;
+  double lastNow_ = 0;
   XrTime lastTime_ = 0;
   uint64_t frames_ = 0;
   std::string shotPath_;
@@ -303,6 +342,11 @@ bool XrFrontend::createInstance() {
   XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
   si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
   XR_CHECK(xrGetSystem(instance_, &si, &system_));
+  XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+  if (XR_SUCCEEDED(xrGetSystemProperties(instance_, system_, &sp))) {
+    maxLayers_ = std::max(sp.graphicsProperties.maxLayerCount, 2u);
+    LOGI("system %s, at most %u layers", sp.systemName, maxLayers_);
+  }
 
   uint32_t bn = 0;
   xrEnumerateEnvironmentBlendModes(instance_, system_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &bn, nullptr);
@@ -521,10 +565,8 @@ bool XrFrontend::createViewSwapchains() {
     int w = int(viewConfigs_[e].recommendedImageRectWidth), h = int(viewConfigs_[e].recommendedImageRectHeight);
     LOGI("eye %d: %dx%d", e, w, h);
     if (!eye_[e].create(session_, *gfx_, colorFormat_, w, h, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) return false;
-    if (!overlay_[e].create(session_, *gfx_, colorFormat_, w, h, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT))
-      return false;
   }
-  return true;
+  return overlayAtlas_.create(session_, *gfx_, colorFormat_, kAtlas, kAtlas, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT);
 }
 
 void XrFrontend::pollEvents() {
@@ -535,7 +577,7 @@ void XrFrontend::pollEvents() {
       case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
         auto* sc = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
         state_ = sc->state;
-        LOGI("session state %s", stateName(state_));
+        LOGI("session state %s at %.1f s", stateName(state_), uptimeMs() / 1000.0);
         if (state_ == XR_SESSION_STATE_READY) {
           XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
           bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -596,6 +638,12 @@ void XrFrontend::captureFlat(const XrView& eye) {
   }
   float halfY = 0.75f, halfX = std::atan(std::tan(halfY) * float(w) / float(h));
   Pose pose = toPose(eye.pose);
+  // Scripted runs with the headset off: look at the screen, whatever way
+  // the idle headset points.
+  if (simPointer_) {
+    Pose sp = app_->scriptScreenPose();
+    pose.orientation = lookRotation(sp.position - pose.position, {0, 1, 0});
+  }
   Mat4 view = Mat4::view(pose);
   Mat4 pm = Mat4::projection(-halfX, halfX, halfY, -halfY, 0.05f, 200.0f);
   shotScene_.bind();
@@ -626,7 +674,7 @@ void XrFrontend::captureFlat(const XrView& eye) {
 // pause and save the position.
 void XrFrontend::applyLifecycle() {
   if (!app_) return;
-  Lifecycle l = state_ == XR_SESSION_STATE_FOCUSED   ? Lifecycle::Focused
+  Lifecycle l = forceFocus_ || state_ == XR_SESSION_STATE_FOCUSED ? Lifecycle::Focused
                 : state_ == XR_SESSION_STATE_VISIBLE ? Lifecycle::Visible
                                                      : Lifecycle::Hidden;
   app_->setLifecycle(l);
@@ -662,6 +710,16 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
     in.headOrientationValid = in.headPositionValid = false;
     in.headOrientationTracked = in.headPositionTracked = false;
   }
+  lastNow_ = in.time;
+  {
+    // Simulated faults (scripts) on top of what the runtime says.
+    TrackingSim::Out o = trackingSim_.apply(in.head, in.time);
+    in.head = o.reported.pose;
+    in.headOrientationValid &= o.reported.orientationValid;
+    in.headPositionValid &= o.reported.positionValid;
+    in.headOrientationTracked &= o.reported.orientationTracked;
+    in.headPositionTracked &= o.reported.positionTracked;
+  }
 
   XrActiveActionSet active{actionSet_, XR_NULL_PATH};
   XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -695,6 +753,29 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
   };
 
   Vec2 sticks[2];
+  // A script's simulated right controller: held low and to the right, 2.2 m
+  // in front of the screen, aimed at a point on it (0..1 across and down).
+  auto simulate = [&](PointerState& p) {
+    // While a button is down the aim keeps the screen as it was at the
+    // press, so dragging the screen does not drag the controller along.
+    if (!simSelect_ && !simGrab_) {
+      simScreen_ = app_->scriptScreenPose();
+      simSize_ = app_->scriptScreenSize();
+    }
+    const Pose& sp = simScreen_;
+    Vec3 target = sp.transform({(simAim_.x - 0.5f) * simSize_.x, (0.5f - simAim_.y) * simSize_.y, 0});
+    // Placed from the screen, not the head: an idle headset's pose wanders.
+    Vec3 origin = sp.transform({0.18f, -0.32f, 2.2f});
+    p.source = PointerSource::Controller;
+    p.active = true;
+    p.ray = {origin, normalize(target - origin)};
+    if (jitter_ > 0) p.ray.dir = shake(p.ray.dir, jitter_, noise_);
+    p.right = sp.orientation.rotate({1, 0, 0});
+    p.select = simSelect_;
+    p.grab = simGrab_;
+    p.stick = simStick_;
+    in.userActive = true;
+  };
   for (int h = 0; h < 2; ++h) {
     PointerState p;
     p.id = h;
@@ -726,6 +807,10 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
     p.grab = gw;
     sticks[h] = getVec(stick_, hands_[h]);
     p.stick = sticks[h];
+    if (simPointer_ && h == kRight) {
+      simulate(p);
+      sticks[h] = p.stick;
+    }
     if (tracked && (sw || gw || std::fabs(p.stick.x) > 0.1f || std::fabs(p.stick.y) > 0.1f)) in.userActive = true;
     in.pointers.push_back(p);
   }
@@ -790,9 +875,8 @@ bool XrFrontend::frame() {
 
   std::vector<XrCompositionLayerBaseHeader*> layers;
   XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  XrCompositionLayerProjectionView pv[2], ov[2];
-  std::vector<XrCompositionLayerQuad> quads;
+  XrCompositionLayerProjectionView pv[2];
+  std::vector<XrCompositionLayerQuad> quads, overlayQuads;
   std::vector<XrCompositionLayerCylinderKHR> cyls;
   const SceneFrame& scene = app_->scene();
   quads.reserve(scene.layers.size());
@@ -815,7 +899,6 @@ bool XrFrontend::frame() {
     XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
     uint32_t vc = 0;
     XR_CHECK(xrLocateViews(session_, &vli, &vs, 2, &vc, views));
-    bool overlayUsed = !scene.overlay.empty();
     for (int e = 0; e < 2; ++e) {
       Pose eye = toPose(views[e].pose);
       Mat4 view = Mat4::view(eye);
@@ -835,19 +918,6 @@ bool XrFrontend::frame() {
       pv[e].fov = views[e].fov;
       pv[e].subImage.swapchain = eye_[e].handle;
       pv[e].subImage.imageRect = {{0, 0}, {eye_[e].width, eye_[e].height}};
-      if (overlayUsed) {
-        if (const RenderTarget* t = overlay_[e].acquire()) {
-          t->bind();
-          glClearColor(0, 0, 0, 0);
-          glClear(GL_COLOR_BUFFER_BIT);
-          gl::enableSrgbWrite(true);
-          renderer_.drawOverlay(scene.overlay, pm * view, eye.position);
-          gl::enableSrgbWrite(false);
-          overlay_[e].release();
-        }
-        ov[e] = pv[e];
-        ov[e].subImage.swapchain = overlay_[e].handle;
-      }
     }
     if (projection) {
       proj.space = local_;
@@ -889,13 +959,64 @@ bool XrFrontend::frame() {
       }
     }
     if (!shotPath_.empty()) captureFlat(views[0]);
-    if (overlayUsed) {
-      over.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-      over.space = local_;
-      over.viewCount = 2;
-      over.views = ov;
-      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&over));
+
+    // Rays, cursors and handles on top of everything, while the runtime's
+    // layer limit allows (rays and cursors come first, handles last).
+    Vec3 mid = (toPose(views[0].pose).position + toPose(views[1].pose).position) * 0.5f;
+    std::vector<OverlayCard> cards = overlayCards(scene.overlay, mid);
+    size_t room = maxLayers_ > layers.size() ? maxLayers_ - layers.size() : 0;
+    if (cards.size() > room) cards.resize(room);
+    if (overlayOff_) cards.clear();
+    overlayQuads.reserve(cards.size());
+    if (!cards.empty()) {
+      if (const RenderTarget* t = overlayAtlas_.acquire()) {
+        t->bind();
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        gl::enableSrgbWrite(true);
+        int x = 0, y = 0, shelf = 0;
+        const int pad = 4;
+        for (const OverlayCard& c : cards) {
+          if (c.half.x < 1e-5f || c.half.y < 1e-5f) continue;
+          if (x + c.cellW + pad > kAtlas) {
+            x = 0;
+            y += shelf + pad;
+            shelf = 0;
+          }
+          if (y + c.cellH > kAtlas) break;
+          glViewport(x, y, c.cellW, c.cellH);
+          std::vector<OverlayShape> shapes;
+          for (const OverlayShape* sh : c.shapes) shapes.push_back(*sh);
+          Mat4 vp = Mat4::ortho(-c.half.x, c.half.x, -c.half.y, c.half.y) * Mat4::view(c.pose);
+          renderer_.drawOverlay(shapes, vp, mid);
+          XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
+          q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+          q.space = local_;
+          q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+          q.subImage = {overlayAtlas_.handle, {{x, y}, {c.cellW, c.cellH}}, 0};
+          q.pose = toXr(c.pose);
+          q.size = {c.half.x * 2, c.half.y * 2};
+          overlayQuads.push_back(q);
+          x += c.cellW + pad;
+          shelf = std::max(shelf, c.cellH);
+        }
+        gl::enableSrgbWrite(false);
+        overlayAtlas_.release();
+        for (auto& q : overlayQuads) layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&q));
+      }
     }
+  }
+
+  if (!fs.shouldRender && !shotPath_.empty()) {
+    // The headset is idle: still take the scripted picture.
+    XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+    vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    vli.displayTime = fs.predictedDisplayTime;
+    vli.space = local_;
+    XrViewState vs{XR_TYPE_VIEW_STATE};
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t vc = 0;
+    if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, 2, &vc, views))) captureFlat(views[0]);
   }
 
   XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
@@ -903,7 +1024,17 @@ bool XrFrontend::frame() {
   ei.environmentBlendMode = passthrough ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : opaqueMode_;
   ei.layerCount = uint32_t(layers.size());
   ei.layers = layers.data();
-  XR_CHECK(xrEndFrame(session_, &ei));
+  XrResult er = xrEndFrame(session_, &ei);
+  if (XR_FAILED(er) && !overlayQuads.empty() && !overlayOff_) {
+    // Never let the pointer layers take the app down: drop them and go on.
+    LOGE("xrEndFrame failed with %zu pointer layers: %d; pointer layers off", overlayQuads.size(), int(er));
+    overlayOff_ = true;
+    return true;
+  }
+  if (XR_FAILED(er)) {
+    LOGE("xrEndFrame failed: %d", int(er));
+    return false;
+  }
   if (frames_++ == 0) LOGI("first frame submitted: %u layers", ei.layerCount);
   app_->presented();
   return true;
@@ -917,10 +1048,10 @@ void XrFrontend::teardown() {
   if (session_) {
     for (int e = 0; e < 2; ++e) {
       eye_[e].destroy();
-      overlay_[e].destroy();
       eye_[e] = {};
-      overlay_[e] = {};
     }
+    overlayAtlas_.destroy();
+    overlayAtlas_ = {};
     for (auto& sp : aimSpace_)
       if (sp) xrDestroySpace(sp), sp = XR_NULL_HANDLE;
     if (local_) xrDestroySpace(local_);

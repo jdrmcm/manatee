@@ -41,9 +41,10 @@ approve from another signed-in Jellyfin app. The next step links Seerr
 with the same Jellyfin account (no password, no second approval); it can be
 skipped and done later from the Requests tab.
 
-Desktop controls: the mouse is the controller ray (left button selects,
-left drag on the picture moves the screen, drag a corner to resize, wheel
-while dragging pushes and pulls). Right drag looks around. Arrow keys
+Desktop controls: the mouse is the controller ray (left click selects,
+left drag scrolls the library like a finger, left drag on the picture
+moves the screen, drag a corner to resize, the wheel scrolls, and pushes
+and pulls while dragging the screen). Right drag looks around. Arrow keys
 navigate, Enter selects, Esc goes back, Space plays or pauses, R recenters,
 M or Tab shows the controls (the quick bar while browsing), P peeks at the
 room. The quick bar holds plane mode, the environments and brightness.

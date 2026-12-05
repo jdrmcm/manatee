@@ -136,6 +136,9 @@ class App : public browse::BrowserHost {
   // Scripts: no download queued or running.
   bool downloadsIdle() const;
   media::LibraryRepository* library() { return repo_.get(); }
+  // Scripts in XR: the screen's pose (runtime space) and size.
+  Pose scriptScreenPose() const { return {geom_.pose.position + offset_, geom_.pose.orientation}; }
+  Vec2 scriptScreenSize() const { return {geom_.width, geom_.height}; }
   // Milliseconds the last update() took, for scripts.
   double lastWorkMs() const { return lastWorkMs_; }
 
@@ -159,7 +162,7 @@ class App : public browse::BrowserHost {
     ui::PointerRouter router;
     enum class Target { None, Panel, Screen, Corner, Browser } target = Target::None;
     HostedPanel* panel = nullptr;
-    int corner = -1;
+    int corner = -1;  // corner under the ray last frame
     bool selectWas = false, grabWas = false;
     bool pendingClick = false;
     Vec3 pressDir;
@@ -182,6 +185,11 @@ class App : public browse::BrowserHost {
   };
 
   void handlePointer(const PointerState& p, PointerCtx& ctx, float dt);
+  // Before a directional step: focus the item under a ray that moved since
+  // the last step, so the stick carries on from where the ray was.
+  void focusFromHover();
+  // The corner under a screen point, with hysteresis for this pointer.
+  int cornerFor(PointerCtx& ctx, Vec2 local) const;
   void updateTracking(const InputFrame& in, float dt);
   void adjustScreen(Vec2 stick, float dt);
   void markSurfacesDirty();
@@ -249,7 +257,7 @@ class App : public browse::BrowserHost {
   ui::Smoothed passthrough_{0, 0.16f};
   ui::Smoothed ambient_{1, 0.8f};
   bool adjusting_ = false;
-  double hoverHoldUntil_ = 0;
+  double lastNavAt_ = -100;  // last directional step (stick, d-pad, keys)
   bool handsSeen_ = false;
   double handsLastSeen_ = -100;
   TintPass tintPass_;
@@ -308,6 +316,8 @@ class App : public browse::BrowserHost {
   ui::Smoothed upNextFade_{0, 0.11f};
   ui::Smoothed dockFade_{0, 0.15f};
   ui::Smoothed badgeFade_{0, 0.25f};
+  ui::Smoothed handleFade_{0, 0.2f};
+  ui::Smoothed cornerHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   bool controlsShown_ = false;
   double lastActivity_ = 0;
   int hoverCorner_ = -1;

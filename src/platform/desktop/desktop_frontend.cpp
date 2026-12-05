@@ -112,9 +112,12 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
     pointerStick_ = {x, y};
     inputChanged_ = true;
   }
+  void scriptJitter(float deg) override { jitter_ = deg; }
   App& scriptApp() override { return *app_; }
 
  private:
+  float jitter_ = 0;
+  uint32_t noise_ = 12345;
   bool initWindow();
   bool initHeadless();
   void ensureTargets();
@@ -395,6 +398,7 @@ InputFrame DesktopFrontend::buildInput(double now, float dt) {
   // The mouse looks out of the eye the scene is drawn from.
   const Pose& eye = simOut_.render;
   p.ray = {eye.position, normalize(eye.orientation.rotate(local))};
+  if (jitter_ > 0) p.ray.dir = shake(p.ray.dir, jitter_, noise_);
   p.select = selectDown_;
   p.grab = grabDown_ || keyGrab_;
   p.stick = {pointerStick_.x, rightStick_.y + scriptStick_.y + pointerStick_.y + (keyPush_ ? 1.f : 0.f) -
@@ -566,18 +570,7 @@ void DesktopFrontend::scriptSession(const std::string& state) {
 }
 
 void DesktopFrontend::scriptFault(const std::vector<std::string>& a) {
-  if (a.empty()) return;
-  auto f = [&](size_t i, float d = 0) { return i < a.size() ? std::stof(a[i]) : d; };
-  double t = lastNow_;
-  const std::string& k = a[0];
-  if (k == "drift") sim_.drift({f(1), f(2), f(3)}, f(4, 5), t);
-  else if (k == "jump") sim_.jump({f(1), f(2), f(3)});
-  else if (k == "snap") sim_.snap();
-  else if (k == "lost") sim_.lose(f(1, 2), t);
-  else if (k == "nan") sim_.nans(f(1, 0.5f), t);
-  else if (k == "turn") sim_.turn(f(1, 30), f(2, 10), t);
-  else if (k == "clear") sim_.clear();
-  else LOGW("script: unknown fault %s", k.c_str());
+  if (!a.empty() && !sim_.command(a, lastNow_)) LOGW("script: unknown fault %s", a[0].c_str());
   inputChanged_ = true;
 }
 

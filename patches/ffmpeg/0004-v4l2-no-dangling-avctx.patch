@@ -1,0 +1,20 @@
+V4L2 decoders: do not log through a freed codec context.
+
+Decoded frames keep the V4L2 context alive after the codec is closed. When
+the player closes the decoder while it still holds one (mpv does when it
+falls back from hardware to software), the last release tears the context
+down and logs through s->avctx, which is freed by then: a crash in
+av_vlog. Clear the pointer when the codec closes; av_log takes NULL.
+
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -281,6 +281,9 @@
+ 
+     ff_v4l2_context_release(&s->output);
+ 
++    /* Frames the caller still holds keep the context alive past this point,
++     * and their release logs through s->avctx: do not leave it dangling. */
++    s->avctx = NULL;
+     s->self_ref = NULL;
+     ff_refstruct_unref(&priv->context);
+ 

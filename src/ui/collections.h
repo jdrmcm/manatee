@@ -50,11 +50,17 @@ class VirtualList : public Node {
   void draw(Painter& p) override;
   void revealChild(Node* d) override;
   bool scrollBy(Vec2 delta) override;
+  bool canScroll(bool h) const override { return h == horizontal() && maxScroll() > 0; }
+  void beginDragScroll() override { drag_.begin(scroll); }
+  void dragScroll(float d) override;
+  void endDragScroll(float v) override { drag_.release(scroll, v, maxScroll()); }
   bool horizontal() const { return columns == 0; }
   float contentLength() const;  // along the scroll axis
   float viewLength() const;
+  float maxScroll() const;
 
  private:
+  DragScroll drag_;
   Rect itemRect(int index) const;  // before scrolling, relative to the content origin
   void syncBuilt();
   struct Built {

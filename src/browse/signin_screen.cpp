@@ -53,7 +53,7 @@ class SignInScreen : public Screen {
     status_->color = theme().accent;
     Node* statusRow = status_;
     (void)statusRow;
-    kb_ = urlStep_->add<Keyboard>(Keyboard::Layout::Url);
+    kb_ = urlStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096"});
     kb_->onText = [this](const std::string& s) { field_->insert(s); };
     kb_->onErase = [this] { field_->erase(); };
     kb_->onDone = [this] { probe(); };

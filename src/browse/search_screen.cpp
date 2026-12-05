@@ -14,7 +14,7 @@ using namespace ui;
 namespace {
 
 const Vec2 kPoster{180, 270};
-constexpr int kColumns = 4;
+constexpr int kColumns = 3;
 constexpr float kDebounce = 0.3f;
 
 class SearchScreen : public Screen {
@@ -29,14 +29,14 @@ class SearchScreen : public Screen {
     Node* left = root_->add<Node>();
     left->axis = Axis::Column;
     left->gap = 30;
-    left->width = 860;
+    left->width = 1080;
     auto* title = left->add<Label>("Search", look::kTitle, FontWeight::SemiBold);
     (void)title;
     field_ = left->add<TextField>("Titles, people, episodes");
-    field_->width = 856;
+    field_->width = 1072;
     field_->icon = Icon::Search;
     field_->onChange = [this](const std::string&) { pending_ = kDebounce; };
-    kb_ = left->add<Keyboard>(Keyboard::Layout::Search);
+    kb_ = left->add<Keyboard>(Keyboard::Layout::Search, std::vector<std::string>{}, 72);
     kb_->onText = [this](const std::string& s) { field_->insert(s); };
     kb_->onErase = [this] { field_->erase(); };
     kb_->onClear = [this] { field_->setText(""); };

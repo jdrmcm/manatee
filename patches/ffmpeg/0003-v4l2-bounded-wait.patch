@@ -1,13 +1,16 @@
-V4L2 decoders: bound the wait for a decoded picture.
+V4L2 decoders: bound the wait for a decoded picture, fail on a dead queue.
 
 receive_frame waited in poll() with no timeout. A drain that never ends
 now finishes after 2 s, and a decoder that returns nothing for 2 s fails
 the decode with an error, so the player falls back to software instead of
-hanging (and hanging quit with it).
+hanging (and hanging quit with it). When the Iris firmware crashes (seen
+with some HEVC Main10 streams, with stock FFmpeg too) poll() returns
+POLLERR at once with capture buffers still queued; that used to spin
+forever. It now fails the decode the same way.
 
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
-@@ -320,8 +320,19 @@
+@@ -320,13 +320,36 @@
          ret = poll(&pfd, 1, timeout);
          if (ret > 0)
              break;
@@ -28,6 +31,23 @@ hanging (and hanging quit with it).
          return NULL;
      }
  
+     /* 0. handle errors */
+     if (pfd.revents & POLLERR) {
++        /* With capture buffers queued, POLLERR means the queue is in error:
++         * the firmware crashed or the session died. It will not recover. */
++        if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx->streamon && ctx->buffers) {
++            for (i = 0; i < ctx->num_buffers; i++)
++                if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
++                    break;
++            if (i < ctx->num_buffers) {
++                av_log(logger(ctx), AV_LOG_ERROR, "%s queue in error\n", ctx->name);
++                ctx_to_m2mctx(ctx)->failed = 1;
++                return NULL;
++            }
++        }
+         /* if we are trying to get free buffers but none have been queued yet,
+          * or if no buffers have been allocated yet, no need to raise a warning
+          */
 --- a/libavcodec/v4l2_m2m_dec.c
 +++ b/libavcodec/v4l2_m2m_dec.c
 @@ -186,7 +186,7 @@

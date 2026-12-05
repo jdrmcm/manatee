@@ -37,8 +37,10 @@ class ScriptHost {
   virtual void scriptPeek(bool down) {}
   // The desktop pointer acts as a hand (pinch, no buttons) or the mouse.
   virtual void scriptPointerSource(PointerSource s) {}
-  // The pointer's own thumbstick (scrolls what the ray is on).
+  // The pointer's own thumbstick (moves focus; pushes while grabbing).
   virtual void scriptPointerStick(float x, float y) {}
+  // Shakes the pointer ray by up to `degrees` each frame (a shaky hand).
+  virtual void scriptJitter(float degrees) {}
 };
 
 class ScriptRunner {

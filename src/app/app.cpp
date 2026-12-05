@@ -18,13 +18,12 @@ namespace {
 constexpr float kPxPerDegree = 26.0f;     // UI texel density at the panel
 constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
 constexpr double kCursorIdle = 1.6;       // cursor and handles fade after this
-constexpr float kClickSlopDeg = 1.2f;     // select-drag beyond this moves the screen
+constexpr float kClickSlopDeg = 1.5f;     // a press that turns further than this is a drag, not a click
 constexpr float kStickThreshold = 0.6f;
 constexpr double kStickFirstRepeat = 0.38, kStickRepeat = 0.14;
 constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt shows
 constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
 constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
-constexpr float kStickScroll = 1400.0f;   // browser pixels per second at full stick
 constexpr float kPlaneAimTilt = 30.0f;    // degrees the ray tilts up in plane mode
 constexpr float kFollowGlide = 2.2f;      // seconds for the screen to come back in plane mode
 
@@ -140,15 +139,12 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   ui_->scrub()->previewProvider = [this](double t, ui::Preview& out) { return previewAt(t, out); };
 
   for (auto& p : pointers_) {
+    // A click focuses what it lands on (without scrolling: the ray never
+    // moves a list) and activates it.
     p.router.onClick = [this](ui::Node* n) {
       touchActivity();
+      if (n->focusable) focus_.setFocus(n, false);
       n->activate();
-    };
-    // Hover moves focus when the ray moves, not when content moves under a
-    // still ray (focus would chase the items passing by, and revealing them
-    // would drag the page along).
-    p.router.onHover = [this, &p](ui::Node* n) {
-      if (p.moved && time_ >= hoverHoldUntil_) focus_.setFocus(n);
     };
   }
 
@@ -488,7 +484,7 @@ void App::updateTracking(const InputFrame& in, float dt) {
   head_ = stab_.head();
   offset_ = stab_.offset();
   if (stab_.fallback() != fallbackWas)
-    LOGI("position tracking %s", stab_.fallback() ? "lost: orientation only" : "back");
+    LOGI("position tracking %s at %.1f s", stab_.fallback() ? "lost: orientation only" : "back", uptimeMs() / 1000.0);
 
   // Plane mode: bring the screen back after the vehicle turns.
   if (planeMode_ && followOn_ && anchorValid_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed)) {
@@ -729,6 +725,10 @@ void App::startPlayback(media::Playable p) {
   }
   lo.subtitleLanguage = p.subtitleLanguage;
   lo.subtitlesOff = p.subtitlesOff;
+  for (const auto& src : p.item.sources)
+    if (src.id == p.mediaSourceId || p.mediaSourceId.empty())
+      for (const auto& s : src.streams)
+        if (s.type == "Video" && !lo.videoBitDepth) lo.videoBitDepth = s.bitDepth;
   video_->load(p.url, p.startPosition, lo);
   LOGI("%s, %zu external subtitles (on: %d), start %.0f s", p.local ? "local file" : "direct play",
        p.subtitles.size(), p.selectSubtitle, p.startPosition);
@@ -1029,7 +1029,7 @@ void App::update(const InputFrame& in) {
     for (auto& p : inx.pointers)
       if (p.id == i) found = &p;
     if (!found || !found->active) {
-      if (ctx.router.hovered() || ctx.router.pressed()) ctx.router.cancel();
+      if (ctx.router.hovered() || ctx.router.down()) ctx.router.cancel();
       if (manipPointer_ == i) {
         manip_.end();
         manipPointer_ = -1;
@@ -1041,12 +1041,10 @@ void App::update(const InputFrame& in) {
       ctx.selectWas = ctx.grabWas = false;
       ctx.pendingClick = false;
       ctx.browserPress = false;
+      ctx.corner = -1;
       continue;
     }
     handlePointer(*found, ctx, dt);
-    // Moving within the item that is already under the ray focuses it too.
-    ui::Node* h = ctx.router.hovered();
-    if (ctx.moved && h && h != focus_.focused() && time_ >= hoverHoldUntil_ && !ctx.router.pressed()) focus_.setFocus(h);
   }
 
   // Typed text goes to the browser's text field.
@@ -1066,22 +1064,8 @@ void App::update(const InputFrame& in) {
   // Keys, plus thumbstick turned into repeating presses.
   std::vector<NavKey> keys = inx.keys;
   {
+    // The stick always moves focus, ray or no ray.
     Vec2 s = inx.navStick;
-    // A stick on the hand whose ray is on the library scrolls what is under
-    // the ray, while the cursor shows; otherwise it moves focus.
-    if (int pi = inx.navStickPointer; pi >= 0 && pi < 3 && mode_ == Mode::Browse && !adjusting_) {
-      PointerCtx& pc = pointers_[pi];
-      bool over = pc.hasHit && (pc.target == PointerCtx::Target::Browser || pc.target == PointerCtx::Target::Screen);
-      if (over && time_ - pc.lastMove < kCursorIdle && (std::fabs(s.x) > 0.2f || std::fabs(s.y) > 0.2f)) {
-        auto h = geom_.hit({pc.origin, pc.dir}, 0);
-        if (h && scrollBrowserAt(browserPx(h->local), {s.x * kStickScroll * dt, -s.y * kStickScroll * dt})) {
-          pc.lastMove = time_;  // keep the cursor up while scrolling
-          hoverHoldUntil_ = time_ + 0.3;
-          moving = true;
-          s = {};
-        }
-      }
-    }
     if (adjusting_) {
       adjustScreen(s, dt);
       if (s.x != 0 || s.y != 0) moving = true;
@@ -1121,6 +1105,12 @@ void App::update(const InputFrame& in) {
       }
       adjusting_ = false;
       if (k == NavKey::Back || k == NavKey::Accept) continue;
+    }
+    if (k == NavKey::Up || k == NavKey::Down || k == NavKey::Left || k == NavKey::Right) {
+      // Stick after ray: carry on from the item under the ray, if the ray
+      // moved there since the last step.
+      focusFromHover();
+      lastNavAt_ = time_;
     }
     if (mode_ == Mode::Play)
       handleKey(k);
@@ -1185,6 +1175,23 @@ void App::update(const InputFrame& in) {
   }
   if (textures_ && textures_->busy()) moving |= !mainQueue_.empty();
 
+  // Handles: in while a pointer moves on the screen or drags it, out once
+  // it rests. The corner under the ray eases to hot.
+  {
+    bool want = manipPointer_ >= 0;
+    for (auto& p : pointers_) {
+      bool onScreen = p.target == PointerCtx::Target::Screen || p.target == PointerCtx::Target::Corner ||
+                      p.target == PointerCtx::Target::Browser;
+      if (p.isActive && p.hasHit && onScreen && time_ - p.lastMove < kCursorIdle) want = true;
+    }
+    handleFade_.set(want ? 1.f : 0.f);
+    moving |= handleFade_.step(dt);
+    for (int c = 0; c < 4; ++c) {
+      cornerHot_[c].set(c == hoverCorner_ ? 1.f : 0.f);
+      moving |= cornerHot_[c].step(dt);
+    }
+  }
+
   // Cursor and handle fades need frames until they finish.
   for (auto& p : pointers_)
     if (p.hasHit && time_ - p.lastMove < kCursorIdle + 0.5) moving = true;
@@ -1213,6 +1220,34 @@ void App::update(const InputFrame& in) {
   lastWorkMs_ = nowMs() - workStart;
 }
 
+int App::cornerFor(PointerCtx& ctx, Vec2 l) const {
+  // Hysteresis: the corner the ray was on stays until the ray leaves a
+  // zone a third larger, so a shaking hand on the edge does not flicker.
+  if (ctx.corner >= 0) {
+    float z = geom_.cornerZone() * 1.33f;
+    float sx = (ctx.corner == 1 || ctx.corner == 2) ? 1.f : -1.f;
+    float sy = (ctx.corner == 0 || ctx.corner == 1) ? 1.f : -1.f;
+    float dx = sx * l.x - (geom_.width * 0.5f - z), dy = sy * l.y - (geom_.height * 0.5f - z);
+    float m = geom_.cornerZone() * 0.5f + (z - geom_.cornerZone());
+    if (dx >= 0 && dy >= 0 && sx * l.x <= geom_.width * 0.5f + m && sy * l.y <= geom_.height * 0.5f + m)
+      return ctx.corner;
+  }
+  return geom_.cornerAt(l);
+}
+
+void App::focusFromHover() {
+  ui::Node* best = nullptr;
+  double newest = lastNavAt_;
+  for (auto& p : pointers_) {
+    ui::Node* h = p.router.hovered();
+    if (!p.isActive || !h || p.lastMove <= newest || time_ - p.lastMove > kCursorIdle) continue;
+    if (!focus_.reachable(h)) continue;
+    best = h;
+    newest = p.lastMove;
+  }
+  if (best && best != focus_.focused()) focus_.setFocus(best, false);
+}
+
 void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   bool selPress = p.select && !ctx.selectWas;
   bool grabPress = p.grab && !ctx.grabWas;
@@ -1230,6 +1265,12 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   ctx.dir = p.ray.dir;
   ctx.source = p.source;
   ctx.selectDown = p.select || p.grab;
+  if (selPress) ctx.pressRay = p.ray;
+  // A press that turned further than the slop is a drag: it scrolls or
+  // moves things and never clicks.
+  bool beyondSlop = p.select && angleBetween(p.ray.dir, ctx.pressRay.dir) > kClickSlopDeg;
+  // Once the cursor has faded, nothing shows as hovered.
+  bool idle = !p.select && time_ - ctx.lastMove > kCursorIdle + 0.4;
 
   // An ongoing move or resize owns this pointer until release.
   if (manipPointer_ == p.id) {
@@ -1262,13 +1303,14 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     }
   }
 
-  // A press that started on a panel keeps going to that panel (scrub drags).
-  if (ctx.router.pressed() && ctx.panel) {
+  // A press that started on a panel keeps going to that panel (scrub drags,
+  // list drags).
+  if (ctx.router.down() && ctx.panel) {
     float d;
     Vec2 px;
     if (PanelHost::project(*ctx.panel, p.ray, d, px)) {
-      ui::Node* hit = ui::hitTest(ctx.panel->panel->root, px);
-      ctx.router.update(hit, px, p.select);
+      ui::Node& root = ctx.panel->panel->root;
+      ctx.router.update(&root, ui::hitTest(root, px), px, p.select, beyondSlop, time_);
       ctx.hasHit = true;
       ctx.hitPoint = p.ray.at(d);
       ctx.hitNormal = ctx.panel->pl.pose.orientation.rotate({0, 0, 1});
@@ -1277,19 +1319,32 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       return;
     }
   }
-  // Same for a press on a browser item.
-  if (ctx.browserPress && ctx.router.pressed() && mode_ == Mode::Browse) {
+  // Same for a press on the library: a click, a finger scroll, or (where
+  // nothing scrolls) a drag that moves the screen.
+  if (ctx.browserPress && mode_ == Mode::Browse) {
     if (auto h = geom_.hit(p.ray, 1e3f)) {
       Vec2 px = browserPx(h->local);
       ui::Node* root = browser_->focusRoot();
-      ctx.router.update(root ? ui::hitTest(*root, px) : nullptr, px, p.select);
+      ctx.router.update(root, root ? ui::hitTest(*root, px) : nullptr, px, p.select, beyondSlop, time_);
       ctx.hasHit = true;
       ctx.hitPoint = h->point;
       ctx.hitNormal = geom_.normal(h->local.x);
       ctx.hitT = h->t;
+      if (ctx.router.unclaimedDrag()) {
+        // Start from the press ray so the screen does not jump by the slop.
+        ctx.router.cancel();
+        ctx.browserPress = false;
+        manip_.beginMove(placement_, anchor_, ctx.pressRay, ctx.pressT);
+        manip_.updateMove(placement_, anchor_, p.ray, 0, 0, 0);
+        manipPointer_ = p.id;
+        touchActivity();
+        return;
+      }
+      if (ctx.router.scrolling()) touchActivity();
       if (!p.select) ctx.browserPress = false;
       return;
     }
+    ctx.router.cancel();
   }
   ctx.browserPress = false;
 
@@ -1308,8 +1363,9 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   }
   std::optional<SurfaceHit> sh;
   int corner = -1;
-  if (auto h = geom_.hit(p.ray, geom_.cornerZone() * 0.5f); h && h->t < bestT) {
-    corner = geom_.cornerAt(h->local);
+  float zoneMargin = geom_.cornerZone() * (ctx.corner >= 0 ? 0.83f : 0.5f);
+  if (auto h = geom_.hit(p.ray, zoneMargin); h && h->t < bestT) {
+    corner = cornerFor(ctx, h->local);
     bool inside = std::fabs(h->local.x) <= geom_.width * 0.5f && std::fabs(h->local.y) <= geom_.height * 0.5f;
     if (corner >= 0 || inside) {
       sh = h;
@@ -1319,10 +1375,11 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       ctx.hitNormal = geom_.normal(h->local.x);
     }
   }
+  ctx.corner = corner;
 
   if (ctx.target == PointerCtx::Target::Panel) {
-    ui::Node* hit = ui::hitTest(ctx.panel->panel->root, bestPx);
-    ctx.router.update(hit, bestPx, p.select);
+    ui::Node& root = ctx.panel->panel->root;
+    ctx.router.update(&root, idle ? nullptr : ui::hitTest(root, bestPx), bestPx, p.select, false, time_);
     ctx.hasHit = true;
     ctx.hitPoint = p.ray.at(bestT);
     ctx.hitT = bestT;
@@ -1331,27 +1388,28 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     return;
   }
 
-  // The screen shows the library: items under the pointer take hover and
-  // clicks; the wheel scrolls what is under it. Background drags still move
-  // the screen.
-  if (sh && corner < 0 && mode_ == Mode::Browse && manipPointer_ < 0) {
+  // The screen shows the library: the item under the pointer shows hover; a
+  // press goes to the router (click or finger scroll); the wheel scrolls
+  // what is under it. Squeeze still grabs the screen, corners still resize.
+  if (sh && corner < 0 && mode_ == Mode::Browse && manipPointer_ < 0 && !grabPress) {
     Vec2 px = browserPx(sh->local);
     ui::Node* root = browser_->focusRoot();
-    ui::Node* hit = root ? ui::hitTest(*root, px) : nullptr;
-    if (!ctx.pendingClick) ctx.router.update(hit, px, p.select);
-    if (p.push != 0 && !p.grab && scrollBrowserAt(px, {0, -p.push * kWheelStep})) hoverHoldUntil_ = time_ + 0.3;
-    if (hit) {
-      if (selPress) ctx.browserPress = true;
-      ctx.target = PointerCtx::Target::Browser;
-      ctx.hasHit = true;
-      ctx.hitPoint = sh->point;
-      ctx.hitT = sh->t;
-      ctx.pendingClick = false;
-      return;
+    ui::Node* hit = root && !idle ? ui::hitTest(*root, px) : nullptr;
+    ctx.router.update(root, hit, px, p.select, false, time_);
+    if (selPress) {
+      ctx.browserPress = true;
+      ctx.pressT = sh->t;
     }
-  } else if (ctx.router.hovered() || ctx.router.pressed()) {
-    ctx.router.cancel();
+    if (p.push != 0 && !p.grab) scrollBrowserAt(px, {0, -p.push * kWheelStep});
+    ctx.target = PointerCtx::Target::Browser;
+    ctx.hasHit = true;
+    ctx.hitPoint = sh->point;
+    ctx.hitT = sh->t;
+    ctx.pendingClick = false;
+    screenHovered_ = true;
+    return;
   }
+  if (ctx.router.hovered() || ctx.router.down()) ctx.router.cancel();
   if (!sh) {
     ctx.pendingClick = false;
     // A controller trigger pointed at nothing accepts the focused item, so
@@ -1390,14 +1448,12 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     }
     if (selPress) {
       ctx.pendingClick = true;
-      ctx.pressRay = p.ray;
       ctx.pressT = sh->t;
     }
   }
-  if (ctx.pendingClick && p.select && angleBetween(p.ray.dir, ctx.pressRay.dir) > kClickSlopDeg &&
-      manipPointer_ < 0) {
-    // Select held and dragged: move the screen. Start from the press ray so
-    // the screen does not jump by the slop angle.
+  if (ctx.pendingClick && beyondSlop && manipPointer_ < 0) {
+    // Select held and dragged on the picture: move the screen. Start from
+    // the press ray so the screen does not jump by the slop angle.
     manip_.beginMove(placement_, anchor_, ctx.pressRay, ctx.pressT);
     manip_.updateMove(placement_, anchor_, p.ray, 0, 0, 0);
     manipPointer_ = p.id;
@@ -1717,20 +1773,11 @@ void App::buildScene() {
   scene_.screenHalfY = geom_.pose.orientation.rotate({0, geom_.height * 0.5f, 0});
   scene_.screenLight = lightValid_ ? screenLight_.texture() : 0;
 
-  // Corner handles: brackets just outside each corner, shown while a pointer
-  // moves over the screen or drags it.
-  float handleAlpha = 0;
-  for (auto& p : pointers_) {
-    if (!p.hasHit) continue;
-    bool onScreen = p.target == PointerCtx::Target::Screen || p.target == PointerCtx::Target::Corner ||
-                    p.target == PointerCtx::Target::Browser;
-    if (!onScreen && manipPointer_ != int(&p - pointers_)) continue;
-    double idle = time_ - p.lastMove;
-    float a = idle < kCursorIdle ? 1.f : clampf(float(1 - (idle - kCursorIdle) / 0.4), 0, 1);
-    if (manipPointer_ >= 0) a = 1;
-    handleAlpha = std::max(handleAlpha, a);
-  }
-  if (handleAlpha > 0.001f) {
+  // Corner handles: brackets just outside each corner. They fade in while a
+  // pointer is on the screen and out after it rests; the corner under the
+  // ray eases to the accent colour.
+  if (handleFade_.value > 0.001f) {
+    float handleAlpha = ui::ease::inOutCubic(handleFade_.value);
     float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
     float thick = dist * 0.0055f;
     float arm = geom_.cornerZone() * 0.85f;
@@ -1740,10 +1787,10 @@ void App::buildScene() {
       float sx = (c == 1 || c == 2) ? 1.f : -1.f;
       float sy = (c == 0 || c == 1) ? 1.f : -1.f;
       float x = sx * geom_.width * 0.5f, y = sy * geom_.height * 0.5f;
-      bool hot = c == hoverCorner_;
-      Color col = hot ? th.accent : Color::hex(0xF4F5F7FF);
-      col = col.withAlpha(handleAlpha * (hot ? 1.f : (resizing ? 0.35f : 0.7f)));
-      float t = hot ? thick * 1.35f : thick;
+      float hot = cornerHot_[c].value;
+      Color col = mix(Color::hex(0xF4F5F7FF), th.accent, hot);
+      col = col.withAlpha(handleAlpha * lerpf(resizing ? 0.35f : 0.7f, 1.f, hot));
+      float t = thick * (1 + 0.35f * hot);
       Quat q = geom_.pose.orientation;
       if (!geom_.flat()) q = q * Quat::axisAngle({0, 1, 0}, -x / geom_.radius);
       Vec3 base = geom_.point(x, y) + geom_.normal(x) * (dist * 0.002f);
@@ -1754,10 +1801,13 @@ void App::buildScene() {
         s.size = size;
         s.radius = t * 0.5f;
         s.color = col;
+        s.group = c;
         scene_.overlay.push_back(s);
       };
-      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * gap}, {arm, t});
-      add({sx * gap, sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm});
+      // Arms grow from the outer corner of the bracket, so a hot (thicker)
+      // handle keeps its corner in place.
+      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * (gap - thick * 0.5f + t * 0.5f)}, {arm, t});
+      add({sx * (gap - thick * 0.5f + t * 0.5f), sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm});
     }
   }
 

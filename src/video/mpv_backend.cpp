@@ -64,8 +64,10 @@ struct MpvBackend::Impl {
   // Decode policy (only when hwdec was not set by hand)
   DecodePolicy policy;
   uint64_t hookId = 0;
-  std::string videoKey;  // codec/profile of the file being opened
+  std::string videoKey;  // DecodePolicy::key of the file, empty while unknown
+  std::string videoCodec;
   bool videoDeep = false;
+  int loadDepth = 0;     // LoadOptions::videoBitDepth
   int hwErrors = 0;
   bool hwDropped = false;  // this file was moved to software
 };
@@ -86,6 +88,7 @@ static void onRenderUpdate(void* ctx) {
 
 bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), std::function<void()> wakeup) {
   d_->opts = opts;
+  d_->policy = DecodePolicy(opts.hwdec);
   d_->wakeup = std::move(wakeup);
   d_->mpv = mpv_create();
   if (!d_->mpv) return false;
@@ -103,7 +106,7 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   set("terminal", "no");
   set("sub-auto", "fuzzy");
   set("audio-file-auto", "no");
-  set("demuxer-max-bytes", "150MiB");
+  set("demuxer-max-bytes", "150MiB");  // load() raises it for network streams
   // The app renders when the display is ready instead of mpv blocking for
   // the target time, so show frames when they are due.
   set("video-timing-offset", "0");
@@ -206,6 +209,16 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   // Global options persist between files, so set (or clear) them each time.
   std::string s = start > 0 ? std::to_string(start) : "none";
   setAsync(d_->mpv, "start", s);
+  // Network streams read far ahead (about 75 s of an 80 Mbit/s file) and
+  // reconnect on their own, so a short drop never reaches the picture.
+  // Local files keep the small defaults.
+  bool network = url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0;
+  setAsync(d_->mpv, "cache", network ? "yes" : "auto");
+  setAsync(d_->mpv, "demuxer-max-bytes", network ? "768MiB" : "150MiB");
+  setAsync(d_->mpv, "demuxer-max-back-bytes", network ? "96MiB" : "50MiB");
+  setAsync(d_->mpv, "network-timeout", network ? "20" : "0");
+  setAsync(d_->mpv, "stream-lavf-o",
+           network ? "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=8" : "");
   // Headers go in as a node list: values may contain commas.
   std::vector<mpv_node> items(extra.headers.size());
   for (size_t i = 0; i < extra.headers.size(); ++i) {
@@ -220,7 +233,9 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
     LOGW("mpv rejected the stream headers");
   d_->pendingSubs = extra.subtitles;
   d_->videoKey.clear();
+  d_->videoCodec.clear();
   d_->videoDeep = false;
+  d_->loadDepth = extra.videoBitDepth;
   d_->hwErrors = 0;
   d_->hwDropped = false;
   // Track choice for this file: off, a preferred language, or mpv's own.
@@ -250,6 +265,7 @@ static void parseTracks(const mpv_node* list, std::vector<Track>& out) {
     tr.title = nodeStr(mapGet(t, "title"));
     tr.lang = nodeStr(mapGet(t, "lang"));
     tr.codec = nodeStr(mapGet(t, "codec"));
+    tr.profile = nodeStr(mapGet(t, "codec-profile"));
     tr.channels = int(nodeInt(mapGet(t, "demux-channel-count")));
     tr.selected = nodeFlag(mapGet(t, "selected"));
     tr.external = nodeFlag(mapGet(t, "external"));
@@ -304,7 +320,7 @@ static void firstVideo(const mpv_node* list, std::string& codec, std::string& pr
 
 // The hardware failed on the current file (mpv has already moved to
 // software) or gives the wrong picture (switch now). The same codec and
-// profile skip the hardware for the rest of the session.
+// bit depth class skip the hardware for the rest of the session.
 static void dropHardware(MpvBackend::Impl* d, const char* why, bool switchNow) {
   if (d->hwDropped) return;
   d->hwDropped = true;
@@ -320,7 +336,21 @@ static void dropHardware(MpvBackend::Impl* d, const char* why, bool switchNow) {
 static void checkDecoder(MpvBackend::Impl* d) {
   if (!d->opts.autoHwdec || d->hwDropped) return;
   const PlaybackStats& st = d->stats;
-  if (d->hwErrors > 0 && st.hwdec == "no") dropHardware(d, "failed", false);
+  // Learn the depth once decoding runs: the decoder fills in the profile,
+  // and software output shows it in the pixel format.
+  for (const Track& t : d->state.tracks)
+    if (t.type == "video" && t.selected) {
+      if (d->videoCodec.empty()) d->videoCodec = t.codec;
+      if (deepProfile(t.profile)) d->videoDeep = true;
+      if (!t.profile.empty() && d->videoKey.empty()) d->videoKey = DecodePolicy::key(d->videoCodec, d->videoDeep);
+    }
+  if (st.hwdec == "no" && deepFormat(st.pixelFormat) && !d->videoDeep) {
+    d->videoDeep = true;
+    if (!d->videoCodec.empty()) d->videoKey = DecodePolicy::key(d->videoCodec, true);
+  }
+  if (d->hwErrors > 0 && st.hwdec == "no") {
+    if (!d->videoKey.empty()) dropHardware(d, "failed", false);  // else wait until the depth is known
+  }
   else if (!st.hwdec.empty() && st.hwdec != "no" && d->videoDeep &&
            eightBitFormat(st.hwPixelFormat.empty() ? st.pixelFormat : st.hwPixelFormat))
     dropHardware(d, "lost bit depth", true);
@@ -362,8 +392,12 @@ void MpvBackend::poll() {
         auto* p = static_cast<mpv_event_property*>(ev->data);
         std::string codec, profile;
         if (ev->error >= 0 && p->format == MPV_FORMAT_NODE) firstVideo(static_cast<mpv_node*>(p->data), codec, profile);
-        d_->videoKey = codec.empty() ? std::string() : DecodePolicy::key(codec, profile);
-        d_->videoDeep = deepProfile(profile);
+        // mpv's own demuxers leave the profile empty until the decoder
+        // runs; the server's bit depth fills the gap.
+        d_->videoCodec = codec;
+        d_->videoDeep = deepProfile(profile) || d_->loadDepth > 8;
+        bool known = !profile.empty() || d_->loadDepth > 0;
+        d_->videoKey = codec.empty() || !known ? std::string() : DecodePolicy::key(codec, d_->videoDeep);
         if (d_->policy.failed(d_->videoKey)) {
           // Failed earlier this session: straight to software.
           d_->hwDropped = true;

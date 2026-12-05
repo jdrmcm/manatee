@@ -84,6 +84,7 @@ class ScreenManipulator {
   // Resize
   int corner_ = 0;
   Vec2 grabDelta_, half0_;
+  ScreenGeometry geom0_;
 };
 
 // Rotation that makes a screen at `center` face the anchor origin.

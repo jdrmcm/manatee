@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Matinee
+Comment=Jellyfin player
+# SteamOS hides launchers whose program is a shell script outside Developer
+# Mode, so bash starts the script. tools/deploy-frame.sh fills in the path.
+Exec=/bin/bash -c "exec '@APPDIR@/matinee.sh' --xr" matinee
+Icon=matinee
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupNotify=false

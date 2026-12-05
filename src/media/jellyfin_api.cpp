@@ -201,6 +201,7 @@ Item parseItem(const json& j) {
           m.width = int(int64(x, "Width"));
           m.height = int(int64(x, "Height"));
           m.channels = int(int64(x, "Channels"));
+          m.bitDepth = int(int64(x, "BitDepth"));
           src.streams.push_back(std::move(m));
         }
       }

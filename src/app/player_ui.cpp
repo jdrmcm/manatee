@@ -313,6 +313,9 @@ void PlayerUI::buildDock() {
   box->shadowBlur = 12;
   box->padding = Insets::all(th.space2);
   badgeButton_ = box->add<Button>(Icon::Plane);
+  // Larger than the other round buttons: it has to be seen at a glance.
+  badgeButton_->width = badgeButton_->height = 84;
+  badgeButton_->iconSize = 42;
   badgeButton_->setSelected(true);
   badgeButton_->onActivate = [this] { if (act_.togglePlane) act_.togglePlane(); };
 }

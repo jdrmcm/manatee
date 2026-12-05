@@ -46,4 +46,15 @@ Vec3 tiltRay(Vec3 dir, Vec3 right, float degreesUp) {
   return normalize(Quat::axisAngle(axis, radians(degreesUp)).rotate(dir));
 }
 
+Vec3 shake(Vec3 dir, float deg, uint32_t& state) {
+  auto rnd = [&] {
+    state = state * 1664525u + 1013904223u;
+    return float(state >> 8) / float(1u << 24) * 2 - 1;
+  };
+  Vec3 up = std::fabs(dir.y) > 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+  Vec3 a = normalize(cross(dir, up)), b = cross(a, dir);
+  float k = std::tan(radians(deg));
+  return normalize(dir + a * (rnd() * k) + b * (rnd() * k));
+}
+
 }  // namespace mt

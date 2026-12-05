@@ -67,7 +67,7 @@ class PlayerUI {
   ui::Panel controls{1280, 224 + kPreviewHeadroom};
   ui::Panel quickBar{1080, 272};
   ui::Panel dock{224, 124};
-  ui::Panel badge{124, 124};
+  ui::Panel badge{150, 150};
   ui::Panel picker{560, 640};
   ui::Panel upNext{760, 252};
 

@@ -1,6 +1,7 @@
 // Widgets for the player and, later, the library browser.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -139,6 +140,10 @@ class ScrollList : public Node {
   void afterArrange() override;
   void revealChild(Node* descendant) override;
   bool scrollBy(Vec2 delta) override;
+  bool canScroll(bool horizontal) const override { return !horizontal && maxScroll() > 0; }
+  void beginDragScroll() override { drag_.begin(scroll); }
+  void dragScroll(float d) override;
+  void endDragScroll(float v) override { drag_.release(scroll, v, maxScroll()); }
   void scrollTo(Node* child);
   float maxHeight = 400;
   // With `anchor` >= 0 the focused child's top rests this far below the
@@ -149,7 +154,9 @@ class ScrollList : public Node {
   Smoothed scroll{0, 0.08f};
 
  private:
+  float maxScroll() const { return std::max(0.f, contentHeight_ - frame.h); }
   float contentHeight_ = 0;
+  DragScroll drag_;
 };
 
 // A scrub preview: a texture and the part of it holding the thumbnail.
@@ -174,6 +181,7 @@ class ScrubBar : public Node {
 
   bool onNav(Dir d) override;
   void onPointer(const PointerEvent& e) override;
+  bool wantsDrag() const override { return true; }
   void drawSelf(Painter& p) override;
   bool animateSelf(float dt) override;
   Vec2 measureContent(FontSystem& fonts) override { return {200, 72}; }

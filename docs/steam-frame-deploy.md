@@ -49,6 +49,16 @@ Debian libraries load fine next to SteamOS glibc 2.43.
    MEDIA=1 ... tools/deploy-frame.sh   # also copies media/ to ~/matinee/media/
    ```
 
+   It also installs the launcher: `tools/matinee.desktop.in` with the
+   app's absolute path filled in goes to
+   `~/.local/share/applications/matinee.desktop`, and the icon
+   (`assets/icons/matinee.svg`, exported to PNGs beside it) to
+   `~/.local/share/icons/hicolor/<size>/apps/matinee.png`. The entry runs
+   `matinee.sh --xr` through bash: SteamOS hides launchers whose program
+   is a shell script outside Developer Mode. Matinee then shows in the
+   Steam menu's bottom bar. `LAUNCHER=0` leaves the launcher alone (test
+   copies in another `FRAME_DIR`).
+
 2. Copy a development session if wanted:
    `~/.config/matinee/dev-session.json` (mode 0600).
 3. Launch from the SSH shell, logging to a file. No extra environment is
@@ -107,52 +117,116 @@ Debian libraries load fine next to SteamOS glibc 2.43.
 
 The decoder is the Iris V4L2 memory-to-memory node `/dev/video-dec0`
 (H.264, HEVC, VP9; no AV1). Vulkan video is not there (`Device does not
-support the VK_KHR_video_decode_queue extension`), mpv's `drm` and
-`drm-copy` are refused (`Unsupported hwdec`), and `auto-safe` ends up in
-software decoding.
+support the VK_KHR_video_decode_queue extension`), and mpv's `drm` and
+`drm-copy` are refused (`Unsupported hwdec`): its DRM path is for
+stateless decoders. matinee uses `v4l2m2m-copy` through a patched
+libavcodec (see Build) and falls back to software for anything the
+hardware cannot do.
 
-Outside the app, with SteamOS's FFmpeg 8.0.1, `media/hevc10-4k.mkv` to
-null: `hevc_v4l2m2m` 254 fps with 0.7 s of CPU for 60 s of video;
-software `hevc` 86 fps (1.4 cores at real time). H.264 1080p: hardware
-0.3 s CPU, software 9.7 s, for 60 s of video. AV1 1080p 10-bit (dav1d):
-4.8 s CPU for 20 s.
+### What the decoder offers (tested)
 
-Through the app's mpv (`--hwdec v4l2m2m-copy`) H.264 and 8-bit HEVC decode
-in hardware, but two faults keep it from being the default:
+From a probe that feeds a stream and reads the driver's answers:
 
-- **HEVC Main10 comes out wrong.** FFmpeg asks the driver for NV12 for a
-  10-bit stream, the driver accepts, and the picture has wrong colours and
-  smeared blocks. SteamOS's own FFmpeg 8 does the same, so it is not the
-  bundle. 8-bit HEVC and H.264 come out clean. Most of a typical library
-  is HEVC Main10.
-- **The player hangs at the end of the file.** When mpv drains the V4L2
-  decoder at the end, the core thread stays in `poll()` inside libavcodec,
-  playback never reaches EOF, and quitting then hangs in
-  `mpv_render_context_free`. A plain libavcodec 7.1 loop that drains the
-  same files finishes (it hangs only when 19 of the 20 capture buffers are
-  held). More capture buffers (`vd-lavc-o=num_capture_buffers=64`) do not
-  help inside mpv. mpv's verbose log shows `mpv_render_context_render() not
-  being called or stuck` all through hardware playback and never in
-  software playback.
+- Before a stream starts the capture side lists Q08C (Qualcomm compressed
+  8-bit), NV12, NV21, Q10C (compressed 10-bit), AB24 and QC24.
+- After the source change for an 8-bit stream NV12 works and is clean.
+- After the source change for a **10-bit HEVC** stream it lists **only
+  Q10C**. TRY_FMT and S_FMT still accept NV12 (and turn P010, TP10 and
+  NV15 into Q10C), but with NV12 the decoder writes the 10-bit sample
+  values clipped to 255 into 8-bit samples (software Y 311 comes out 255,
+  Y 171 comes out 171) and keeps references the same way, so colours are
+  wrong and motion smears. FFmpeg kept the NV12 it chose before the stream
+  started: that is the broken Main10 picture.
+- Q10C is UBWC-compressed TP10. Its size (16736256 bytes at 3840x2160,
+  line pitch 5120) matches the NV12_BPP10_UBWC layout: Y metadata, Y,
+  UV metadata, UV. No other 10-bit format is offered: this driver has no
+  P010.
+- `V4L2_CID_MIN_BUFFERS_FOR_CAPTURE` is not supported; any capture count
+  asked for is granted. `VIDIOC_EXPBUF` exports capture buffers as dmabufs.
+- Decode speed, 10-bit into Q10C: 248 fps at 4K. A drain with STOP ends
+  with an empty buffer flagged LAST.
+- Zink accepts EGL dmabuf imports with the Qualcomm compressed modifier
+  only for RGB formats (AB30, AB24 and others), not for NV12 or P010.
+  Importing Q10C planes as AB30, AB24, AR24 or GR32 with that modifier
+  succeeds, but only the tiles the decoder left uncompressed come out
+  right: the GPU decompresses TP10 differently. So no GPU path reads
+  Q10C either, and **HEVC Main10 cannot be decoded in hardware on this
+  kernel and Mesa**. It would take P010 output in the Iris driver, or TP10
+  UBWC sampling in Turnip.
+- GStreamer on the device has no V4L2 plugin; there was nothing to learn
+  from it.
 
-So the default stays `auto-safe`, which is software on this device.
+### The end-of-file hang (fixed)
 
-| Clip, all muted | Decoder | Drops | A/V sync max | CPU (100% = one core) |
-|---|---|---|---|---|
-| hevc10-4k, 170 s looped, 120 Hz | software | 0 | 1.5 ms | 174% |
-| hevc10-4k, 40 s | v4l2m2m-copy (picture wrong) | 0 | 0.6 ms | 14% |
-| HEVC 8-bit 4K, 60 s looped | software | 0 | - | 66% |
-| HEVC 8-bit 4K, until it stopped at the end | v4l2m2m-copy | 113 at the end | - | 9% |
-| h264-1080p, 40 s | software | 0 | 0.7 ms | 27% |
-| h264-1080p, 40 s | v4l2m2m-copy | 0 | 1.1 ms | 12% |
-| av1-1080p (10-bit), 12 s | software | 0 | 0.6 ms | 40% |
-| Jellyfin film, HEVC Main10 3840x1600, 90 s streamed | software | 0 | 2.9 ms | not taken |
+FFmpeg 7.1's V4L2 decoder wrapper has no flush callback. At the end of a
+file mpv flushes the decoder (and it does on every seek). The wrapper
+stayed in its draining state while the driver had stopped, and capture
+buffers mpv released went back to the driver, so the next receive waited
+in `poll()` with no timeout: playback never reached EOF and quitting hung
+behind it. libavcodec also calls the wrapper again after it has returned
+EOF. The patches add a flush (restart the bitstream queue; after a
+finished drain send `V4L2_DEC_CMD_START`, since cycling the capture queue
+there leaves Iris returning nothing), return EOF at once after the drain,
+and bound every wait to 2 s (a drain that does not end finishes, a
+decoder that returns nothing fails the decode and mpv goes to software).
+The patched library plays to EOF, loops, seeks before and after the end,
+and quits in under half a second, headless and in XR.
 
-Ways forward for hardware decode, cheapest first: find why mpv starves the
-V4L2 decoder at the drain (the render warning points at mpv's frame
-queue); ask for P010 (or Qualcomm's 10-bit format) for Main10 streams,
-which needs an FFmpeg patch if the driver offers it; or decode with
-FFmpeg directly and hand mpv frames.
+Two more faults turned up on the way. When mpv closes the decoder while it
+still holds a decoded frame (as on every fallback to software), the last
+release logged through a freed codec context and crashed. And some HEVC
+Main10 streams crash the Iris firmware outright (`received system error
+of type 0x5000003` in the kernel log), SteamOS's own FFmpeg 8 included;
+the driver reloads the firmware and the decoder comes back as a new
+`/dev/videoN`, while `/dev/video-dec0` keeps pointing at the old one. Poll
+then reports an error at once instead of timing out. The patches fail the
+decode in both cases. A firmware crash also seems to upset SteamVR: an app
+in XR at the time crashed inside `xrEndFrame` twice.
+
+### Policy
+
+The default `hwdec` on the device is `v4l2m2m-copy,auto-safe` when a V4L2
+decoder is found (the `/dev/video-dec0` link, or a video4linux device
+named as a decoder), see `video/decode_policy.h` and `architecture.md`.
+
+- 8-bit HEVC and H.264 decode in hardware.
+- Streams the server says have more than 8 bits go straight to software:
+  the hardware cannot give a usable 10-bit picture, and trying can crash
+  the firmware.
+- A 10-bit local file (the bit depth is not known before decoding) tries
+  the hardware, finds no usable capture format at the source change, fails
+  three times within 0.1 s, and mpv restarts it in software from the first
+  packet: the picture starts about 0.3 to 0.8 s after load, with no error
+  shown.
+- AV1 has no V4L2 decoder; mpv's Vulkan attempt fails at once and dav1d
+  decodes it.
+- Any codec and bit depth that fails starts in software for the rest of
+  the session. `--hwdec` or `video.hwdec` turns the policy off.
+
+### Measurements (tested)
+
+In XR with the patched build, muted, process CPU over the window shown
+(100% = one core). The headset was not worn, so the session stayed at
+SYNCHRONIZED and the runtime ran 120 Hz (72 Hz in one stream run). No run
+logged `mpv_render_context_render() not being called or stuck`.
+
+| Clip | Decoder | Run | Drops | A/V sync max | CPU |
+|---|---|---|---|---|---|
+| HEVC 8-bit 4K, 20 s | v4l2m2m-copy | 9 passes (loop), a seek, EOF, quit | 0 | 0 (no audio) | 18% over 160 s |
+| h264-1080p, 60 s | v4l2m2m-copy | 3 passes, a seek, EOF, quit | 0 | 42 ms (one frame, at a seek or loop) | 16% over 160 s |
+| hevc10-4k (Main10), 60 s | software after fallback | 3 passes, a seek, EOF, quit | 0 | - | 182% over 160 s |
+| Jellyfin film, HEVC Main10 HDR10 3840x1600, streamed | software (server bit depth) | 2 min, a seek | 0 | 2.0 to 2.9 ms | 181% over 120 s |
+| av1-1080p (10-bit), 20 s | dav1d | 4 passes, a seek, EOF, quit | 0 | - | 48% over 60 s |
+
+The same clips in software before: HEVC 8-bit 4K 66%, h264-1080p 27%.
+Quit took under 0.5 s after the script's last step in every run. Frames
+captured headless through the same libmpv, libavcodec and GL path are
+clean for 8-bit HEVC in hardware and for Main10 after the fallback.
+
+So for HEVC Main10, most of a real library, the CPU cost stays where it
+was (about 1.8 cores). Hardware Main10 needs P010 output from the Iris
+driver or TP10 UBWC sampling in Turnip; neither is in this SteamOS.
+
 
 ## Measurements still to take
 
@@ -164,8 +238,8 @@ FFmpeg directly and hand mpv frames.
 
 ## Checks that need a person in the headset
 
-1. **Buttons.** Each hand alone: trigger selects, squeeze grabs the screen,
-   stick scrolls, stick click (tap plays or pauses, hold recenters), right
+1. **Buttons.** Each hand alone: trigger selects (press and drag scrolls),
+   squeeze grabs the screen, stick moves focus, stick click (tap plays or pauses, hold recenters), right
    A accepts, right B and left bumper go back, right Menu and left View
    open the controls (hold: peek), right bumper peeks, left d-pad moves
    focus.

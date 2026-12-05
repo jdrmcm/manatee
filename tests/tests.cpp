@@ -197,6 +197,33 @@ static void testFocus() {
   CHECK(ui::findNeighbor(r, 4, Dir::Right) == -1);
   CHECK(ui::findNeighbor(r, 7, Dir::Right) == -1);  // no diagonal jump to audio
   CHECK(ui::findNeighbor(r, 5, Dir::Left) == -1);
+  // Staggered keyboard rows: down from z lands on the wide space bar right
+  // under it, not on the narrower key whose center is nearer.
+  std::vector<Rect> k = {
+      {513, 700, 76, 68},   // 0 z
+      {320, 778, 183, 68},  // 1 &123
+      {513, 778, 893, 68},  // 2 space
+  };
+  CHECK(ui::findNeighbor(k, 0, Dir::Down) == 2);
+  CHECK(ui::findNeighbor(k, 2, Dir::Up) == 0);
+}
+
+// Finger scrolling: give past an end while dragging, coasting after, and
+// always settling inside.
+static void testDragScroll() {
+  ui::Smoothed s{0, 0.1f};
+  ui::DragScroll d;
+  d.begin(s);
+  d.drag(s, -500, 1000);
+  CHECK(s.value < 0 && s.value > -ui::DragScroll::kGive);  // soft limit
+  d.release(s, 0, 1000);
+  for (int i = 0; i < 120; ++i) d.step(s, 1 / 60.f, 1000), s.step(1 / 60.f);
+  CHECK(near(s.value, 0, 1));
+  d.begin(s);
+  d.drag(s, 300, 1000);
+  d.release(s, 2000, 1000);  // fling forward
+  for (int i = 0; i < 240; ++i) d.step(s, 1 / 60.f, 1000), s.step(1 / 60.f);
+  CHECK(s.value > 900 && s.value <= 1000.5f);
 }
 
 static void testJellyfinMapping() {
@@ -977,9 +1004,12 @@ static void testInputAndPlaybackRules() {
   CHECK(deepProfile("Main 10") && deepProfile("High 10") && deepProfile("Profile 2"));
   CHECK(!deepProfile("Main") && !deepProfile("High") && !deepProfile("Profile 0"));
   CHECK(eightBitFormat("nv12") && !eightBitFormat("yuv420p10") && !eightBitFormat("p010"));
+  CHECK(deepFormat("yuv420p10") && deepFormat("p010") && !deepFormat("nv12") && !deepFormat("yuv420p"));
   DecodePolicy pol;
-  pol.recordFailure(DecodePolicy::key("hevc", "Main 10"));
-  CHECK(pol.failed("hevc/Main 10") && !pol.failed(DecodePolicy::key("hevc", "Main")));
+  pol.recordFailure(DecodePolicy::key("hevc", true));
+  CHECK(pol.failed("hevc/deep") && !pol.failed(DecodePolicy::key("hevc", false)));
+  DecodePolicy v4l2("v4l2m2m-copy,auto-safe");
+  CHECK(v4l2.failed("hevc/deep") && !v4l2.failed("hevc/8-bit") && !DecodePolicy("auto-safe").failed("hevc/deep"));
 
   std::vector<Chapter> ch{{0, "Opening Credits"}, {90, "Part A"}, {1300, "Ending"}, {1390, "Preview"}};
   CHECK(near(float(upNextLead(ch, 1420, 30)), 120));
@@ -997,6 +1027,7 @@ int main() {
   testRecenter();
   testConfig();
   testFocus();
+  testDragScroll();
   testJellyfinMapping();
   testRepositoryCache();
   testVirtualList();

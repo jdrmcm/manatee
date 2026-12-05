@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- matinee: a lit cinema screen over a row of seats. The PNGs next to
+       this file come from it: rsvg-convert -w N -h N matinee.svg -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23262C"/>
+      <stop offset="1" stop-color="#101215"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F7C978"/>
+      <stop offset="1" stop-color="#E9A040"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.5">
+      <stop offset="0" stop-color="#F2B45A" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#F2B45A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <ellipse cx="128" cy="110" rx="118" ry="86" fill="url(#glow)"/>
+  <!-- Curved screen: top and bottom edges bow toward the viewer. -->
+  <path d="M40 62 Q128 46 216 62 L216 150 Q128 136 40 150 Z" fill="url(#screen)"/>
+  <path d="M112 78 L152 100 L112 122 Z" fill="#15171B"/>
+  <!-- Seats -->
+  <g fill="#3A3F48">
+    <rect x="36" y="172" width="50" height="40" rx="12"/>
+    <rect x="103" y="172" width="50" height="40" rx="12"/>
+    <rect x="170" y="172" width="50" height="40" rx="12"/>
+  </g>
+</svg>

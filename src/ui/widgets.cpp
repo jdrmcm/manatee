@@ -541,9 +541,12 @@ Vec2 ScrollList::adjustMeasured(Vec2 size) {
 }
 
 void ScrollList::afterArrange() {
-  float maxScroll = std::max(0.f, contentHeight_ - frame.h);
-  scroll.target = clampf(scroll.target, 0, maxScroll);
-  scroll.value = clampf(scroll.value, 0, maxScroll);
+  float maxScroll = this->maxScroll();
+  // A finger drag may pull past the ends for a moment; the target never
+  // stays there.
+  float give = DragScroll::kGive;
+  if (!drag_.dragging) scroll.target = clampf(scroll.target, 0, maxScroll);
+  scroll.value = clampf(scroll.value, -give, maxScroll + give);
   float dy = -std::round(scroll.value);
   if (dy == 0) return;
   // Shift every descendant; frames stay absolute so hit tests work.
@@ -567,6 +570,7 @@ void ScrollList::scrollTo(Node* child) {
     if (bottom + margin > t + frame.h) t = bottom + margin - frame.h;
   }
   t = clampf(t, 0, std::max(0.f, contentHeight_ - frame.h));
+  drag_.stop();
   if (t != scroll.target) {
     scroll.set(t);
     invalidateLayout();
@@ -589,13 +593,20 @@ void ScrollList::revealChild(Node* d) {
 bool ScrollList::scrollBy(Vec2 delta) {
   float maxScroll = std::max(0.f, contentHeight_ - frame.h);
   if (maxScroll <= 0) return false;
+  drag_.stop();
   scroll.set(clampf(scroll.target + delta.y, 0, maxScroll));
   invalidateLayout();
   return true;
 }
 
+void ScrollList::dragScroll(float d) {
+  drag_.drag(scroll, d, maxScroll());
+  invalidateLayout();
+}
+
 bool ScrollList::animateSelf(float dt) {
-  if (scroll.step(dt)) {
+  bool coasting = drag_.step(scroll, dt, maxScroll());
+  if (scroll.step(dt) || coasting) {
     invalidateLayout();
     return true;
   }

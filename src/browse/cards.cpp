@@ -243,6 +243,9 @@ void Card::drawSelf(Painter& p) {
   if (hasItem_ && item_.request.status != media::RequestStatus::None && !item_.user.played)
     drawRequestBadge(p, {r.right() - 24 * grow, r.y + 24 * grow}, 17 * grow, item_.request);
   if (f > 0.001f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.focus.withAlpha(f));
+  // Hover (the ray): a thinner, fainter ring than focus, no lift.
+  if (float hv = h * (1 - f); hv > 0.001f)
+    p.stroke(r.inset(-4 * grow), radius + 4 * grow, 2.5f, th.focus.withAlpha(0.5f * hv));
 
   // Title and subtitle.
   if (!title_.empty() || !subtitle_.empty()) {

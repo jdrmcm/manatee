@@ -30,7 +30,8 @@ class FocusManager : public NodeObserver {
   }
   void setScopes(std::vector<FocusScope> scopes) { scopes_ = std::move(scopes); }
   Node* focused() const { return focused_; }
-  void setFocus(Node* n);
+  // `reveal`: scroll it into view (stick and keys). Pointer clicks do not.
+  void setFocus(Node* n, bool reveal = true);
   // Moves focus. Returns false if there is nowhere to go.
   bool move(Dir d);
   // Drops focus if the node went away or got hidden.

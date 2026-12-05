@@ -15,7 +15,7 @@ namespace mt {
 struct Track {
   int64_t id = 0;
   std::string type;  // "audio", "sub", "video"
-  std::string title, lang, codec;
+  std::string title, lang, codec, profile;
   int channels = 0;
   bool selected = false;
   bool external = false;
@@ -65,6 +65,9 @@ struct LoadOptions {
   // Embedded subtitle language to prefer ("eng"), or subtitles off.
   std::string subtitleLanguage;
   bool subtitlesOff = false;
+  // Bits per sample of the video, from the server; 0 unknown. Lets the
+  // decode policy pick software before mpv reads the stream.
+  int videoBitDepth = 0;
 };
 
 struct VideoOptions {

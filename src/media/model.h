@@ -43,6 +43,7 @@ struct MediaStream {
   std::string codec, language, title, videoRange;
   bool external = false, isDefault = false, forced = false;
   int width = 0, height = 0, channels = 0;
+  int bitDepth = 0;  // video: bits per sample, 0 unknown
 };
 
 struct MediaSource {

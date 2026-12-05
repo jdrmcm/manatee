@@ -62,8 +62,8 @@ Every loop iteration, in both front ends:
 4. The front end shows the `SceneFrame`:
    - XR: each `Layer` becomes a quad or cylinder composition layer; the
      projection layer holds the environment and any layer the runtime cannot
-     show (`inProjection`); rays, cursors and handles go into a second
-     projection layer with alpha on top.
+     show (`inProjection`). Rays, cursors and corner handles go out last, as
+     small quad layers (see Overlay in XR).
    - Desktop: `SceneRenderer` draws the same layers as meshes from a virtual
      head, then the overlay, then encodes to sRGB for the window.
 5. `App::presented` tells mpv a frame reached the display.
@@ -174,9 +174,8 @@ The UI is built to carry the later library browser, not just the player bar.
   once; each panel maps into a shared plane (screen-local meters). Explicit
   `navNext` links override geometry. A modal scope (the track picker) keeps
   focus inside until it closes.
-- Pointers: `PointerRouter` per pointer gives hover, press, drag and click,
-  and hovering moves focus, so ray and stick never disagree about what is
-  selected.
+- Pointers: `PointerRouter` per pointer gives hover, press, click and
+  finger scrolling (see Pointer model).
 - Panel size in the world follows the screen distance so UI keeps the same
   angular size (26 px per degree).
 
@@ -219,19 +218,70 @@ two buttons, Back and Menu. Tap and hold come from `TapHold`
 
 Hands have pinch (select) and grasp (grab) only. While a hand is tracked, a
 small dock with Back and Menu shows under the lower left corner of the
-screen. Pinching a partly visible card focuses it and scrolls it into view,
-so rows and pages move without a wheel.
+screen; it shows only for a hand the runtime tracks (a pointer with the
+hand interaction profile and a valid aim pose), never for controllers.
+Pinch and drag scrolls like the trigger.
 
 In plane mode controller rays tilt up 30 degrees about the controller's
 own X axis, so a hand resting in the lap points at the screen. Controller
 and hand rays go through a 1 euro filter (`RayFilter`): steady when the
 hand is still, no lag when it moves.
 
-A stick on the hand whose ray is on the library scrolls what is under the
-ray (1400 px/s at full tilt) while the cursor shows; once the cursor has
-faded (1.6 s without moving the ray) the same stick moves focus. A ray
-resting on the screen therefore does not take the stick away from someone
-navigating by stick alone.
+### Pointer model
+
+The stick and d-pad are the main way around: they always move focus, with
+or without a ray, and the view scrolls to keep focus in sight.
+
+The ray points; it never scrolls anything by itself and never moves focus
+by hovering:
+
+- Hover: the item under the ray shows a hover state (a faint fill on
+  buttons and keys, a thin ring on cards), apart from focus (solid white).
+  Nothing moves. Hover goes when the cursor fades (1.6 s without moving).
+- Click: a trigger press and release that turns less than 1.5 degrees.
+  It focuses the item (without scrolling) and activates it.
+- Drag: a press that turns further is a drag and never clicks. It scrolls
+  the deepest list under the press point that scrolls along the axis of
+  the first movement (rows sideways, pages and grids up and down), one to
+  one with the hit point like a finger on a touch screen, with up to
+  140 px of give past an end. On release the list coasts at the speed of
+  the last moments (falling to 37% in 0.33 s) and eases back inside if it
+  ran past an end (`ui::DragScroll`). Panels (the track picker) work the
+  same way.
+- Widgets that take drags themselves (the scrub bar, `wantsDrag`) get
+  the press and its moves directly: a press seeks there, a drag scrubs.
+  Corner handles resize on press and drag; select-drag on the picture
+  moves the screen during playback.
+- Stick after ray: the first directional step after the ray moved starts
+  from the item under the ray (focus jumps there, then moves), else from
+  the focused item.
+- A controller trigger pointed at nothing accepts the focused item.
+
+The wheel still scrolls what is under the mouse.
+
+### Corner handles
+
+Brackets just outside the corners fade in (0.2 s, eased) while a pointer
+moves on the screen or drags it, and out after it rests. The corner under
+the ray eases to the accent colour and grows from its outer corner, so it
+does not shift. The corner keeps its hot state until the ray leaves a zone
+a third larger (no flicker for a shaking hand on the edge). A resize hits
+the surface as it was at the press, so a curved screen's radius (which
+can follow its width) does not feed back into the resize.
+
+### Overlay in XR
+
+The XR compositor draws layers in the order submitted. Rays, cursors and
+handles used to go into a second projection layer, which panels and the
+screen (quad and cylinder layers) covered on the headset. Now
+`overlayCards` (`scene/overlay_cards.*`) turns each overlay shape into a
+card: a quad in the world holding the shape (a ray turned about its axis
+to face the point between the eyes; a cursor on the surface; the two arms
+of a corner handle together). The XR front end draws the cards into cells
+of one 512 px texture each frame they show and submits them as quad
+layers after all others: on top, at their true depth in both eyes. Rays
+and cursors come before handles, and cards past the runtime's layer limit
+(16 on the Steam Frame) are left out, handles first.
 
 ## Panels
 
@@ -310,8 +360,22 @@ opens the page. Play/pause on a focused card plays it directly.
 - `ImageSlot` / `Image`: artwork from the texture cache, crop to fill or
   fit, fade-in when it arrives (none if it was already in memory).
 - `Keyboard`, `Key`, `TextField` (`ui/keyboard.*`): keys are focusable
-  nodes, so stick and ray both work. URL layout has `http://`, `https://`
-  and `:8096` keys. A desktop keyboard types into the field too.
+  nodes, so stick and ray both work. One QWERTY layout everywhere, as on
+  the SteamOS keyboard: number row with Backspace at its right, letter
+  rows staggered by the widths of Tab, Caps and Shift, Enter (Next or
+  Done, in the accent colour) right of the home row, Shift on both sides
+  (one character; Caps locks), and a bottom row of the symbols page key,
+  a wide space bar and Clear. Shift turns the number row into `!@#...`;
+  the symbols page puts more symbols on the same keys. Shortcuts for the
+  field (`http://`, `https://`, `:8096` or `:5055`) sit in a strip above
+  the number row, so no key moves. Focus moves down to the key under the
+  current one's center (`findNeighbor` scores the sideways distance to
+  the candidate's span). A desktop keyboard types into the field too.
+
+  SteamVR's own keyboard is not used: SteamVR 2.19 lists no OpenXR text
+  input extension (its OpenXR runtime has none in its extension list), and
+  its keyboard is only reachable through OpenVR's `IVROverlay`, which would
+  mean a second connection to the runtime next to the OpenXR session.
 - `NodeObserver`: focus and pointer routers drop pointers to nodes as they
   are destroyed, since virtual lists destroy nodes while scrolling.
 - `Painter::gradient` for backdrop shading (hard edged so bands tile).
@@ -319,10 +383,9 @@ opens the page. Play/pause on a focused card plays it directly.
 ### Input on the browser
 
 Stick and keys move focus geometrically across the page; rows scroll to
-keep focus in view. The ray hit on the screen maps to browser pixels:
-hovering a card focuses it, a click activates it, the wheel scrolls what is
-under the pointer. Dragging the background still moves the screen; corners
-still resize it.
+keep focus in view. The ray hit on the screen maps to browser pixels and
+follows the pointer model below. Squeeze moves the screen; corners resize
+it; a drag where nothing scrolls either way (the sign-in page) moves it too.
 
 ## Data
 
@@ -400,6 +463,12 @@ a direct play URL (`/Videos/{id}/stream?static=true&mediaSourceId=...`):
 the original file, no transcode. The auth header goes to mpv as
 `http-header-fields` (set as a node list, since the value has commas).
 External subtitle streams are added with `sub-add` once the file opens.
+Network streams get a deep read-ahead (`cache=yes`, 768 MiB ahead and
+96 MiB behind: about 75 s of an 80 Mbit/s file) and FFmpeg's reconnect
+options (`reconnect_streamed`, `reconnect_on_network_error`, up to 8 s
+between tries, `network-timeout=20`), so a short drop is covered from the
+cache while the stream reconnects at the same byte. Local files keep
+150 MiB.
 Playback resumes from the server's resume point unless the item is nearly
 done; Start over plays from 0.
 
@@ -778,8 +847,9 @@ Orientation-only placement (plane mode, or position bad for 3 s outside
 it) pins the head to one point: the offset follows whatever position the
 runtime reports, so the screen stays at the same distance and height from
 the eyes while the head turns freely. Position good again for 5 s ends the
-fallback quietly. While the fallback is on, a small plane badge shows under
-the lower right corner of the screen; selecting it turns plane mode on.
+fallback quietly. While the fallback is on, a plane badge (84 px, larger
+than the other round buttons) shows under the lower right corner of the
+screen; selecting it turns plane mode on.
 There is no message and no error wall.
 
 The compositor draws world-locked layers from its own latest head pose.
@@ -929,5 +999,3 @@ one when they differ.
 
 - Seerr's CSRF option (off by default) is not handled: with it on, POSTs
   would be refused.
-- Hands scroll by focusing partly visible items; there is no pinch-drag
-  scroll.

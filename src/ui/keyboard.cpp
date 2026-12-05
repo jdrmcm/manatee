@@ -1,12 +1,13 @@
 #include "ui/keyboard.h"
 
 #include <cctype>
+#include <cstring>
 #include <cmath>
 
 namespace mt::ui {
 
 namespace {
-constexpr float kKey = 76, kKeyH = 68, kGap = 10;
+constexpr float kKeyH = 68, kGap = 10;
 }
 
 Key::Key(std::string label, Icon icon, float w, float h) : label_(std::move(label)), icon_(icon) {
@@ -52,95 +53,128 @@ void Key::drawSelf(Painter& p) {
   }
 }
 
-Keyboard::Keyboard(Layout layout) {
+Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit) {
   axis = Axis::Column;
-  gap = kGap;
-  align = Align::Center;
-  const char* rows[4];
-  if (layout == Layout::Url) {
-    rows[0] = "1234567890";
-    rows[1] = "qwertyuiop";
-    rows[2] = "asdfghjkl:";
-    rows[3] = "zxcvbnm.-/";
-  } else if (layout == Layout::Key) {
-    rows[0] = "1234567890";
-    rows[1] = "qwertyuiop";
-    rows[2] = "asdfghjkl=";
-    rows[3] = "zxcvbnm+/-";
-  } else {
-    rows[0] = "1234567890";
-    rows[1] = "qwertyuiop";
-    rows[2] = "asdfghjkl'";
-    rows[3] = "zxcvbnm,.-";
-  }
-  for (int r = 0; r < 4; ++r) {
-    Node* row = add<Node>();
-    row->axis = Axis::Row;
-    row->gap = kGap;
-    for (const char* c = rows[r]; *c; ++c) {
-      std::string s(1, *c);
-      Key* k = row->add<Key>(s, Icon::None, kKey, kKeyH);
-      if (*c >= 'a' && *c <= 'z') {
-        letters_.push_back(k);
-        // Letters type what they show (upper case while shift is on).
-        k->onActivate = [this, k] { if (onText) onText(k->label()); };
-      } else {
-        k->onActivate = [this, s] { if (onText) onText(s); };
-      }
-      if (!first_) first_ = k;
-      if (r == 0) topRow_.push_back(k);
+  const float g = unit >= 80 ? kGap : 8;
+  const float h = unit >= 80 ? kKeyH : 62;
+  gap = g;
+  align = Align::Start;
+  auto width = [&](float units) { return units * unit - g; };
+  auto newRow = [&] {
+    Node* r = add<Node>();
+    r->axis = Axis::Row;
+    r->gap = g;
+    return r;
+  };
+  bool top = true;
+  if (!shortcuts.empty()) {
+    Node* strip = newRow();
+    for (const std::string& t : shortcuts) {
+      Key* k = strip->add<Key>(t, Icon::None, width(t.size() > 5 ? 2.25f : 1.75f), h);
+      k->onActivate = [this, t] { if (onText) onText(t); };
+      topRow_.push_back(k);
     }
+    top = false;
   }
-  Node* row = add<Node>();
-  row->axis = Axis::Row;
-  row->gap = kGap;
-  auto special = [&](const std::string& label, Icon icon, int units, std::function<void()> fn) {
-    float w = kKey * units + kGap * (units - 1);
-    Key* k = row->add<Key>(label, icon, w, kKeyH);
+  // Character keys: what they type, with Shift, and on the symbols page.
+  auto chars = [&](Node* row, const char* normal, const char* shifted, const std::vector<const char*>& symbol,
+                   float units = 1) {
+    size_t n = std::strlen(normal);
+    for (size_t i = 0; i < n; ++i) {
+      CharKey c;
+      c.normal = std::string(1, normal[i]);
+      c.shifted = std::string(1, shifted[i]);
+      c.symbol = i < symbol.size() ? symbol[i] : c.shifted;
+      c.key = row->add<Key>(c.normal, Icon::None, width(units), h);
+      size_t index = chars_.size();
+      c.key->onActivate = [this, index] { type(chars_[index]); };
+      chars_.push_back(c);
+      if (!first_) first_ = c.key;
+      if (top) topRow_.push_back(c.key);
+    }
+  };
+  auto special = [&](Node* row, const std::string& label, Icon icon, float units, std::function<void()> fn) {
+    Key* k = row->add<Key>(label, icon, width(units), h);
     k->onActivate = std::move(fn);
     return k;
   };
-  if (layout == Layout::Url) {
-    special("http://", Icon::None, 2, [this] { if (onText) onText("http://"); });
-    special("https://", Icon::None, 2, [this] { if (onText) onText("https://"); });
-    special(":8096", Icon::None, 2, [this] { if (onText) onText(":8096"); });
-    special("", Icon::Erase, 2, [this] { if (onErase) onErase(); });
-    Key* d = special("Next", Icon::None, 2, [this] { if (onDone) onDone(); });
-    d->accent = true;
-    done_ = d;
-  } else if (layout == Layout::Key) {
-    shiftKey_ = special("Shift", Icon::Up, 2, [this] { setShift(!shift_); });
-    special("", Icon::Erase, 2, [this] { if (onErase) onErase(); });
-    special("Clear", Icon::None, 2, [this] { if (onClear) onClear(); });
-    special("", Icon::Space, 2, [this] { if (onText) onText(" "); });
-    Key* d = special("Next", Icon::None, 2, [this] { if (onDone) onDone(); });
-    d->accent = true;
-    done_ = d;
-  } else {
-    special("", Icon::Space, 4, [this] { if (onText) onText(" "); });
-    special("", Icon::Erase, 2, [this] { if (onErase) onErase(); });
-    special("Clear", Icon::None, 2, [this] { if (onClear) onClear(); });
-    Key* d = special("Done", Icon::None, 2, [this] { if (onDone) onDone(); });
-    d->accent = true;
-    done_ = d;
+
+  Node* r0 = newRow();
+  chars(r0, "1234567890-=", "!@#$%^&*()_+", {"~", "`", "|", "\\", "{", "}", "[", "]", "<", ">", "_", "+"});
+  Key* bksp = special(r0, "", Icon::Erase, 3.0f, [this] { if (onErase) onErase(); });
+  if (top) topRow_.push_back(bksp);
+
+  // The letter rows step right as on a real keyboard: Tab's width before q,
+  // Caps before a, Shift before z.
+  Node* r1 = newRow();
+  Node* tabGap = r1->add<Node>();
+  tabGap->width = width(1.5f);
+  tabGap->height = h;
+  chars(r1, "qwertyuiop[]", "QWERTYUIOP{}",
+        {"\xE2\x82\xAC", "\xC2\xA3", "\xC2\xA5", "\xC2\xA2", "\xC2\xB0", "\xC2\xA7", "\xC2\xB6", "\xC2\xA9", "\xC2\xAE",
+         "\xE2\x84\xA2", "\xC2\xAB", "\xC2\xBB"});
+  chars(r1, "\\", "|", {"\xC2\xA6"}, 1.5f);
+
+  Node* r2 = newRow();
+  caps_key_ = special(r2, "Caps", Icon::None, 1.75f, [this] {
+    caps_ = !caps_;
+    shift_ = false;
+    relabel();
+  });
+  chars(r2, "asdfghjkl;'", "ASDFGHJKL:\"",
+        {"\xC2\xBF", "\xC2\xA1", "\xE2\x80\xA6", "\xC2\xB7", "\xC2\xB1", "\xC3\x97", "\xC3\xB7", "\xE2\x80\xA2",
+         "\xC2\xB5", ":", "\""});
+  done_ = special(r2, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); });
+  static_cast<Key*>(done_)->accent = true;
+
+  Node* r3 = newRow();
+  auto toggleShift = [this] {
+    if (caps_) {
+      caps_ = false;
+      shift_ = false;
+    } else {
+      shift_ = !shift_;
+    }
+    relabel();
+  };
+  shiftL_ = special(r3, "", Icon::Up, 2.25f, toggleShift);
+  chars(r3, "zxcvbnm,./", "ZXCVBNM<>?", {"\xC2\xBC", "\xC2\xBD", "\xC2\xBE", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3",
+                                         "\xE2\x80\xB0", ",", ".", "?"});
+  shiftR_ = special(r3, "", Icon::Up, 2.75f, toggleShift);
+
+  Node* r4 = newRow();
+  page_ = special(r4, "&123", Icon::None, 2.25f, [this] {
+    symbols_ = !symbols_;
+    relabel();
+  });
+  special(r4, "", Icon::Space, 10.5f, [this] { if (onText) onText(" "); });
+  special(r4, "Clear", Icon::None, 2.25f, [this] { if (onClear) onClear(); });
+  if (!first_) first_ = chars_.front().key;
+}
+
+void Keyboard::type(const CharKey& k) {
+  if (!onText) return;
+  onText(symbols_ ? k.symbol : shifted() ? k.shifted : k.normal);
+  // Shift lasts one character; Caps stays.
+  if (shift_) {
+    shift_ = false;
+    relabel();
   }
+}
+
+void Keyboard::relabel() {
+  for (auto& c : chars_) c.key->setLabel(symbols_ ? c.symbol : shifted() ? c.shifted : c.normal);
+  for (Key* k : {shiftL_, shiftR_}) {
+    k->selected = shifted() && !symbols_;
+    k->invalidate();
+  }
+  caps_key_->selected = caps_;
+  caps_key_->invalidate();
+  page_->setLabel(symbols_ ? "ABC" : "&123");
 }
 
 void Keyboard::setUpTarget(Node* n) {
   for (Key* k : topRow_) k->navNext[int(Dir::Up)] = n;
-}
-
-void Keyboard::setShift(bool on) {
-  shift_ = on;
-  if (shiftKey_) {
-    shiftKey_->selected = on;
-    shiftKey_->invalidate();
-  }
-  for (Key* k : letters_) {
-    std::string l = k->label();
-    l[0] = char(on ? std::toupper(static_cast<unsigned char>(l[0])) : std::tolower(static_cast<unsigned char>(l[0])));
-    k->setLabel(l);
-  }
 }
 
 TextField::TextField(std::string placeholder) : placeholder_(std::move(placeholder)) {}

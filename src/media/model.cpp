@@ -13,7 +13,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ImageRef, itemId, kind, tag, ind
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(UserState, played, position, playedPercent, unplayedCount, favorite)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Person, id, name, role, type, image)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaStream, index, type, codec, language, title, videoRange,
-                                                external, isDefault, forced, width, height, channels)
+                                                external, isDefault, forced, width, height, channels, bitDepth)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaSource, id, container, size, bitrate, directPlay, streams)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrickplayInfo, mediaSourceId, width, height, tileColumns, tileRows,
                                                 count, interval)

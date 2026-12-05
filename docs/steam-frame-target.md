@@ -61,7 +61,8 @@ Notes:
 |---|---|---|
 | Decoder hardware | Reported | Qualcomm video block, exposed on the SteamOS host as a V4L2 memory-to-memory node `/dev/video-dec0` (Iris driver). HEVC Main and Main10 decode in hardware worked in a modified container. [mixed-news][decode] |
 | Android apps (Lepton) | Reported | The stock Lepton container does not pass the decoder through. Valve tracks the work item. [mixed-news][decode] |
-| Native Linux apps | Tested | The `video` group can open `/dev/video-dec0` (`iris_driver`). It takes H.264, HEVC and VP9. FFmpeg's `h264_v4l2m2m` and `hevc_v4l2m2m` work for 8-bit; HEVC Main10 comes out as broken NV12. Inside mpv the decoder also hangs at the end of a file. Details in `steam-frame-deploy.md`. |
+| Native Linux apps | Tested | The `video` group can open `/dev/video-dec0` (`iris_driver`). It takes H.264, HEVC and VP9. 8-bit HEVC and H.264 play in hardware in matinee (patched libavcodec, `v4l2m2m-copy`) at 16 to 18% of a core. Details in `steam-frame-deploy.md`. |
+| 10-bit output | Tested: none usable | For a 10-bit stream the decoder lists only Q10C (UBWC-compressed TP10). NV12 is accepted but gets clipped 10-bit values; there is no P010. Mesa (Zink, Turnip) cannot sample Q10C. HEVC Main10 therefore decodes in software (about 1.8 cores at 4K). Some Main10 streams crash the decoder firmware. |
 | Vulkan Video | Tested: no | Turnip does not offer `VK_KHR_video_decode_queue`. |
 | VA-API | Unknown | Not expected on Qualcomm. |
 | AV1 | Tested: no hardware | The decoder node lists no AV1. Software (dav1d) plays 1080p 10-bit at 40% of one core. |
@@ -71,13 +72,13 @@ Notes:
 GL plus libmpv is not ruled out:
 
 1. The runtime takes an EGL GL/GLES context (`XR_MNDX_egl_enable`), so the libmpv OpenGL render API can draw straight into OpenXR swapchain images.
-2. Hardware decode would go through V4L2 M2M: FFmpeg's `hevc_v4l2m2m` and friends, selected in mpv with `hwdec=v4l2m2m-copy` (copies frames to system memory, then uploads) or a DRM PRIME path (`hwdec=drm`) that imports dmabufs as EGL images. Whether the zero-copy import works under Zink is unknown and has to be tested on the device. The copy path costs bandwidth but should work if the node is reachable.
+2. Hardware decode goes through V4L2 M2M: FFmpeg's `hevc_v4l2m2m` and friends, selected in mpv with `hwdec=v4l2m2m-copy` (tested: works for 8-bit with the patched libavcodec). Capture buffers export as dmabufs, and Zink imports dmabufs, but mpv's zero-copy DRM path is for stateless decoders, so the copy path is what runs.
 3. If GL turns out too slow or broken on Zink, the fallback is a Vulkan renderer with libplacebo, or GL rendering into images shared with a Vulkan swapchain. The code keeps the graphics binding (`src/platform/xr/graphics_binding.h`) and the video backend (`src/video/video_backend.h`) behind small interfaces so either can change without touching the screen, UI or input code.
 
 Things to test first on a device:
 
 - `xrGetOpenGLESGraphicsRequirementsKHR` / EGL binding succeeds and the GL version reported (tested: yes, GL and GLES).
-- mpv with `hwdec=v4l2m2m-copy` on a 4K HEVC Main10 file (tested: wrong picture).
+- mpv with `hwdec=v4l2m2m-copy` on a 4K HEVC Main10 file (tested: wrong picture with stock FFmpeg; the decoder has no usable 10-bit output, and matinee now falls back to software).
 - mpv with `hwdec=drm` (tested: the bundled mpv says `Unsupported hwdec: drm`, and `drm-copy` the same; its DRM path is for stateless decoders, and Iris is stateful).
 - Whether `XR_VALVE_frame_controller_interaction` is listed by the device runtime (tested: yes).
 - Refresh rates offered by `XR_FB_display_refresh_rate` (tested: one rate at a time, 120 or 72 Hz).

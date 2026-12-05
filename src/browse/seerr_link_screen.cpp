@@ -68,7 +68,7 @@ class LinkSeerrScreen : public Screen {
     link_->onActivate = [this] { submit(); };
     skip_ = buttons->add<ActionButton>(Icon::None, "Skip", ActionButton::Kind::Secondary);
     skip_->onActivate = [this] { b_.back(); };
-    urlKb_ = formStep_->add<Keyboard>(Keyboard::Layout::Url);
+    urlKb_ = formStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":5055"});
     keyKb_ = formStep_->add<Keyboard>(Keyboard::Layout::Key);
     for (Keyboard* kb : {urlKb_, keyKb_}) {
       kb->onText = [this](const std::string& s) { field_->insert(s); };

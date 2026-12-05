@@ -4,6 +4,9 @@
 // feeds the result to the app and renders from where the runtime would.
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include "scene/tracking.h"
 
 namespace mt {
@@ -30,6 +33,9 @@ class TrackingSim {
   // The vehicle turns `degrees` over `seconds`: the reported yaw drifts.
   void turn(float degrees, double seconds, double now);
   void clear() { *this = TrackingSim{}; }
+  // A script `fault` command: drift, jump, snap, lost, nan, turn, clear.
+  // False if the kind is unknown.
+  bool command(const std::vector<std::string>& args, double now);
 
  private:
   Vec3 offset_, driftRate_;

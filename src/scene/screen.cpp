@@ -190,15 +190,19 @@ void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const
 void ScreenManipulator::beginResize(const ScreenPlacement& p, const ScreenGeometry& g, int corner, Vec2 hitLocal) {
   mode_ = Mode::Resize;
   corner_ = corner;
+  // Hits stay on the surface as it was at the press: a curved screen's
+  // radius can follow its width, and hitting the resized surface would
+  // feed the resize back into itself.
+  geom0_ = g;
   half0_ = {g.width * 0.5f, g.height * 0.5f};
   float sx = (corner == 1 || corner == 2) ? 1.f : -1.f;
   float sy = (corner == 0 || corner == 1) ? 1.f : -1.f;
   grabDelta_ = {hitLocal.x - sx * half0_.x, hitLocal.y - sy * half0_.y};
 }
 
-void ScreenManipulator::updateResize(ScreenPlacement& p, const ScreenGeometry& g, const Ray& ray) {
+void ScreenManipulator::updateResize(ScreenPlacement& p, const ScreenGeometry&, const Ray& ray) {
   if (mode_ != Mode::Resize) return;
-  auto h = g.hit(ray, 1e6f);
+  auto h = geom0_.hit(ray, 1e6f);
   if (!h) return;
   float sx = (corner_ == 1 || corner_ == 2) ? 1.f : -1.f;
   float sy = (corner_ == 0 || corner_ == 1) ? 1.f : -1.f;

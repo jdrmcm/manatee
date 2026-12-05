@@ -3,6 +3,8 @@
 // is steady without lagging (a 1 euro filter on its direction).
 #pragma once
 
+#include <cstdint>
+
 #include "core/math.h"
 
 namespace mt {
@@ -39,5 +41,9 @@ class RayFilter {
 // Tilts a ray up about the controller's own X axis (or the world's, if
 // that is unknown), so a hand resting low can still point at the screen.
 Vec3 tiltRay(Vec3 dir, Vec3 right, float degreesUp);
+
+// Turns `dir` by a random angle of up to `degrees` (scripts: a shaky hand).
+// `state` holds the random generator.
+Vec3 shake(Vec3 dir, float degrees, uint32_t& state);
 
 }  // namespace mt

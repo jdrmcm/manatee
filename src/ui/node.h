@@ -97,8 +97,18 @@ class Node {
   virtual void activate() { if (onActivate) onActivate(); }
   // Focus moved to `descendant`: scroll it into view (scrolling containers).
   virtual void revealChild(Node* descendant) {}
-  // Pointer scroll over this node (wheel, stick); true if consumed.
+  // Pointer scroll over this node (wheel); true if consumed.
   virtual bool scrollBy(Vec2 delta) { return false; }
+  // Finger scrolling (press and drag): true if this node scrolls along the
+  // axis and has room to. A drag sends `dragScroll` deltas in scroll
+  // pixels, then `endDragScroll` with the release speed (px/s).
+  virtual bool canScroll(bool horizontal) const { return false; }
+  virtual void beginDragScroll() {}
+  virtual void dragScroll(float delta) {}
+  virtual void endDragScroll(float velocity) {}
+  // True for widgets that take a press and its drag themselves (the scrub
+  // bar): no click slop, no list scrolling.
+  virtual bool wantsDrag() const { return false; }
 
   virtual void draw(Painter& p);
   // Hooks for containers that clamp their size or shift children (scrolling).
@@ -126,6 +136,8 @@ void arrange(Node& n, Rect r);
 void layout(Node& root, Rect bounds, FontSystem& fonts);
 // Deepest shown, enabled, focusable node whose frame contains p.
 Node* hitTest(Node& root, Vec2 p);
+// Deepest shown node at p that can scroll along the axis (finger drags).
+Node* scrollerAt(Node& root, Vec2 p, bool horizontal);
 void collectFocusable(Node& root, std::vector<Node*>& out);
 
 }  // namespace mt::ui

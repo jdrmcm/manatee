@@ -128,11 +128,17 @@ void VirtualList::syncBuilt() {
   if (changed) invalidateLayout();
 }
 
+float VirtualList::maxScroll() const {
+  float lead = horizontal() ? padding.l + padding.r : padding.t + padding.b;
+  return std::max(0.f, contentLength() + lead - viewLength());
+}
+
 void VirtualList::afterArrange() {
-  float maxScroll = std::max(0.f, contentLength() + (horizontal() ? padding.l + padding.r : padding.t + padding.b) -
-                                      viewLength());
-  scroll.target = clampf(scroll.target, 0, maxScroll);
-  scroll.value = clampf(scroll.value, 0, maxScroll);
+  float maxScroll = this->maxScroll();
+  // A finger drag may pull past the ends for a moment; the target never
+  // stays there.
+  if (!drag_.dragging) scroll.target = clampf(scroll.target, 0, maxScroll);
+  scroll.value = clampf(scroll.value, -DragScroll::kGive, maxScroll + DragScroll::kGive);
   float s = std::round(scroll.value);
   for (auto& b : built_) {
     Rect r = itemRect(b.index);
@@ -145,7 +151,8 @@ void VirtualList::afterArrange() {
 }
 
 bool VirtualList::animateSelf(float dt) {
-  bool moving = scroll.step(dt);
+  bool coasting = drag_.step(scroll, dt, maxScroll());
+  bool moving = scroll.step(dt) || coasting;
   syncBuilt();
   if (moving) invalidateLayout();
   return moving;
@@ -176,6 +183,7 @@ void VirtualList::scrollToIndex(int index, bool snap) {
   if (pos + size - t > view - revealMargin) t = pos + size - (view - revealMargin);
   float maxScroll = std::max(0.f, contentLength() + lead + (horizontal() ? padding.r : padding.b) - view);
   t = clampf(t, 0, maxScroll);
+  drag_.stop();
   scroll.set(t);
   if (snap) scroll.snap(t);
   invalidateLayout();
@@ -196,9 +204,16 @@ bool VirtualList::scrollBy(Vec2 delta) {
   float lead = horizontal() ? padding.l + padding.r : padding.t + padding.b;
   float maxScroll = std::max(0.f, contentLength() + lead - viewLength());
   if (maxScroll <= 0) return false;
+  drag_.stop();
   scroll.set(clampf(scroll.target + d, 0, maxScroll));
   invalidateLayout();
   return true;
+}
+
+void VirtualList::dragScroll(float d) {
+  drag_.drag(scroll, d, maxScroll());
+  syncBuilt();
+  invalidateLayout();
 }
 
 }  // namespace mt::ui

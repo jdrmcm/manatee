@@ -179,6 +179,13 @@ Node* hitTest(Node& n, Vec2 p) {
   return (n.focusable && n.enabled) ? &n : nullptr;
 }
 
+Node* scrollerAt(Node& n, Vec2 p, bool horizontal) {
+  if (!n.visible || !n.frame.contains(p)) return nullptr;
+  for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
+    if (Node* s = scrollerAt(**it, p, horizontal)) return s;
+  return n.canScroll(horizontal) ? &n : nullptr;
+}
+
 void collectFocusable(Node& n, std::vector<Node*>& out) {
   if (!n.visible) return;
   if (n.focusable && n.enabled) out.push_back(&n);

@@ -82,6 +82,7 @@ add_library(matinee_core STATIC
   src/ui/panel.cpp
   src/video/mpv_backend.cpp
   src/scene/screen.cpp
+  src/scene/overlay_cards.cpp
   src/scene/tracking.cpp
   src/input/gestures.cpp
   src/input/tracking_sim.cpp

@@ -56,4 +56,19 @@ TrackingSim::Out TrackingSim::apply(const Pose& clean, double now) {
   return o;
 }
 
+bool TrackingSim::command(const std::vector<std::string>& a, double t) {
+  if (a.empty()) return false;
+  auto f = [&](size_t i, float d = 0) { return i < a.size() ? std::stof(a[i]) : d; };
+  const std::string& k = a[0];
+  if (k == "drift") drift({f(1), f(2), f(3)}, f(4, 5), t);
+  else if (k == "jump") jump({f(1), f(2), f(3)});
+  else if (k == "snap") snap();
+  else if (k == "lost") lose(f(1, 2), t);
+  else if (k == "nan") nans(f(1, 0.5f), t);
+  else if (k == "turn") turn(f(1, 30), f(2, 10), t);
+  else if (k == "clear") clear();
+  else return false;
+  return true;
+}
+
 }  // namespace mt

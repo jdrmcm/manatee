@@ -60,6 +60,9 @@ struct OverlayShape {
   Color color;
   Vec3 a, b;      // ray endpoints
   float width = 0;
+  // Shapes with the same group (>= 0) share one compositor layer in XR (the
+  // two arms of a corner handle); they must share an orientation.
+  int group = -1;
 };
 
 enum class Environment { Void, Cinema, Passthrough };

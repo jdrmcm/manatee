@@ -3,7 +3,11 @@ V4L2 decoders: flush, and do not wait after the drain has ended.
 The wrapper had no flush callback. mpv flushes at the end of a file and
 on every seek; the driver stayed stopped after the drain, the wrapper
 stayed in draining mode, and the next receive waited in poll() for good
-(the end-of-file hang, and quit then hanging behind it). Also:
+(the end-of-file hang, and quit then hanging behind it). The flush stops
+and restarts the bitstream queue; after a finished drain it sends
+V4L2_DEC_CMD_START (cycling the capture queue there leaves iris returning
+nothing), otherwise it cycles the capture queue to drop stale pictures.
+Also:
 - libavcodec calls receive_frame again after it returned EOF; return EOF
   at once instead of waiting on a decoder that has finished.
 - A drain with nothing sent since the last flush returns EOF at once:
@@ -70,7 +74,7 @@ stayed in draining mode, and the next receive waited in poll() for good
  
      if (!s->draining) {
          ret = v4l2_try_start(avctx);
-@@ -218,6 +229,46 @@
+@@ -218,6 +229,52 @@
      return v4l2_prepare_decoder(s);
  }
  
@@ -96,9 +100,15 @@ stayed in draining mode, and the next receive waited in poll() for good
 +        ff_v4l2_context_set_status(output, VIDIOC_STREAMON);
 +    }
 +
-+    /* Drop decoded pictures not yet returned and leave the stopped state.
-+     * Buffers the caller still holds go back when it releases them. */
-+    if (capture->streamon && capture->buffers) {
++    if (s->draining) {
++        /* Leave the stopped state of a drain. Cycling the capture queue
++         * instead leaves iris returning nothing. */
++        struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_START };
++        if (ioctl(s->fd, VIDIOC_DECODER_CMD, &cmd))
++            av_log(avctx, AV_LOG_WARNING, "V4L2_DEC_CMD_START failed\n");
++    } else if (capture->streamon && capture->buffers) {
++        /* Drop decoded pictures not yet returned. Buffers the caller still
++         * holds go back when it releases them. */
 +        ff_v4l2_context_set_status(capture, VIDIOC_STREAMOFF);
 +        ff_v4l2_context_set_status(capture, VIDIOC_STREAMON);
 +        for (i = 0; i < capture->num_buffers; i++) {
@@ -117,7 +127,7 @@ stayed in draining mode, and the next receive waited in poll() for good
  static av_cold int v4l2_decode_close(AVCodecContext *avctx)
  {
      return ff_v4l2_m2m_codec_end(avctx->priv_data);
-@@ -253,6 +304,7 @@
+@@ -253,6 +310,7 @@
          .init           = v4l2_decode_init, \
          FF_CODEC_RECEIVE_FRAME_CB(v4l2_receive_frame), \
          .close          = v4l2_decode_close, \

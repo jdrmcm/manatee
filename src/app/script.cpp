@@ -1,5 +1,7 @@
 #include "app/script.h"
 
+#include "ui/keyboard.h"
+
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -283,6 +285,19 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       host.scriptPointerSource(!c.args.empty() && c.args[0] == "hand" ? PointerSource::Hand : PointerSource::Mouse);
     } else if (c.op == "pstick") {
       host.scriptPointerStick(f(0), f(1));
+    } else if (c.op == "jitter") {
+      host.scriptJitter(f(0, 0));
+    } else if (c.op == "focus") {
+      // FOCUS x y w h [label]: the focused node in its panel's pixels.
+      ui::Node* n = app.focus().focused();
+      if (!n) {
+        std::printf("FOCUS none\n");
+      } else {
+        auto* k = dynamic_cast<ui::Key*>(n);
+        std::printf("FOCUS %.0f %.0f %.0f %.0f %s\n", n->frame.x, n->frame.y, n->frame.w, n->frame.h,
+                    k ? k->label().c_str() : "");
+      }
+      std::fflush(stdout);
     } else if (c.op == "rss") {
       std::ifstream st("/proc/self/status");
       std::string line;

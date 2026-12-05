@@ -34,7 +34,13 @@ int findNeighbor(const std::vector<Rect>& rects, int current, Dir d) {
     // Outside the beam of the current item, only take items within ~22
     // degrees of the direction, so focus does not jump diagonally.
     if (overlapGap > 0 && ortho > primary * 0.4f) continue;
-    float score = std::max(gap, 0.f) + primary * 0.1f + overlapGap * 4.0f + ortho * 0.25f;
+    // Sideways distance from the current center to the candidate's span: a
+    // key right below the center wins over a nearer-centered one beside it
+    // (staggered keyboard rows, a wide space bar).
+    float spanLo = horizontal ? b.y : b.x, spanHi = horizontal ? b.bottom() : b.right();
+    float c = horizontal ? ac.y : ac.x;
+    float side = c < spanLo ? spanLo - c : c > spanHi ? c - spanHi : 0.f;
+    float score = std::max(gap, 0.f) + primary * 0.1f + overlapGap * 4.0f + side * 0.25f + ortho * 0.02f;
     if (score < bestScore) {
       bestScore = score;
       best = i;
@@ -61,12 +67,13 @@ std::vector<FocusManager::Candidate> FocusManager::candidates() const {
   return out;
 }
 
-void FocusManager::setFocus(Node* n) {
+void FocusManager::setFocus(Node* n, bool reveal) {
   if (n == focused_) return;
   if (focused_) focused_->setFocused(false);
   focused_ = n;
   if (!focused_) return;
   focused_->setFocused(true);
+  if (!reveal) return;
   for (Node* p = focused_->parent; p; p = p->parent) p->revealChild(focused_);
 }
 
