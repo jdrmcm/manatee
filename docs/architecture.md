@@ -128,6 +128,12 @@ is there, else `auto-safe` (`video/decode_policy.h`). The policy:
   software.
 - If the hardware hands over 8-bit pictures for a 10-bit profile, the file
   is moved to software at once.
+- If the hardware fails in the middle of a file, mpv's software decoder
+  starts at the next packet and has no reference pictures until the next
+  keyframe: H.264 freezes, HEVC shows broken pictures. The app then seeks
+  (exact) to where the first error came, so software decodes again from
+  the keyframe before it. Playback pauses at the same position for the
+  time that takes.
 
 The aarch64 bundle carries libavcodec rebuilt from the FFmpeg release
 Debian ships, with the V4L2 fixes in `patches/ffmpeg/` (each patch says
@@ -135,7 +141,10 @@ what it fixes): capture formats come from the driver's list, the decoder
 can be flushed (end of file, seek), no wait is unbounded, capture buffers
 are made after the stream's format is known, pictures the driver fails go
 back to it, HDR10 transfer and metadata reach the frames, 10-bit pictures
-come out as P010, and an HEVC keyframe keeps its own parameter sets.
+come out as P010, an HEVC keyframe keeps its own parameter sets, and frames
+carry the visible size from the driver's compose rectangle, not the padded
+one. `MATINEE_V4L2_FAIL_AFTER=N` makes the decoder fail after N frames, for
+testing the move to software.
 
 ### 10-bit on the Steam Frame
 

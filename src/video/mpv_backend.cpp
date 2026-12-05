@@ -85,6 +85,8 @@ struct MpvBackend::Impl {
   int loadDepth = 0;     // LoadOptions::videoBitDepth
   int hwErrors = 0;
   bool hwDropped = false;  // this file was moved to software
+  bool hwShown = false;    // the hardware gave pictures for this file
+  double hwFailPos = -1;   // position at the first hardware error
 };
 
 MpvBackend::MpvBackend() : d_(std::make_unique<Impl>()) {}
@@ -254,6 +256,8 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   d_->loadDepth = extra.videoBitDepth;
   d_->hwErrors = 0;
   d_->hwDropped = false;
+  d_->hwShown = false;
+  d_->hwFailPos = -1;
   // Track choice for this file: off, a preferred language, or mpv's own.
   setAsync(d_->mpv, "slang", extra.subtitleLanguage);
   setAsync(d_->mpv, "sid", extra.subtitlesOff ? "no" : "auto");
@@ -364,7 +368,19 @@ static void checkDecoder(MpvBackend::Impl* d) {
     d->videoDeep = true;
     if (!d->videoCodec.empty()) d->videoKey = DecodePolicy::key(d->videoCodec, true);
   }
+  if (!st.hwdec.empty() && st.hwdec != "no") d->hwShown = true;
   if (d->hwErrors > 0 && st.hwdec == "no") {
+    // Failed in the middle of the file: the software decoder starts at the
+    // next packet and shows nothing (H.264) or broken pictures (HEVC) until
+    // the next keyframe, which can be seconds away. Decode again from the
+    // keyframe before the failure, as an exact seek does.
+    if (d->hwShown && d->hwFailPos >= 0) {
+      std::string t = std::to_string(d->hwFailPos);
+      const char* cmd[] = {"seek", t.c_str(), "absolute+exact", nullptr};
+      mpv_command_async(d->mpv, 0, cmd);
+      LOGI("hardware decoding failed at %.2f s: decoding again from there in software", d->hwFailPos);
+      d->hwShown = false;
+    }
     if (!d->videoKey.empty()) dropHardware(d, "failed", false);  // else wait until the depth is known
   }
   else if (!st.hwdec.empty() && st.hwdec != "no" && d->videoDeep &&
@@ -436,8 +452,9 @@ void MpvBackend::poll() {
         auto* msg = static_cast<mpv_event_log_message*>(ev->data);
         std::string text = msg->text;
         if (!text.empty() && text.back() == '\n') text.pop_back();
-        if (std::strcmp(msg->prefix, "vd") == 0 && text.find("(hardware decoding)") != std::string::npos)
-          d_->hwErrors++;
+        if (std::strcmp(msg->prefix, "vd") == 0 && text.find("(hardware decoding)") != std::string::npos) {
+          if (d_->hwErrors++ == 0) d_->hwFailPos = s.position;
+        }
         LOGW("mpv %s: %s", msg->prefix, text.c_str());
         break;
       }

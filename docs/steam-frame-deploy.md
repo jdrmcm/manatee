@@ -221,6 +221,51 @@ are then exact with nothing dropped. Patch 0008 stays as a guard: pictures
 the driver flags as failed go back to it instead of out as grey, and 720
 in a row fail the decode so mpv goes to software.
 
+### Picture size (found and fixed)
+
+Iris pads decoded pictures and reports the padded size as the capture
+format: 1920x1088 for 1080p (H.264 and HEVC, 8 and 10-bit), 1920x832 for
+8-bit 1920x804, 1920x816 for 10-bit 1920x804, 3840x2176 for 8-bit 2160p.
+3840x1600 and 10-bit 2160p are not padded. FFmpeg passed the padded size
+on, so mpv showed the padding under the picture (dark green rows for
+1920x804) and took the screen shape from it: aspect 1.765 instead of 1.778
+for 1080p, 2.31 instead of 2.39 for 1920x804. The pixels themselves were
+right and square, so nothing was stretched, but the picture sat in a frame
+of the wrong shape.
+
+The driver gives the visible part as the compose rectangle of the capture
+queue (1920x1080, 1920x804). Patch 0010 reads it at each source change and
+puts it on the frames as crop fields, which libavcodec applies. Checked on
+the device with 1080p H.264, 8 and 10-bit HEVC, 1920x804 in all three,
+3840x1600 8 and 10-bit, and 3840x2160 8 and 10-bit:
+
+- Decoder against software, every frame of the first 100: same size, no
+  sample different in the visible area.
+- Through mpv, headless, for the 1080p and 1920x804 clips and 10-bit
+  3840x1600, hardware against software at the same paused frame:
+  `video-params` 1920x1080, 1920x804 or 3840x1600 with the same aspect as
+  software, the picture on the same rows, 66 to 72 dB PSNR (max difference
+  2 to 4 of 255, mpv's upload). Before the fix 15 to 19 dB for the padded
+  ones.
+- In XR the app's STATS line shows `size=1920x1080` for 1080p in hardware.
+
+### Failure in the middle of a file (found and fixed)
+
+When the hardware fails mid-file (a firmware crash does that; patch 0011
+adds `MATINEE_V4L2_FAIL_AFTER=N` to force it after N frames), mpv moves to
+software within 0.1 s but starts the new decoder at the next packet, with
+no reference pictures. Until the next keyframe, which can be 10 s away,
+H.264 froze (5.3 s on the test clip) and HEVC showed broken pictures. The
+app now seeks, exact, to the position of the first error, so software
+decodes again from the keyframe before it. In XR, failing at 4.8 s of
+1080p H.264, 8-bit HEVC and 10-bit HEVC, the position held for 0.4 to 0.6 s
+and went on from 4.8 s with no drops, and a capture after it shows a clean
+picture. The worst case is a failure just before a keyframe in a 4K 10-bit
+file with 10 s keyframe intervals: software then decodes 10 s of 4K to get
+back, and the picture held for about 3 s (failure at 9.8 s of hevc10-4k).
+No error shows in the app in any case, and the rest of the session starts
+that codec and depth in software.
+
 ### The end-of-file hang (fixed)
 
 FFmpeg 7.1's V4L2 decoder wrapper has no flush callback. At the end of a
@@ -266,7 +311,9 @@ named as a decoder), see `video/decode_policy.h` and `architecture.md`.
 - AV1 has no V4L2 decoder; mpv's Vulkan attempt fails at once and dav1d
   decodes it.
 - Any codec and bit depth that fails starts in software for the rest of
-  the session. `--hwdec` or `video.hwdec` turns the policy off.
+  the session. A failure in the middle of a file goes on in software from
+  the same position (see above). `--hwdec` or `video.hwdec` turns the
+  policy off.
 
 ### Measurements (tested)
 
@@ -286,13 +333,16 @@ logged `mpv_render_context_render() not being called or stuck`.
 | hevc10-4k, same script | software (`--hwdec no`) | as above | 0 | 0.6 ms | 199% over 130 s |
 | hdr10-4k (Main10 HDR10), 20 s | v4l2m2m-copy, Q10C converted | 8 seeks back to the start, EOF, quit | 0 | 1.0 ms | 19% over 135 s |
 | Jellyfin film, HEVC Main10 HDR10 3840x1600, streamed | v4l2m2m-copy, Q10C converted | 80 s from the start, seek to 60 min, 85 s | 0 | 6.1 ms | 23% over 160 s |
+| HEVC Main10 1080p24, 10 Mbit/s, grain, 4 min | v4l2m2m-copy, Q10C converted, 1920x1080 | 200 s | 0 | 0.7 ms | 16% over 196 s |
+| same | software (`--hwdec no`) | 200 s | 0 | 0.6 ms | 65% over 196 s |
 
 The same clips in software before: HEVC 8-bit 4K 66%, h264-1080p 27%.
 Quit took under 0.5 s after the script's last step in every run. Frames
 captured headless through the same libmpv, libavcodec and GL path are
 clean for 8-bit HEVC in hardware and for Main10 after the fallback.
 
-The Q10C rows ran at 72 Hz. So HEVC Main10, most of a real library, now
+The Q10C rows and the 1080p Main10 rows ran at 72 Hz; the converter took
+2.56 ms of GPU time a 1080p picture on average (4973 pictures). So HEVC Main10, most of a real library, now
 costs about a fifth of a core instead of two, the same as 8-bit. The
 conversion itself takes 1.5 to 4.5 ms of GPU time a picture.
 

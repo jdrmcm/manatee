@@ -1,0 +1,77 @@
+V4L2 decoders: MATINEE_V4L2_FAIL_AFTER=N fails the decode after N frames.
+
+For tests only: it makes the decoder fail in the middle of a file the way
+a firmware crash does, so that the player's move to software can be
+checked. Unset, nothing changes.
+
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -75,6 +75,10 @@
+     int stream_width, stream_height;
+     struct v4l2_rect visible;
+ 
++    /* MATINEE_V4L2_FAIL_AFTER: fail after this many frames (tests), and
++     * the frames returned so far */
++    int fail_after, frames_out;
++
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+     void *q10c;
+ 
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <linux/videodev2.h>
++#include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
+@@ -223,6 +224,20 @@
+     }
+ }
+ 
++/* Takes a decoded frame. With MATINEE_V4L2_FAIL_AFTER=N set, the decode
++ * fails after N frames, as when the firmware crashes, so that a player's
++ * fallback can be tested. */
++static int v4l2_dequeue(AVCodecContext *avctx, V4L2m2mContext *s, AVFrame *frame, int timeout)
++{
++    int ret = ff_v4l2_context_dequeue_frame(&s->capture, frame, timeout);
++
++    if (!ret && s->fail_after > 0 && ++s->frames_out >= s->fail_after) {
++        av_log(avctx, AV_LOG_ERROR, "failing after %d frames (MATINEE_V4L2_FAIL_AFTER)\n", s->frames_out);
++        s->failed = 1;
++    }
++    return ret;
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -241,7 +256,7 @@
+         ret = ff_decode_get_packet(avctx, &s->buf_pkt);
+         if (ret < 0) {
+             if (ret == AVERROR(EAGAIN))
+-                return ff_v4l2_context_dequeue_frame(capture, frame, 0);
++                return v4l2_dequeue(avctx, s, frame, 0);
+             else if (ret != AVERROR_EOF)
+                 return ret;
+             /* Nothing sent since a flush: a drain would never finish on
+@@ -278,7 +293,7 @@
+     }
+ 
+ dequeue:
+-    return ff_v4l2_context_dequeue_frame(capture, frame, 2000);
++    return v4l2_dequeue(avctx, s, frame, 2000);
+ fail:
+     av_packet_unref(&s->buf_pkt);
+     return ret;
+@@ -306,6 +321,8 @@
+     output->width = capture->width = avctx->coded_width;
+     s->stream_width = avctx->width;
+     s->stream_height = avctx->height;
++    if (getenv("MATINEE_V4L2_FAIL_AFTER"))
++        s->fail_after = atoi(getenv("MATINEE_V4L2_FAIL_AFTER"));
+ 
+     output->av_codec_id = avctx->codec_id;
+     output->av_pix_fmt  = AV_PIX_FMT_NONE;

@@ -1,0 +1,117 @@
+V4L2 decoders: frames carry the visible size, not the padded one.
+
+Iris (Steam Frame) pads decoded pictures: 1920x1088 for 1080p, 1920x832
+for an 8-bit 1920x804 stream, 1920x816 for a 10-bit one, 3840x2176 for
+8-bit 2160p. The wrapper gave frames and the codec context that padded
+size, so players showed the padding rows under the picture (dark green
+for 1920x804) and took the frame shape from it (aspect 1.765 instead of
+1.778 for 1080p, 2.31 instead of 2.39 for 1920x804).
+
+At each source change, read the visible part from the compose rectangle
+of the capture queue (the V4L2 decoder interface puts it there), or use
+the stream's own size when the driver gives none and it fits. Frames get
+it as crop fields, which libavcodec applies, and the codec context gets
+it as its size, with the padded size as the coded size.
+
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -70,6 +70,11 @@
+     /* pictures in a row the driver flagged as failed */
+     int failed_pictures;
+ 
++    /* the stream's own size from the caller, and the visible part of the
++     * decoded pictures (decoders may pad them) */
++    int stream_width, stream_height;
++    struct v4l2_rect visible;
++
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+     void *q10c;
+ 
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -102,6 +102,32 @@
+     return ret;
+ }
+ 
++/* The visible part of the pictures. Iris pads them (1920x1088 for 1080p,
++ * 1920x832 for 1920x804) and gives the visible part as the compose
++ * rectangle of the capture queue, as the V4L2 decoder interface asks.
++ * Without one, the stream's own size when it fits. */
++static void v4l2_get_visible(V4L2m2mContext *s, struct v4l2_format *fmt)
++{
++    unsigned int w = v4l2_get_width(fmt), h = v4l2_get_height(fmt);
++    struct v4l2_selection sel = { 0 };
++    struct v4l2_rect r = { 0, 0, w, h };
++
++    sel.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    sel.target = V4L2_SEL_TGT_COMPOSE;
++    if (!ioctl(s->fd, VIDIOC_G_SELECTION, &sel) && sel.r.width && sel.r.height &&
++        sel.r.left >= 0 && sel.r.top >= 0 &&
++        sel.r.left + sel.r.width <= w && sel.r.top + sel.r.height <= h)
++        r = sel.r;
++    else if (s->stream_width > 0 && s->stream_height > 0 &&
++             s->stream_width <= w && s->stream_height <= h) {
++        r.width = s->stream_width;
++        r.height = s->stream_height;
++    }
++    s->visible = r;
++    av_log(s->avctx, AV_LOG_VERBOSE, "capture %ux%u, visible %ux%u at %d,%d\n",
++           w, h, r.width, r.height, r.left, r.top);
++}
++
+ static inline int v4l2_type_supported(V4L2Context *ctx)
+ {
+     return ctx->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
+@@ -202,6 +228,8 @@
+         return 0;
+     }
+ 
++    v4l2_get_visible(s, &cap_fmt);
++
+     /* The capture buffers were made in v4l2_try_start, before the driver
+      * had settled the stream's format, so the format read then can be stale
+      * even when the size is right. Resuming a 10-bit stream on 8-bit buffers
+@@ -225,8 +253,11 @@
+ 
+     s->reinit = 1;
+ 
+-    if (s->avctx)
+-        ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
++    if (s->avctx) {
++        ret = ff_set_dimensions(s->avctx, s->visible.width, s->visible.height);
++        s->avctx->coded_width = s->capture.width;
++        s->avctx->coded_height = s->capture.height;
++    }
+     if (ret < 0)
+         av_log(logger(ctx), AV_LOG_WARNING, "update avcodec height and width\n");
+ 
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -465,6 +465,16 @@
+     frame->width = avbuf->context->width;
+     frame->sample_aspect_ratio = avbuf->context->sample_aspect_ratio;
+ 
++    /* only the visible part: the decoder may pad the picture */
++    if (s->visible.width && s->visible.height &&
++        s->visible.left + s->visible.width <= frame->width &&
++        s->visible.top + s->visible.height <= frame->height) {
++        frame->crop_left   = s->visible.left;
++        frame->crop_top    = s->visible.top;
++        frame->crop_right  = frame->width - s->visible.left - s->visible.width;
++        frame->crop_bottom = frame->height - s->visible.top - s->visible.height;
++    }
++
+     /* 3. report errors upstream */
+     if (avbuf->buf.flags & V4L2_BUF_FLAG_ERROR) {
+         av_log(logger(avbuf), AV_LOG_ERROR, "%s: driver decode error\n", avbuf->context->name);
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -304,6 +304,8 @@
+      */
+     output->height = capture->height = avctx->coded_height;
+     output->width = capture->width = avctx->coded_width;
++    s->stream_width = avctx->width;
++    s->stream_height = avctx->height;
+ 
+     output->av_codec_id = avctx->codec_id;
+     output->av_pix_fmt  = AV_PIX_FMT_NONE;
