@@ -1,17 +1,21 @@
 #include "media/library_repository.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
 
 #include "core/log.h"
 #include "media/jellyfin_api.h"
+#include "media/offline_store.h"
 #include "media/seerr_api.h"
+#include "media/tracks.h"
 
 namespace mt::media {
 
@@ -364,6 +368,24 @@ void LibraryRepository::syncPass() {
   for (auto& e : entries) ids.push_back(e.item.id);
   for (auto& m : downloads_->meta())
     if (m.kind == ItemKind::Series) ids.push_back(m.id);
+  // Downloads from before library ids were kept: look them up once.
+  std::set<std::string> missing;
+  for (auto& e : entries)
+    if (e.item.libraryId.empty()) missing.insert(jf::libraryKey(e.item));
+  for (const std::string& key : missing) {
+    if (!reached) break;
+    std::string lib;
+    if (!store_->get("libof/" + key, lib) || lib.empty()) {
+      net::Response res = send("GET", jf::ancestorsPath(key, s.userId), "");
+      if (!res.ok()) {
+        reached = res.status != 0;
+        continue;
+      }
+      lib = jf::parseLibraryId(json::parse(res.body, nullptr, false));
+      if (!lib.empty()) store_->put("libof/" + key, lib);
+    }
+    if (!lib.empty()) downloads_->setLibrary(key, lib);
+  }
   int refreshed = 0;
   for (size_t i = 0; reached && i < ids.size(); i += 50) {
     std::string list;
@@ -537,6 +559,40 @@ void LibraryRepository::genres(const std::string& libraryId, Callback<std::vecto
   src().genres(libraryId, guard<std::vector<std::string>>(cb));
 }
 
+TrackPrefs LibraryRepository::trackPrefs(const std::string& scope) const {
+  if (scope.empty() || !store_) return {};
+  return offline_store::loadTrackPrefs(*store_, scope);
+}
+
+void LibraryRepository::setTrackPrefs(const std::string& scope, const TrackPrefs& prefs) {
+  if (scope.empty() || !store_) return;
+  offline_store::saveTrackPrefs(*store_, scope, prefs);
+}
+
+void LibraryRepository::languages(const std::string& libraryId, Callback<LibraryLanguages> cb) {
+  // Offline: what the downloads from that library have.
+  if (offline_ || !online_) {
+    Result<LibraryLanguages> r;
+    r.ok = true;
+    for (auto& e : downloads_->entries()) {
+      if (e.item.libraryId != libraryId || e.item.sources.empty()) continue;
+      for (auto& st : e.item.sources[0].streams) {
+        std::string l = normLang(st.language);
+        auto& v = st.type == "Audio" ? r.value.audio : r.value.subtitles;
+        if (!l.empty() && (st.type == "Audio" || st.type == "Subtitle") &&
+            std::find(v.begin(), v.end(), l) == v.end())
+          v.push_back(l);
+      }
+    }
+    std::weak_ptr<bool> alive = alive_;
+    main_->post([alive, cb, r] {
+      if (auto a = alive.lock(); a && *a) cb(r);
+    });
+    return;
+  }
+  online_->languages(libraryId, guard<LibraryLanguages>(cb));
+}
+
 void LibraryRepository::search(const std::string& text, Callback<std::vector<SearchResult>> cb) {
   if (!canRequest()) return src().search(text, guard<std::vector<SearchResult>>(cb));
   // Library and Seerr in parallel. Library answers show as soon as they
@@ -586,7 +642,18 @@ void LibraryRepository::finishPlayable(Playable& p, bool fromServer) {
     LocalState l;
     if (states_->get(p.item.id, l) && l.dirty && !l.played && l.position > 10) p.startPosition = l.position;
   }
-  chooseSubtitles(p, prefs_);
+  // Audio and subtitles: the user's pick for this show or movie, else the
+  // library's default, else the server's preference.
+  if (p.item.libraryId.empty()) {
+    std::string key = jf::libraryKey(p.item);
+    if (store_) store_->get("libof/" + key, p.item.libraryId);
+    for (auto& m : downloads_->meta())
+      if (p.item.libraryId.empty() && m.id == key) p.item.libraryId = m.libraryId;
+  }
+  chooseTracks(p, prefs_, trackPrefs(libraryScope(p.item.libraryId)), trackPrefs(ownScope(p.item)));
+  LOGI("tracks: library %s, audio '%s', subtitles '%s'%s, external %d, off %d", p.item.libraryId.empty() ? "?" : "known",
+       p.audioLanguage.c_str(), p.subtitleTrack.c_str(), p.subtitleSigns ? " (signs)" : "", p.selectSubtitle,
+       p.subtitlesOff ? 1 : 0);
 }
 
 void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {

@@ -1,5 +1,7 @@
 #include "app/script.h"
 
+#include <cstdlib>
+
 #include "ui/keyboard.h"
 
 #include <cmath>
@@ -246,6 +248,11 @@ void ScriptRunner::step(double now, ScriptHost& host) {
                     t.selected ? ":selected" : "", t.lang.empty() ? "" : (":" + t.lang).c_str());
       std::printf(" position=%.1f duration=%.1f\n", st.position, st.duration);
       std::fflush(stdout);
+    } else if (c.op == "pick" && c.args.size() >= 2) {
+      // As if picked in the player's audio or subtitle list (0: subtitles off).
+      app.scriptPickTrack(c.args[0] == "audio", std::atoll(c.args[1].c_str()));
+    } else if (c.op == "picker" && !c.args.empty()) {
+      app.scriptOpenPicker(c.args[0] == "audio");
     } else if (c.op == "plane") {
       app.setPlaneMode(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "follow") {

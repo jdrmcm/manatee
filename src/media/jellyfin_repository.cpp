@@ -357,6 +357,30 @@ void JellyfinRepository::search(const std::string& text, Callback<std::vector<Se
   });
 }
 
+void JellyfinRepository::languages(const std::string& libraryId, Callback<LibraryLanguages> cb) {
+  cachedGet<LibraryLanguages>(
+      "langs/" + libraryId, jf::languagesPath(libraryId, session_.userId),
+      [](const std::string& body, LibraryLanguages& out) {
+        json j = parseJson(body);
+        if (j.is_discarded()) return false;
+        out = jf::parseLanguages(j);
+        return true;
+      },
+      cb);
+}
+
+std::string JellyfinRepository::libraryOf(const Item& item) {
+  std::string key = jf::libraryKey(item);
+  if (key.empty()) return {};
+  std::string lib;
+  if (store_ && store_->get("libof/" + key, lib) && !lib.empty()) return lib;
+  net::Response res = get(jf::ancestorsPath(key, session_.userId), 8000);
+  if (!res.ok()) return {};
+  lib = jf::parseLibraryId(parseJson(res.body));
+  if (store_ && !lib.empty()) store_->put("libof/" + key, lib);
+  return lib;
+}
+
 void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
   std::string id = item.id;
   pool_.post([this, id, cb] {
@@ -370,6 +394,7 @@ void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
       deliver<Playable>(cb, {Playable{}, false, false, true, res.ok() ? "no media" : "unreachable"});
       return;
     }
+    it.libraryId = libraryOf(it);
     if (store_) store_->put("item/" + id, serialize(it));
     const MediaSource& src = it.sources[0];
     Playable p;

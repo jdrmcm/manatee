@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "browse/browser.h"
 #include "ui/text.h"
@@ -242,6 +243,8 @@ void Card::drawSelf(Painter& p) {
   // request service have none.
   if (hasItem_ && item_.request.status != media::RequestStatus::None && !item_.user.played)
     drawRequestBadge(p, {r.right() - 24 * grow, r.y + 24 * grow}, 17 * grow, item_.request);
+  // The episode whose page this is: an accent ring, under focus.
+  if (marked_ && f < 0.999f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.accent.withAlpha(1 - f));
   if (f > 0.001f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.focus.withAlpha(f));
   // Hover (the ray): a thinner, fainter ring than focus, no lift.
   if (float hv = h * (1 - f); hv > 0.001f)
@@ -448,6 +451,15 @@ std::vector<MetaRow::Part> metaParts(const media::Item& it, bool withGenres) {
     if (it.status == "Continuing") y += " \xE2\x80\x93";
     else if (it.endDate.size() >= 4 && it.endDate.substr(0, 4) != y) y += "\xE2\x80\x93" + it.endDate.substr(0, 4);
     out.push_back({K::Text, y});
+  } else if (it.kind == ItemKind::Episode && it.premiereDate.size() >= 10) {
+    // Air date: "12 Mar 2021".
+    static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int y = std::atoi(it.premiereDate.c_str()), m = std::atoi(it.premiereDate.c_str() + 5),
+        d = std::atoi(it.premiereDate.c_str() + 8);
+    if (m >= 1 && m <= 12 && d >= 1)
+      out.push_back({K::Text, std::to_string(d) + " " + months[m - 1] + " " + std::to_string(y)});
+    else if (it.year)
+      out.push_back({K::Text, std::to_string(it.year)});
   } else if (it.year) {
     out.push_back({K::Text, std::to_string(it.year)});
   }

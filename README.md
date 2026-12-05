@@ -5,7 +5,8 @@ Jellyfin library on a screen you grab, resize and curve by hand, with
 TV-style pages and controls that stay out of the way. Movies and shows
 download to internal storage or a microSD card and play with no network,
 from the same pages. With Seerr linked, search, discovery rows and
-requests sit in the same pages as the library.
+requests sit in the same pages as the library. Each library can set a
+default audio and subtitle language (Japanese audio for anime, say).
 
 Plane mode keeps the screen steady when tracking drifts or drops out in a
 moving vehicle. The screen sits in a void, a small cinema, or the room

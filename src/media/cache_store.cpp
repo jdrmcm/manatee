@@ -77,6 +77,17 @@ bool CacheStore::open(const std::string& path) {
          "PRAGMA user_version=2;"
          "COMMIT;");
   }
+  if (version < 3) {
+    // Version 3: audio and subtitle choice per library, show and movie.
+    // Downloads gain their library id in the item JSON (filled in by the
+    // next sync for older rows).
+    exec(db_,
+         "BEGIN;"
+         "CREATE TABLE IF NOT EXISTS track_prefs(scope TEXT PRIMARY KEY, audio TEXT NOT NULL DEFAULT '',"
+         "  subtitles TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL);"
+         "PRAGMA user_version=3;"
+         "COMMIT;");
+  }
   return true;
 }
 

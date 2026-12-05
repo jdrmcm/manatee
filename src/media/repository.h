@@ -98,6 +98,13 @@ class Repository {
   // loss). Cheap; call every few seconds.
   virtual void savePosition(const Playable& p, double position) {}
 
+  // ---- Audio and subtitle choice (media/tracks.h), kept on this device
+  // per server. `scope` comes from libraryScope() or ownScope().
+  virtual TrackPrefs trackPrefs(const std::string& scope) const { return {}; }
+  virtual void setTrackPrefs(const std::string& scope, const TrackPrefs& prefs) {}
+  // Audio and subtitle languages found in a library, most common first.
+  virtual void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) {}
+
   // ---- Requests (Seerr). Repositories without a request service keep the
   // defaults. Titles not in the library have ids from requestItemId(), and
   // item(), seasons() and episodes() answer for them too.

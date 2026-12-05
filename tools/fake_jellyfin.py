@@ -21,12 +21,21 @@ a show with two seasons of two episodes (all playing FILE), and with
 artwork, an external subtitle, and user data that playback reports and
 POST /UserItems/{id}/UserData change (logged as USERDATA lines).
 
+With --anime (and --library) it also serves an Anime library: one show of
+three episodes playing a copy of FILE remuxed with English (default),
+Japanese and Japanese commentary audio and English signs (forced,
+default), English full and French subtitles. --seed marks some episodes
+watched or started, so Continue Watching and Next Up have episodes.
+Stream lists come from ffprobe of the served file, as a server's would.
+--sub-mode sets the user's subtitle mode (Always by default).
+
 Download tests:
     --rate KB      send streams at most KB kilobytes per second
     --drop-after B close each stream connection after B bytes
 
     python3 tools/fake_jellyfin.py [--port 8097] [--media FILE] [--tiles DIR]
-        [--library] [--big-mb N] [--rate KB] [--drop-after B] [--authorize-off]
+        [--library] [--anime] [--seed] [--sub-mode MODE] [--big-mb N] [--rate KB]
+        [--drop-after B] [--authorize-off]
 """
 import argparse
 import json
@@ -57,6 +66,10 @@ LIBRARY = {"Id": "000000000000000000000000000011b0", "Name": "Movies", "Type": "
            "CollectionType": "movies"}
 SHOWS = {"Id": "000000000000000000000000000011b1", "Name": "Shows", "Type": "CollectionFolder",
          "CollectionType": "tvshows"}
+ANIME = {"Id": "000000000000000000000000000011b2", "Name": "Anime", "Type": "CollectionFolder",
+         "CollectionType": "tvshows"}
+ANIME_ID = "00000000000000000000000000005e0b"
+ANIME_SEASON = "00000000000000000000000000005101"
 SUBTITLE = "1\n00:00:01,000 --> 00:00:04,000\nA test subtitle.\n\n2\n00:00:05,000 --> 00:00:09,000\nSecond line.\n"
 args = None
 lock = threading.Lock()
@@ -101,13 +114,68 @@ def user_data(item_id):
     return u
 
 
-def source(item_id, path, sub_index=None):
+probed = {}  # path -> stream list
+
+
+def probe_streams(path):
+    """The file's streams as Jellyfin lists them."""
+    if path in probed:
+        return probed[path]
+    streams = []
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", path],
+                             capture_output=True, text=True).stdout
+        for st in json.loads(out or "{}").get("streams", []):
+            kind = {"video": "Video", "audio": "Audio", "subtitle": "Subtitle"}.get(st.get("codec_type"))
+            if not kind:
+                continue
+            tags, disp = st.get("tags", {}), st.get("disposition", {})
+            m = {"Index": st["index"], "Type": kind, "Codec": st.get("codec_name", ""),
+                 "IsDefault": bool(disp.get("default")), "IsForced": bool(disp.get("forced"))}
+            if tags.get("language"):
+                m["Language"] = tags["language"]
+            if tags.get("title"):
+                m["Title"] = tags["title"]
+            if kind == "Video":
+                m["Width"], m["Height"] = st.get("width", 0), st.get("height", 0)
+            if kind == "Audio":
+                m["Channels"] = st.get("channels", 0)
+            streams.append(m)
+    except (OSError, ValueError):
+        pass
+    if not streams:
+        streams = [{"Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080}]
+    probed[path] = streams
+    return streams
+
+
+def source(item_id, path, external_sub=False):
     size = os.path.getsize(path)
-    streams = [{"Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080}]
-    if sub_index is not None:
-        streams.append({"Index": sub_index, "Type": "Subtitle", "Codec": "subrip", "Language": "eng",
+    streams = [dict(m) for m in probe_streams(path)]
+    if external_sub:
+        streams.append({"Index": len(streams), "Type": "Subtitle", "Codec": "subrip", "Language": "eng",
                         "Title": "English", "IsExternal": True})
     return [{"Id": item_id, "Container": "mkv", "Size": size, "SupportsDirectPlay": True, "MediaStreams": streams}]
+
+
+def anime_clip():
+    """A copy of --media with anime-like tracks (needs two audio and two
+    subtitle tracks in the source, as media/tracks.mkv has)."""
+    out = os.path.join(args.scratch, "anime.mkv")
+    if not os.path.exists(out):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", args.media,
+                        "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:1", "-map", "0:a:1",
+                        "-map", "0:s:0", "-map", "0:s:0", "-map", "0:s:1", "-c", "copy",
+                        "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English Dub",
+                        "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese",
+                        "-metadata:s:a:2", "language=jpn", "-metadata:s:a:2", "title=Commentary",
+                        "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Signs & Songs",
+                        "-metadata:s:s:1", "language=eng", "-metadata:s:s:1", "title=Full Subtitles",
+                        "-metadata:s:s:2", "language=fre", "-metadata:s:s:2", "title=French",
+                        "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
+                        "-disposition:s:0", "default+forced", "-disposition:s:1", "0", "-disposition:s:2", "0",
+                        out], check=True)
+    return out
 
 
 def movie():
@@ -133,7 +201,7 @@ def build_library():
          "CommunityRating": 7.5, "OfficialRating": "PG", "ProviderIds": {"Tmdb": "900001"}, **art,
          "People": [{"Id": "00000000000000000000000000000a01", "Name": "Pat Example", "Role": "Lead",
                      "Type": "Actor", "PrimaryImageTag": "a1"}],
-         "MediaSources": source(MOVIE_ID, args.media, 1)}
+         "MediaSources": source(MOVIE_ID, args.media, True)}
     if args.tiles:
         m["Trickplay"] = {MOVIE_ID: {"320": {"Width": 320, "Height": 180, "TileWidth": 5, "TileHeight": 5,
                                              "ThumbnailCount": int(duration / 2), "Interval": 2000}}}
@@ -168,8 +236,37 @@ def build_library():
                           "SeriesPrimaryImageTag": "p1", "ParentBackdropItemId": SHOW_ID,
                           "ParentBackdropImageTags": ["b1"], "ParentLogoItemId": SHOW_ID, "ParentLogoImageTag": "l1",
                           "ParentThumbItemId": SHOW_ID, "ParentThumbImageTag": "t1",
-                          "MediaSources": source(eid, args.media, 1)}
+                          "PremiereDate": "2024-0%d-%02dT00:00:00.0000000Z" % (s, e * 7),
+                          "MediaSources": source(eid, args.media, True)}
             files[eid] = args.media
+    if args.anime:
+        clip = anime_clip()
+        items[ANIME_ID] = {"Id": ANIME_ID, "Type": "Series", "Name": "Test Anime", "ProductionYear": 2023,
+                           "Status": "Ended", "Overview": "A show with Japanese and English audio.",
+                           "Genres": ["Animation"], "ChildCount": 1, **art}
+        items[ANIME_SEASON] = {"Id": ANIME_SEASON, "Type": "Season", "Name": "Season 1", "IndexNumber": 1,
+                               "SeriesId": ANIME_ID, "SeriesName": "Test Anime", "ChildCount": 3,
+                               "ImageTags": {"Primary": "a1"}, "SeriesPrimaryImageTag": "p1"}
+        for e in (1, 2, 3):
+            eid = "00000000000000000000000000a001%02d" % e
+            items[eid] = {"Id": eid, "Type": "Episode", "Name": "Anime Episode %d" % e, "IndexNumber": e,
+                          "ParentIndexNumber": 1, "SeriesId": ANIME_ID, "SeriesName": "Test Anime",
+                          "SeasonId": ANIME_SEASON, "SeasonName": "Season 1", "RunTimeTicks": ticks,
+                          "Overview": "Anime episode %d." % e, "ImageTags": {"Primary": "f%d" % e},
+                          "PremiereDate": "2023-04-%02dT00:00:00.0000000Z" % (e * 7),
+                          "SeriesPrimaryImageTag": "p1", "ParentBackdropItemId": ANIME_ID,
+                          "ParentBackdropImageTags": ["b1"], "ParentLogoItemId": ANIME_ID,
+                          "ParentLogoImageTag": "l1", "ParentThumbItemId": ANIME_ID, "ParentThumbImageTag": "t1",
+                          "MediaSources": source(eid, clip, True)}
+            files[eid] = clip
+    if args.seed:
+        def seed(item_id, played, pos):
+            userdata[item_id] = {"Played": played, "PlaybackPositionTicks": int(pos * 1e7),
+                                 "LastPlayedDate": now_iso()}
+        seed("00000000000000000000000000e00101", True, 0)
+        if args.anime:
+            seed("00000000000000000000000000a00101", True, 0)
+            seed("00000000000000000000000000a00102", False, 30)
 
 
 def with_user(item):
@@ -183,8 +280,39 @@ def listing(lst):
 
 
 def episodes(series=None, season=None):
-    eps = [i for i in items.values() if i["Type"] == "Episode" and (not season or i["SeasonId"] == season)]
+    eps = [i for i in items.values() if i["Type"] == "Episode" and (not series or i["SeriesId"] == series)
+           and (not season or i["SeasonId"] == season)]
     return sorted(eps, key=lambda i: (i["ParentIndexNumber"], i["IndexNumber"]))
+
+
+def library_of(item):
+    if item["Type"] == "Movie":
+        return LIBRARY
+    series = item["Id"] if item["Type"] == "Series" else item.get("SeriesId")
+    return ANIME if series == ANIME_ID else SHOWS
+
+
+def resume_items():
+    return [i for i in items.values() if i["Type"] in ("Movie", "Episode")
+            and not user_data(i["Id"])["Played"] and user_data(i["Id"])["PlaybackPositionTicks"] > 0]
+
+
+def next_up(series_id=None, resumable=False):
+    """Per started show: the first episode after the last watched one."""
+    out = []
+    for sid in [i["Id"] for i in items.values() if i["Type"] == "Series"]:
+        if series_id and sid != series_id:
+            continue
+        eps = episodes(sid)
+        last = max([n for n, e in enumerate(eps) if user_data(e["Id"])["Played"]], default=-1)
+        if last < 0:
+            continue
+        for e in eps[last + 1:]:
+            u = user_data(e["Id"])
+            if not u["Played"] and (resumable or u["PlaybackPositionTicks"] == 0):
+                out.append(e)
+                break
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -254,13 +382,23 @@ class Handler(BaseHTTPRequestHandler):
         q = self.query()
         if path.startswith("/Users/"):
             return self.reply(200, {**USER, "Configuration": {"SubtitleLanguagePreference": "eng",
-                                                             "SubtitleMode": "Always"}})
+                                                             "SubtitleMode": args.sub_mode}})
+        views = [LIBRARY, SHOWS] + ([ANIME] if args.anime else [])
         if path == "/UserViews":
-            return self.reply(200, {"Items": [LIBRARY, SHOWS], "TotalRecordCount": 2})
+            return self.reply(200, {"Items": views, "TotalRecordCount": len(views)})
         if path == "/Items/Latest":
-            return self.reply(200, [with_user(items[i]) for i in (MOVIE_ID, SHOW_ID)])
-        if path in ("/UserItems/Resume", "/Shows/NextUp", "/Genres"):
+            return self.reply(200, [with_user(items[i]) for i in (MOVIE_ID, SHOW_ID, ANIME_ID) if i in items])
+        if path == "/UserItems/Resume":
+            return self.reply(200, listing(resume_items()))
+        if path == "/Shows/NextUp":
+            return self.reply(200, listing(next_up(q.get("seriesId"), q.get("enableResumable") == "true")))
+        if path == "/Genres":
             return self.reply(200, {"Items": [], "TotalRecordCount": 0})
+        m = re.match(r"/Items/(\w+)/Ancestors$", path)
+        if m and m.group(1) in items:
+            it = items[m.group(1)]
+            chain = [items[it["SeriesId"]]] if it.get("SeriesId") in items else []
+            return self.reply(200, chain + [library_of(it), {"Id": "root", "Type": "UserRootFolder"}])
         if path == "/Items":
             if "searchTerm" in q:
                 term = urllib.parse.unquote(q["searchTerm"]).lower()
@@ -269,8 +407,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, listing(hits))
             if "ids" in q:
                 return self.reply(200, listing([items[i] for i in q["ids"].split(",") if i in items]))
+            if q.get("recursive") == "true" and "Episode" in q.get("includeItemTypes", ""):
+                # A library's files with their streams (language sample).
+                lib = q.get("parentId")
+                hits = [i for i in items.values() if i["Type"] in ("Movie", "Episode") and library_of(i)["Id"] == lib]
+                out = listing(hits)
+                for i in out["Items"]:
+                    i["MediaStreams"] = i["MediaSources"][0]["MediaStreams"]
+                return self.reply(200, out)
             if q.get("parentId") == SHOWS["Id"]:
                 return self.reply(200, listing([items[SHOW_ID]]))
+            if q.get("parentId") == ANIME["Id"]:
+                return self.reply(200, listing([items[ANIME_ID]]))
             return self.reply(200, listing([i for i in items.values() if i["Type"] == "Movie"]))
         m = re.match(r"/Items/(\w+)$", path)
         if m and m.group(1) in items:
@@ -288,7 +436,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, raw=images[key], ctype="image/png")
         m = re.match(r"/Shows/(\w+)/Seasons", path)
         if m:
-            return self.reply(200, listing([i for i in items.values() if i["Type"] == "Season"]))
+            return self.reply(200, listing([i for i in items.values()
+                                            if i["Type"] == "Season" and i["SeriesId"] == m.group(1)]))
         m = re.match(r"/Shows/(\w+)/Episodes", path)
         if m:
             eps = episodes(m.group(1), q.get("seasonId"))
@@ -439,6 +588,9 @@ if __name__ == "__main__":
     parser.add_argument("--rate", type=float, default=0)
     parser.add_argument("--drop-after", type=int, default=0)
     parser.add_argument("--authorize-off", action="store_true")
+    parser.add_argument("--anime", action="store_true")
+    parser.add_argument("--seed", action="store_true")
+    parser.add_argument("--sub-mode", default="Always")
     args = parser.parse_args()
     if args.library:
         if not args.media:

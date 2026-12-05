@@ -625,8 +625,9 @@ void DownloadManager::updateItem(const Item& item) {
     }
     return;
   }
-  // Keep the downloaded media source; take the rest.
+  // Keep the downloaded media source and the library; take the rest.
   Item merged = item;
+  if (merged.libraryId.empty()) merged.libraryId = it->second->row.item.libraryId;
   if (merged.sources.empty() || merged.people.empty()) {
     if (merged.sources.empty()) merged.sources = it->second->row.item.sources;
     if (merged.people.empty()) merged.people = it->second->row.item.people;
@@ -634,6 +635,23 @@ void DownloadManager::updateItem(const Item& item) {
   }
   it->second->row.item = merged;
   save(it->second->row);
+}
+
+void DownloadManager::setLibrary(const std::string& key, const std::string& libraryId) {
+  std::lock_guard<std::mutex> lock(mu_);
+  for (auto& [id, j] : jobs_) {
+    Item& it = j->row.item;
+    if ((it.id == key || it.seriesId == key) && it.libraryId != libraryId) {
+      it.libraryId = libraryId;
+      save(j->row);
+    }
+  }
+  for (auto& [id, m] : meta_)
+    if ((m.id == key || m.seriesId == key) && m.libraryId != libraryId) {
+      m.libraryId = libraryId;
+      Item copy = m;
+      io_.post([this, copy] { offline_store::saveMeta(*store_, copy); });
+    }
 }
 
 bool DownloadManager::localPlayable(const std::string& itemId, Playable& out, std::string* why) const {
@@ -733,7 +751,17 @@ bool DownloadManager::fetchMeta(const std::string& id, const Server& srv, Job& j
   json j = json::parse(res.body, nullptr, false);
   if (!j.is_object()) return false;
   out = jf::parseItem(j);
-  return !out.id.empty();
+  if (out.id.empty()) return false;
+  // The library it is in, for its audio and subtitle defaults offline.
+  std::string key = jf::libraryKey(out);
+  if (!store_ || !store_->get("libof/" + key, out.libraryId) || out.libraryId.empty()) {
+    net::Request a = r;
+    a.url = srv.url + jf::ancestorsPath(key, srv.userId);
+    net::Response ar = transport_->send(a);
+    if (ar.ok()) out.libraryId = jf::parseLibraryId(json::parse(ar.body, nullptr, false));
+    if (store_ && !out.libraryId.empty()) store_->put("libof/" + key, out.libraryId);
+  }
+  return true;
 }
 
 bool DownloadManager::fetchExtras(DownloadRow& row, Job& job, const Server& srv, const std::string& dir) {

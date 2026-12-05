@@ -10,6 +10,9 @@ namespace mt::browse {
 std::unique_ptr<Screen> makeHomeScreen(Browser& b);
 std::unique_ptr<Screen> makeSignInScreen(Browser& b);
 std::unique_ptr<Screen> makeDetailScreen(Browser& b, const media::Item& item);
+// A show page opened on a season with one episode focused.
+std::unique_ptr<Screen> makeShowScreen(Browser& b, const media::Item& show, const std::string& seasonId,
+                                       const std::string& episodeId);
 std::unique_ptr<Screen> makeLibraryScreen(Browser& b, const media::Item& library);
 std::unique_ptr<Screen> makeSearchScreen(Browser& b);
 // All downloads, or one show's when `show` is given.

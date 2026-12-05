@@ -27,6 +27,16 @@ std::vector<std::string> parseNames(const nlohmann::json& j);  // genres list
 TrickplayInfo parseTrickplay(const nlohmann::json& item, const std::string& mediaSourceId);
 UserState parseUserData(const nlohmann::json& j);
 
+// The item whose library is looked up: the show for episodes and seasons.
+std::string libraryKey(const Item& item);
+// /Items/{id}/Ancestors: the library (CollectionFolder) id, empty if none.
+std::string ancestorsPath(const std::string& id, const std::string& userId);
+std::string parseLibraryId(const nlohmann::json& ancestors);
+// A random sample of a library's movies and episodes with their streams,
+// and the audio and subtitle languages in it, most common first.
+std::string languagesPath(const std::string& libraryId, const std::string& userId);
+LibraryLanguages parseLanguages(const nlohmann::json& j);
+
 // Path and query (no host) for one page of a library grid.
 std::string libraryPath(const LibraryQuery& q, const std::string& userId);
 

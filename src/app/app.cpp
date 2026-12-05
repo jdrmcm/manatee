@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "core/paths.h"
 #include "gfx/png_writer.h"
+#include "media/tracks.h"
 #include "video/decode_policy.h"
 #include "video/mpv_backend.h"
 
@@ -99,8 +100,14 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   };
   a.skip = [this](double d) { video_->seekRelative(d); };
   a.seek = [this](double t, bool final) { video_->seek(t, final); };
-  a.selectAudio = [this](int64_t id) { video_->setAudioTrack(id); };
-  a.selectSubtitle = [this](int64_t id) { video_->setSubtitleTrack(id); };
+  a.selectAudio = [this](int64_t id) {
+    video_->setAudioTrack(id);
+    rememberTrack(true, id);
+  };
+  a.selectSubtitle = [this](int64_t id) {
+    video_->setSubtitleTrack(id);
+    rememberTrack(false, id);
+  };
   a.subtitleScale = [this](double d) {
     double v = clampf(float(video_->state().subScale + d), 0.5f, 2.5f);
     video_->setSubtitleScale(v);
@@ -715,6 +722,22 @@ void App::scriptOpen(const std::string& id, bool playIt) {
   });
 }
 
+void App::scriptPickTrack(bool audio, int64_t id) {
+  if (mode_ != Mode::Play) return;
+  if (audio)
+    video_->setAudioTrack(id);
+  else
+    video_->setSubtitleTrack(id);
+  rememberTrack(audio, id);
+}
+
+void App::scriptOpenPicker(bool audio) {
+  if (mode_ != Mode::Play) return;
+  showControls(true);
+  ui_->openPicker(audio ? PlayerUI::Picker::Audio : PlayerUI::Picker::Subtitles, video_->state(), focus_, routers(),
+                  fonts_);
+}
+
 void App::startPlayback(media::Playable p) {
   if (playback_) playback_->stop(video_->state().position);
   LoadOptions lo;
@@ -725,6 +748,22 @@ void App::startPlayback(media::Playable p) {
   }
   lo.subtitleLanguage = p.subtitleLanguage;
   lo.subtitlesOff = p.subtitlesOff;
+  if (!p.audioLanguage.empty() || !p.subtitleTrack.empty()) {
+    // The plan from the repository, made on the file's own tracks.
+    lo.pickTracks = [wantA = p.audioLanguage, wantS = p.subtitleTrack, signs = p.subtitleSigns](
+                        const std::vector<Track>& tracks, int64_t& aid, int64_t& sid) {
+      std::vector<media::TrackInfo> audio, subs;
+      for (const Track& t : tracks) {
+        media::TrackInfo i{int(t.id), t.lang, t.title, t.isDefault, t.forced, t.external, t.channels};
+        if (t.type == "audio") audio.push_back(i);
+        if (t.type == "sub" && !t.external) subs.push_back(i);
+      }
+      aid = media::resolveAudio(audio, wantA);
+      sid = media::resolveSubtitle(subs, wantS, signs);
+      LOGI("tracks: audio %lld for '%s', subtitles %lld for '%s'", (long long)aid, wantA.c_str(), (long long)sid,
+           wantS.c_str());
+    };
+  }
   for (const auto& src : p.item.sources)
     if (src.id == p.mediaSourceId || p.mediaSourceId.empty())
       for (const auto& s : src.streams)
@@ -752,8 +791,31 @@ void App::startPlayback(media::Playable p) {
   }
 }
 
+// A track picked by hand in the player: remembered for the show or movie,
+// so the next episode starts with it.
+void App::rememberTrack(bool audio, int64_t id) {
+  if (!playback_ || !repo_) return;
+  std::string scope = media::ownScope(playback_->playable().item);
+  if (scope.empty()) return;
+  const Track* t = nullptr;
+  for (const Track& x : video_->state().tracks)
+    if (x.id == id && x.type == (audio ? "audio" : "sub")) t = &x;
+  if (!t && (audio || id != 0)) return;
+  media::TrackInfo info;
+  if (t) info = {int(t->id), t->lang, t->title, t->isDefault, t->forced, t->external, t->channels};
+  media::TrackPrefs prefs = repo_->trackPrefs(scope);
+  (audio ? prefs.audio : prefs.subtitles) = audio ? media::audioPickValue(info) : media::subtitlePickValue(t ? &info : nullptr);
+  repo_->setTrackPrefs(scope, prefs);
+  LOGI("tracks: kept %s '%s' for %s", audio ? "audio" : "subtitles", (audio ? prefs.audio : prefs.subtitles).c_str(),
+       scope.c_str());
+}
+
 void App::stopPlayback() {
+  media::Item last;
+  bool played = false;
   if (playback_) {
+    last = playback_->playable().item;
+    played = true;
     playback_->stop(video_->state().position);
     playback_.reset();
   }
@@ -770,6 +832,7 @@ void App::stopPlayback() {
   browser_->setBlackout(0);
   focus_.setFocus(nullptr);
   browser_->restoreFocus();
+  if (played) browser_->playbackEnded(last);
 }
 
 void App::playNext() {

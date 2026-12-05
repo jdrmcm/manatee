@@ -1,5 +1,6 @@
 // A few fast checks: screen math, config round trip, focus navigation,
 // Jellyfin JSON mapping, the repository's cache-then-refresh answers,
+// audio and subtitle choice, the browser's page stack,
 // virtual list scrolling, the store migration, volume listing, the download
 // queue (range resume, pause, restart, no space), the sync rule, Seerr
 // JSON mapping, request states and the merged search, the head stabiliser
@@ -29,6 +30,9 @@
 #include "media/offline_store.h"
 #include "media/seerr_api.h"
 #include "media/sync.h"
+#include "media/tracks.h"
+#include "browse/browser.h"
+#include "net/http.h"
 #include "media/volumes.h"
 #include "scene/screen.h"
 #include "scene/tracking.h"
@@ -1020,6 +1024,116 @@ static void testInputAndPlaybackRules() {
   CHECK(near(float(upNextLead({{5200, "End Credits"}}, 5400, 30)), 200));
 }
 
+// Audio and subtitle choice: language codes, the track ranking, and which
+// choice wins (the show's own pick, the library default, the server).
+static void testTracks() {
+  using namespace media;
+  CHECK(normLang("ja") == "jpn" && normLang("JP") == "jpn" && normLang("ja-JP") == "jpn");
+  CHECK(sameLang("chi", "zh") && sameLang("zho", "zh-Hans") && sameLang("en", "eng") && !sameLang("und", "und"));
+  CHECK(langName("ger") == "German" && normLang("") == "");
+
+  std::vector<TrackInfo> audio = {{1, "eng", "Stereo", true, false, false, 2},
+                                  {2, "jpn", "Commentary", false, false, false, 6},
+                                  {3, "jpn", "", false, false, false, 2},
+                                  {4, "ja", "5.1", false, false, false, 6}};
+  CHECK(resolveAudio(audio, "jpn") == 4);  // not commentary, then most channels
+  audio[2].isDefault = true;
+  CHECK(resolveAudio(audio, "ja") == 3);  // the default flag before channels
+  CHECK(resolveAudio(audio, "fra") == -1 && resolveAudio(audio, "") == -1 && resolveAudio(audio, "#2") == 2);
+  std::vector<TrackInfo> subs = {{1, "eng", "Signs & Songs", true, false, false, 0},
+                                 {2, "eng", "Full Subtitles", false, false, false, 0}};
+  CHECK(resolveSubtitle(subs, "en", false) == 2 && resolveSubtitle(subs, "eng", true) == 1);
+  // Flags that contradict the titles: the titles win.
+  subs = {{1, "eng", "English Translation", true, true, false, 0}, {2, "eng", "English Forced", false, false, false, 0}};
+  CHECK(resolveSubtitle(subs, "eng", false) == 1 && resolveSubtitle(subs, "eng", true) == 2);
+
+  // A file with English (default) and Japanese audio, English signs and
+  // full subtitles; the server says English, Default mode.
+  Playable base;
+  MediaSource src;
+  auto stream = [](int i, const char* type, const char* lang, const char* title, bool def) {
+    MediaStream m;
+    m.index = i;
+    m.type = type;
+    m.language = lang;
+    m.title = title;
+    m.isDefault = def;
+    return m;
+  };
+  src.streams = {stream(0, "Video", "", "", true), stream(1, "Audio", "eng", "", true),
+                 stream(2, "Audio", "jpn", "", false), stream(3, "Subtitle", "eng", "Signs & Songs", false),
+                 stream(4, "Subtitle", "eng", "", false)};
+  base.item.sources.push_back(src);
+  SubtitlePrefs server{"eng", "Default"};
+  auto plan = [&](TrackPrefs lib, TrackPrefs own, SubtitlePrefs sp) {
+    Playable p = base;
+    chooseTracks(p, sp, lib, own);
+    return p;
+  };
+  Playable p = plan({}, {}, server);  // nothing set: as before
+  CHECK(p.audioLanguage.empty() && p.subtitleTrack.empty() && !p.subtitlesOff);
+  p = plan({"jpn", ""}, {}, server);  // library Japanese: full English subtitles
+  CHECK(p.audioLanguage == "jpn" && p.subtitleTrack == "eng" && !p.subtitleSigns);
+  p = plan({"jpn", ""}, {"eng", ""}, server);  // the show's own pick wins
+  CHECK(p.audioLanguage == "eng" && p.subtitleTrack.empty());
+  p = plan({"", "eng"}, {}, server);  // subtitles in the audio's language: signs only
+  CHECK(p.subtitleTrack == "eng" && p.subtitleSigns);
+  p = plan({"jpn", "eng"}, {"", "off"}, server);
+  CHECK(p.audioLanguage == "jpn" && p.subtitlesOff && p.subtitleTrack.empty());
+  p = plan({"fra", ""}, {}, server);  // no French track: as before
+  CHECK(p.audioLanguage.empty() && p.subtitleTrack.empty());
+  p = plan({"jpn", ""}, {}, {"eng", "None"});  // the server's "no subtitles" stands
+  CHECK(p.audioLanguage == "jpn" && p.subtitlesOff && p.subtitleTrack.empty());
+  p = plan({}, {"", "eng"}, server);  // a full track picked by hand stays full
+  CHECK(p.subtitleTrack == "eng" && !p.subtitleSigns);
+
+  // What a pick by hand remembers.
+  TrackInfo signs{3, "en", "Signs", false, false, false, 0}, none{5, "", "", false, false, false, 0};
+  CHECK(audioPickValue(audio[3]) == "jpn" && audioPickValue(none) == "#5");
+  CHECK(subtitlePickValue(&signs) == "eng/signs" && subtitlePickValue(nullptr) == "off");
+  Item ep;
+  ep.kind = ItemKind::Episode;
+  ep.id = "e";
+  ep.seriesId = "s";
+  CHECK(ownScope(ep) == "show/s" && libraryScope("l") == "lib/l" && libraryScope("").empty());
+}
+
+// The page stack: an episode page replaced by another keeps the depth, and
+// going back to a page below drops everything above it.
+static void testBrowserStack() {
+  struct Host : browse::BrowserHost {
+    net::BlockedTransport t;
+    MainQueue q;
+    std::string id = "d";
+    media::Repository* repo() override { return nullptr; }
+    net::Transport& transport() override { return t; }
+    MainQueue& mainQueue() override { return q; }
+    const std::string& deviceId() override { return id; }
+    void play(const media::Item&, bool) override {}
+    void signedIn(const media::Session&) override {}
+    void signOut() override {}
+    void signIn() override {}
+    double now() const override { return 0; }
+  } host;
+  struct Page : browse::Screen {
+    using Screen::Screen;
+    void build() override {}
+    ui::Node* initialFocus() override { return nullptr; }
+  };
+  ui::FocusManager focus;
+  browse::Browser b(&host, &focus);
+  b.reset(std::make_unique<Page>(b));
+  b.push(std::make_unique<Page>(b));
+  browse::Screen* show = b.top();
+  b.push(std::make_unique<Page>(b));
+  b.replaceTop(std::make_unique<Page>(b));
+  b.replaceTop(std::make_unique<Page>(b));
+  CHECK(b.depth() == 3);
+  b.push(std::make_unique<Page>(b));
+  CHECK(b.backTo(show) && b.depth() == 2 && b.top() == show);
+  CHECK(!b.backTo(show) && b.back() && b.depth() == 1 && !b.back());
+}
+
 int main() {
   testInputAndPlaybackRules();
   testStabilizer();
@@ -1041,6 +1155,8 @@ int main() {
   testSeerrMapping();
   testRequestStates();
   testSearchMerge();
+  testTracks();
+  testBrowserStack();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

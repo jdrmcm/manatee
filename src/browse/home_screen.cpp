@@ -415,7 +415,6 @@ class HomeScreen : public Screen {
     }
     const media::Item& it = rv->items[i];
     c->bindItem(it, repo());
-    bool direct = rv->kind == media::RowKind::ContinueWatching || rv->kind == media::RowKind::NextUp;
     media::Item item = it;
     using media::RequestStatus;
     if (!item.request.libraryId.empty() &&
@@ -424,12 +423,9 @@ class HomeScreen : public Screen {
       item.id = item.request.libraryId;
       item.request = {};
     }
-    c->onActivate = [this, item, direct] {
-      if (direct && media::isPlayable(item))
-        b_.host().play(item, false);
-      else
-        b_.openItem(item);
-    };
+    // Every card opens its page (an episode's page for episodes); Play
+    // there starts it.
+    c->onActivate = [this, item] { b_.openItem(item); };
   }
 
   void showHero(size_t i, bool keepClock = false) {

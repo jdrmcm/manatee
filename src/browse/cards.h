@@ -29,6 +29,13 @@ class Card : public ui::Node {
   Style style() const { return style_; }
   // Episodes inside a show page: "3. Name" over the running time.
   void bindEpisode(const media::Item& item, const media::Repository* repo);
+  // An accent ring: the episode whose page holds the row.
+  void setMarked(bool m) {
+    if (m != marked_) {
+      marked_ = m;
+      invalidate();
+    }
+  }
   // Replaces the line under the title (the requests view shows the state).
   void setSubtitle(const std::string& s) { setTexts(title_, s); }
 
@@ -46,6 +53,7 @@ class Card : public ui::Node {
   bool hasItem_ = false;
   bool placeholder_ = false;
   bool more_ = false;  // "see all" card
+  bool marked_ = false;
   std::string title_, subtitle_;
   ShapedText titleShaped_, subtitleShaped_;
   bool shaped_ = false;

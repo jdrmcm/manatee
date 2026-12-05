@@ -20,6 +20,7 @@ struct Track {
   bool selected = false;
   bool external = false;
   bool isDefault = false;
+  bool forced = false;
 };
 
 struct Chapter {
@@ -68,6 +69,10 @@ struct LoadOptions {
   // Bits per sample of the video, from the server; 0 unknown. Lets the
   // decode policy pick software before mpv reads the stream.
   int videoBitDepth = 0;
+  // Called once the file is open, before tracks are selected, with its
+  // tracks (external subtitles not yet added). Set an audio id to select
+  // (> 0), a subtitle id (> 0) or 0 for none; -1 leaves mpv's choice.
+  std::function<void(const std::vector<Track>&, int64_t& aid, int64_t& sid)> pickTracks;
 };
 
 struct VideoOptions {

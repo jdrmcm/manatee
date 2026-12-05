@@ -36,7 +36,7 @@ class CacheStore {
   // Runs `fn` with the connection while holding the lock. False if closed.
   bool with(const std::function<void(sqlite3*)>& fn);
 
-  static constexpr int kSchemaVersion = 2;
+  static constexpr int kSchemaVersion = 3;
 
  private:
   std::mutex mu_;

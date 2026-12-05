@@ -1,10 +1,14 @@
 #include "media/jellyfin_api.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <map>
+#include <set>
 
 #include <nlohmann/json.hpp>
 
+#include "media/tracks.h"
 #include "net/http.h"
 
 namespace mt::media::jf {
@@ -283,6 +287,58 @@ std::string authHeader(const std::string& deviceName, const std::string& deviceI
                   deviceId + "\", Version=\"" + version + "\"";
   if (!token.empty()) h += ", Token=\"" + token + "\"";
   return h;
+}
+
+std::string libraryKey(const Item& item) {
+  bool child = item.kind == ItemKind::Episode || item.kind == ItemKind::Season;
+  return child && !item.seriesId.empty() ? item.seriesId : item.id;
+}
+
+std::string ancestorsPath(const std::string& id, const std::string& userId) {
+  return "/Items/" + id + "/Ancestors?userId=" + userId;
+}
+
+std::string parseLibraryId(const json& j) {
+  if (!j.is_array()) return {};
+  for (auto& a : j)
+    if (a.is_object() && str(a, "Type") == "CollectionFolder") return str(a, "Id");
+  return {};
+}
+
+std::string languagesPath(const std::string& libraryId, const std::string& userId) {
+  return "/Items?userId=" + userId + "&parentId=" + libraryId +
+         "&recursive=true&includeItemTypes=Movie,Episode&sortBy=Random&limit=60&fields=MediaStreams"
+         "&enableImages=false&enableUserData=false";
+}
+
+LibraryLanguages parseLanguages(const json& j) {
+  std::map<std::string, int> audio, subs;
+  const json* list = j.is_array() ? &j : arr(j, "Items");
+  if (list)
+    for (auto& it : *list) {
+      if (!it.is_object()) continue;
+      const json* streams = arr(it, "MediaStreams");
+      if (!streams)
+        if (const json* ms = arr(it, "MediaSources"); ms && !ms->empty()) streams = arr((*ms)[0], "MediaStreams");
+      if (!streams) continue;
+      std::set<std::string> a, s;  // count each language once per file
+      for (auto& x : *streams) {
+        std::string lang = normLang(str(x, "Language"));
+        if (lang.empty()) continue;
+        if (str(x, "Type") == "Audio") a.insert(lang);
+        if (str(x, "Type") == "Subtitle") s.insert(lang);
+      }
+      for (auto& l : a) ++audio[l];
+      for (auto& l : s) ++subs[l];
+    }
+  auto ordered = [](const std::map<std::string, int>& m) {
+    std::vector<std::pair<std::string, int>> v(m.begin(), m.end());
+    std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second > y.second; });
+    std::vector<std::string> out;
+    for (auto& [l, n] : v) out.push_back(l);
+    return out;
+  };
+  return {ordered(audio), ordered(subs)};
 }
 
 }  // namespace mt::media::jf

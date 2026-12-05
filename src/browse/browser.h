@@ -64,6 +64,13 @@ class Screen {
   // Back pressed: true if the screen handled it (closed a popup).
   virtual bool back() { return false; }
   virtual void update(float dt) {}
+  // Playback that started from this page ended; `item` is what played
+  // last (Up Next may have moved on to the next episode).
+  virtual void played(const media::Item& item) {}
+  // A show page: the series id, else empty.
+  virtual std::string seriesPage() const { return {}; }
+  // A show page: select the season and focus the episode.
+  virtual void focusEpisode(const std::string& seasonId, const std::string& episodeId) {}
   // Text from a hardware keyboard.
   virtual void text(const std::string& s) {}
   virtual void erase() {}
@@ -101,6 +108,11 @@ class Browser : public ui::NodeObserver {
   void push(std::unique_ptr<Screen> s);
   // Back one level. False at the root (nothing above to go back to).
   bool back();
+  // Swaps the top screen for `s` (one episode page for the next): back
+  // goes where the old one would have gone.
+  void replaceTop(std::unique_ptr<Screen> s);
+  // Pops every screen above `s` at once. False if `s` is not below the top.
+  bool backTo(Screen* s);
   // Drops every screen and shows `s` alone.
   void reset(std::unique_ptr<Screen> s);
   Screen* top() const { return stack_.empty() ? nullptr : stack_.back().get(); }
@@ -109,6 +121,13 @@ class Browser : public ui::NodeObserver {
   void showHome();
   void showSignIn();
   void openItem(const media::Item& item);
+  // An episode's page in place of the episode page on top.
+  void replaceItem(const media::Item& item);
+  // The show of `episode`, on its season with the episode focused: the
+  // show page below in the stack if there is one, else a new one.
+  void openShow(const media::Item& episode);
+  // Tells the top screen what played last.
+  void playbackEnded(const media::Item& item);
   void openLibrary(const media::Item& library);
   void openSearch();
   // The downloads view; with a show, only that show's downloads.

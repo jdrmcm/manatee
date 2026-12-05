@@ -2,6 +2,8 @@
 
 #include <sqlite3.h>
 
+#include <ctime>
+
 #include <nlohmann/json.hpp>
 
 #include "core/log.h"
@@ -209,6 +211,36 @@ void eraseState(CacheStore& s, const std::string& id) {
   s.with([&](sqlite3* db) {
     Stmt st(db, "DELETE FROM user_state WHERE item_id = ?1 AND dirty = 0");
     st.text(1, id);
+    st.run();
+  });
+}
+
+TrackPrefs loadTrackPrefs(CacheStore& s, const std::string& scope) {
+  TrackPrefs p;
+  s.with([&](sqlite3* db) {
+    Stmt st(db, "SELECT audio, subtitles FROM track_prefs WHERE scope = ?1");
+    st.text(1, scope);
+    if (st.step()) {
+      p.audio = st.col(0);
+      p.subtitles = st.col(1);
+    }
+  });
+  return p;
+}
+
+void saveTrackPrefs(CacheStore& s, const std::string& scope, const TrackPrefs& p) {
+  s.with([&](sqlite3* db) {
+    if (p.audio.empty() && p.subtitles.empty()) {
+      Stmt st(db, "DELETE FROM track_prefs WHERE scope = ?1");
+      st.text(1, scope);
+      st.run();
+      return;
+    }
+    Stmt st(db, "INSERT OR REPLACE INTO track_prefs(scope, audio, subtitles, updated) VALUES(?1, ?2, ?3, ?4)");
+    st.text(1, scope);
+    st.text(2, p.audio);
+    st.text(3, p.subtitles);
+    st.i64(4, int64_t(std::time(nullptr)));
     st.run();
   });
 }

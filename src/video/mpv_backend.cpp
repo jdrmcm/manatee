@@ -26,7 +26,7 @@ enum Prop : uint64_t {
   kFrameDrops, kDecoderDrops, kDelayed, kAvsync, kTotalAvsync, kContainerFps, kEstimatedFps, kDisplayFps,
   kHwdec, kCodec, kPixFmt, kHwPixFmt,
   // Requests and hooks for the decode policy
-  kHookPreloaded, kReqTracks, kReqLocalHwdec
+  kHookPreloaded, kReqTracks, kReqLocalHwdec, kReqLocalTrack
 };
 
 const mpv_node* mapGet(const mpv_node* map, const char* key) {
@@ -79,6 +79,8 @@ struct MpvBackend::Impl {
   DecodePolicy policy;
   std::future<bool> q10c;  // the converter's check, until the first file asks
   uint64_t hookId = 0;
+  int hookWaits = 0;  // property writes to finish before the hook continues
+  std::function<void(const std::vector<Track>&, int64_t&, int64_t&)> pickTracks;  // LoadOptions::pickTracks
   std::string videoKey;  // DecodePolicy::key of the file, empty while unknown
   std::string videoCodec;
   bool videoDeep = false;
@@ -201,7 +203,9 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   mpv_observe_property(m, kCodec, "video-codec", MPV_FORMAT_STRING);
   mpv_observe_property(m, kPixFmt, "video-params/pixelformat", MPV_FORMAT_STRING);
   mpv_observe_property(m, kHwPixFmt, "video-params/hw-pixelformat", MPV_FORMAT_STRING);
-  if (opts.autoHwdec) mpv_hook_add(m, kHookPreloaded, "on_preloaded", 0);
+  // Before tracks are picked and decoders made: the decode policy and the
+  // track choice.
+  mpv_hook_add(m, kHookPreloaded, "on_preloaded", 0);
   if (opts.autoHwdec && opts.hwdec.rfind("v4l2m2m", 0) == 0) d_->q10c = std::async(std::launch::async, q10cAvailable);
   return true;
 }
@@ -250,6 +254,7 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   if (mpv_set_property_async(d_->mpv, 0, "http-header-fields", MPV_FORMAT_NODE, &node) < 0)
     LOGW("mpv rejected the stream headers");
   d_->pendingSubs = extra.subtitles;
+  d_->pickTracks = extra.pickTracks;
   d_->videoKey.clear();
   d_->videoCodec.clear();
   d_->videoDeep = false;
@@ -290,6 +295,7 @@ static void parseTracks(const mpv_node* list, std::vector<Track>& out) {
     tr.selected = nodeFlag(mapGet(t, "selected"));
     tr.external = nodeFlag(mapGet(t, "external"));
     tr.isDefault = nodeFlag(mapGet(t, "default"));
+    tr.forced = nodeFlag(mapGet(t, "forced"));
     out.push_back(std::move(tr));
   }
 }
@@ -422,31 +428,57 @@ void MpvBackend::poll() {
       case MPV_EVENT_GET_PROPERTY_REPLY: {
         if (ev->reply_userdata != kReqTracks) break;
         auto* p = static_cast<mpv_event_property*>(ev->data);
-        std::string codec, profile;
-        if (ev->error >= 0 && p->format == MPV_FORMAT_NODE) firstVideo(static_cast<mpv_node*>(p->data), codec, profile);
-        // mpv's own demuxers leave the profile empty until the decoder
-        // runs; the server's bit depth fills the gap.
-        d_->videoCodec = codec;
-        d_->videoDeep = deepProfile(profile) || d_->loadDepth > 8;
-        bool known = !profile.empty() || d_->loadDepth > 0;
-        d_->videoKey = codec.empty() || !known ? std::string() : DecodePolicy::key(codec, d_->videoDeep);
-        if (d_->q10c.valid()) {
-          bool on = d_->q10c.get();
-          d_->policy.setTenBitHevc(on);
-          LOGI("10-bit HEVC: %s", on ? "hardware, Q10C converted on the GPU" : "software");
+        const mpv_node* list = ev->error >= 0 && p->format == MPV_FORMAT_NODE ? static_cast<mpv_node*>(p->data) : nullptr;
+        d_->hookWaits = 0;
+        if (d_->opts.autoHwdec) {
+          std::string codec, profile;
+          firstVideo(list, codec, profile);
+          // mpv's own demuxers leave the profile empty until the decoder
+          // runs; the server's bit depth fills the gap.
+          d_->videoCodec = codec;
+          d_->videoDeep = deepProfile(profile) || d_->loadDepth > 8;
+          bool known = !profile.empty() || d_->loadDepth > 0;
+          d_->videoKey = codec.empty() || !known ? std::string() : DecodePolicy::key(codec, d_->videoDeep);
+          if (d_->q10c.valid()) {
+            bool on = d_->q10c.get();
+            d_->policy.setTenBitHevc(on);
+            LOGI("10-bit HEVC: %s", on ? "hardware, Q10C converted on the GPU" : "software");
+          }
+          if (d_->policy.failed(d_->videoKey) || d_->policy.tooDeep(profile, d_->loadDepth)) {
+            // Failed earlier this session: straight to software.
+            d_->hwDropped = true;
+            const char* no = "no";
+            mpv_set_property_async(d_->mpv, kReqLocalHwdec, "file-local-options/hwdec", MPV_FORMAT_STRING, &no);
+            ++d_->hookWaits;
+          }
         }
-        if (d_->policy.failed(d_->videoKey) || d_->policy.tooDeep(profile, d_->loadDepth)) {
-          // Failed earlier this session: straight to software.
-          d_->hwDropped = true;
-          const char* no = "no";
-          mpv_set_property_async(d_->mpv, kReqLocalHwdec, "file-local-options/hwdec", MPV_FORMAT_STRING, &no);
-        } else {
-          mpv_hook_continue(d_->mpv, d_->hookId);
+        if (d_->pickTracks && list) {
+          // The app's audio and subtitle choice, made on the file's own tracks.
+          std::vector<Track> tracks;
+          parseTracks(list, tracks);
+          int64_t aid = -1, sid = -1;
+          d_->pickTracks(tracks, aid, sid);
+          if (aid > 0) {
+            std::string v = std::to_string(aid);
+            const char* c = v.c_str();
+            mpv_set_property_async(d_->mpv, kReqLocalTrack, "file-local-options/aid", MPV_FORMAT_STRING, &c);
+            ++d_->hookWaits;
+          }
+          if (sid >= 0) {
+            std::string v = sid > 0 ? std::to_string(sid) : "no";
+            const char* c = v.c_str();
+            mpv_set_property_async(d_->mpv, kReqLocalTrack, "file-local-options/sid", MPV_FORMAT_STRING, &c);
+            ++d_->hookWaits;
+          }
         }
+        if (d_->hookWaits == 0) mpv_hook_continue(d_->mpv, d_->hookId);
         break;
       }
       case MPV_EVENT_SET_PROPERTY_REPLY:
-        if (ev->reply_userdata == kReqLocalHwdec) mpv_hook_continue(d_->mpv, d_->hookId);
+        if (ev->reply_userdata == kReqLocalHwdec || ev->reply_userdata == kReqLocalTrack) {
+          if (ev->error < 0) LOGW("mpv refused a file option: %s", mpv_error_string(ev->error));
+          if (--d_->hookWaits == 0) mpv_hook_continue(d_->mpv, d_->hookId);
+        }
         break;
       case MPV_EVENT_LOG_MESSAGE: {
         auto* msg = static_cast<mpv_event_log_message*>(ev->data);

@@ -124,6 +124,43 @@ bool Browser::back() {
   return true;
 }
 
+void Browser::replaceTop(std::unique_ptr<Screen> s) {
+  if (stack_.empty()) return push(std::move(s));
+  focus_->forgetWithin(stack_.back()->root());
+  leaving_ = std::move(stack_.back());
+  stack_.pop_back();
+  covered_ = nullptr;
+  stack_.push_back(std::move(s));
+  Screen* n = stack_.back().get();
+  n->build();
+  n->built = true;
+  focus_->setFocus(nullptr);
+  startTransition(true);
+  panel.root.invalidateLayout();
+}
+
+bool Browser::backTo(Screen* s) {
+  size_t at = stack_.size();
+  for (size_t i = 0; i < stack_.size(); ++i)
+    if (stack_[i].get() == s) at = i;
+  if (at + 1 >= stack_.size()) return false;
+  covered_ = nullptr;
+  focus_->forgetWithin(stack_.back()->root());
+  leaving_ = std::move(stack_.back());
+  stack_.pop_back();
+  while (stack_.size() > at + 1) {
+    focus_->forgetWithin(stack_.back()->root());
+    stack_.pop_back();
+  }
+  s->root()->setVisible(true);
+  s->resumed();
+  focus_->setFocus(nullptr);
+  restoreFocus();
+  startTransition(false);
+  panel.root.invalidateLayout();
+  return true;
+}
+
 void Browser::reset(std::unique_ptr<Screen> s) {
   focus_->setFocus(nullptr);
   leaving_.reset();
@@ -142,6 +179,34 @@ void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
   push(makeDetailScreen(*this, item));
 }
+void Browser::replaceItem(const media::Item& item) { replaceTop(makeDetailScreen(*this, item)); }
+
+void Browser::openShow(const media::Item& ep) {
+  if (ep.seriesId.empty()) return;
+  for (size_t i = stack_.size(); i-- > 1;) {
+    Screen* s = stack_[i - 1].get();
+    if (s->seriesPage() == ep.seriesId) {
+      backTo(s);
+      s->focusEpisode(ep.seasonId, ep.id);
+      return;
+    }
+  }
+  // The episode carries enough of the show to start its page.
+  media::Item show;
+  show.id = ep.seriesId;
+  show.kind = media::ItemKind::Series;
+  show.name = ep.seriesName;
+  show.primary = ep.seriesPrimary;
+  show.backdrop = ep.backdrop;
+  show.logo = ep.logo;
+  show.libraryId = ep.libraryId;
+  push(makeShowScreen(*this, show, ep.seasonId, ep.id));
+}
+
+void Browser::playbackEnded(const media::Item& item) {
+  if (Screen* t = top()) t->played(item);
+}
+
 void Browser::openLibrary(const media::Item& lib) { push(makeLibraryScreen(*this, lib)); }
 void Browser::openSearch() { push(makeSearchScreen(*this)); }
 void Browser::openDownloads(const media::Item* show) { push(makeDownloadsScreen(*this, show)); }
@@ -193,7 +258,8 @@ bool Browser::update(float dt, FontSystem& fonts) {
   float k = ease::outCubic(transition_.running() ? transition_.value() : 1.f);
   Screen* t = top();
   auto* tr = t ? static_cast<ScreenRoot*>(t->root()) : nullptr;
-  Screen* other = forward_ ? covered_ : leaving_.get();
+  // Forward: the covered page fades out, or the replaced one.
+  Screen* other = forward_ ? (covered_ ? covered_ : leaving_.get()) : leaving_.get();
   auto* orr = other ? static_cast<ScreenRoot*>(other->root()) : nullptr;
   if (tr) {
     tr->setVisible(true);

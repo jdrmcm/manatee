@@ -1,11 +1,15 @@
 // One library as a poster grid, with sort and filters (genre, decade,
 // watched state). Pages load as the grid scrolls; cached pages show at once.
+// Two more chips set the library's default audio and subtitle language
+// (kept on this device; see media/tracks.h).
+#include <algorithm>
 #include <ctime>
 #include <map>
 #include <set>
 
 #include "browse/cards.h"
 #include "browse/screens.h"
+#include "media/tracks.h"
 #include "ui/collections.h"
 
 namespace mt::browse {
@@ -65,6 +69,21 @@ class LibraryScreen : public Screen {
     yearBtn_->onActivate = [this] { openYears(); };
     watchBtn_ = bar->add<ActionButton>(Icon::Check, "", ActionButton::Kind::Pill);
     watchBtn_->onActivate = [this] { openWatched(); };
+    // Server libraries only: the offline grids mix every library.
+    bool server = lib_.id.rfind("offline:", 0) != 0;
+    audioBtn_ = bar->add<ActionButton>(Icon::Audio, "", ActionButton::Kind::Pill);
+    audioBtn_->onActivate = [this] { openAudio(); };
+    audioBtn_->setVisible(server);
+    subsBtn_ = bar->add<ActionButton>(Icon::Subtitles, "", ActionButton::Kind::Pill);
+    subsBtn_->onActivate = [this] { openSubtitles(); };
+    subsBtn_->setVisible(server);
+    if (repo() && server) {
+      tracks_ = repo()->trackPrefs(media::libraryScope(lib_.id));
+      std::weak_ptr<bool> alive = alive_;
+      repo()->languages(lib_.id, [this, alive](const media::Result<media::LibraryLanguages>& r) {
+        if (!alive.expired() && r.ok) langs_ = r.value;
+      });
+    }
 
     Vec2 cell = Card::sizeFor(Card::Style::Poster, kPoster);
     float gap = (1920 - 2 * look::kSide - kColumns * kPoster.x) / (kColumns - 1);
@@ -122,6 +141,59 @@ class LibraryScreen : public Screen {
     genreBtn_->setSelected(!query_.genre.empty());
     yearBtn_->setLabel(query_.decade ? std::to_string(query_.decade) + "s" : "Year");
     watchBtn_->setLabel(kWatchNames[int(query_.watched)]);
+    audioBtn_->setLabel(tracks_.audio.empty() ? "Auto" : media::langName(tracks_.audio));
+    audioBtn_->setSelected(!tracks_.audio.empty());
+    subsBtn_->setLabel(tracks_.subtitles.empty()   ? "Auto"
+                       : tracks_.subtitles == "off" ? "Off"
+                                                    : media::langName(tracks_.subtitles));
+    subsBtn_->setSelected(!tracks_.subtitles.empty());
+  }
+
+  // Languages to offer: those found in the library that have a name, else
+  // common ones; the current choice is always there.
+  std::vector<std::string> offered(const std::vector<std::string>& found, const std::string& current) {
+    std::vector<std::string> v;
+    for (auto& l : found)
+      if (media::langName(l) != l) v.push_back(l);  // codes with no name are left out
+    if (v.empty()) v = media::commonLanguages();
+    if (!current.empty() && current != "off" && std::find(v.begin(), v.end(), current) == v.end())
+      v.insert(v.begin(), current);
+    return v;
+  }
+
+  void saveTracks() {
+    if (media::Repository* r = repo()) r->setTrackPrefs(media::libraryScope(lib_.id), tracks_);
+    syncButtons();
+  }
+
+  void openAudio() {
+    popupAnchor_ = audioBtn_;
+    std::vector<std::string> langs = offered(langs_.audio, tracks_.audio);
+    std::vector<std::string> opts = {"Auto"}, details = {"File default"};
+    int sel = 0;
+    for (size_t i = 0; i < langs.size(); ++i) {
+      opts.push_back(media::langName(langs[i]));
+      if (langs[i] == tracks_.audio) sel = int(i) + 1;
+    }
+    openPopup("Audio", opts, sel, audioBtn_, [this, langs](int i) {
+      tracks_.audio = i == 0 ? "" : langs[i - 1];
+      saveTracks();
+    }, details);
+  }
+
+  void openSubtitles() {
+    popupAnchor_ = subsBtn_;
+    std::vector<std::string> langs = offered(langs_.subtitles, tracks_.subtitles);
+    std::vector<std::string> opts = {"Auto", "Off"}, details = {"On for foreign audio", ""};
+    int sel = tracks_.subtitles == "off" ? 1 : 0;
+    for (size_t i = 0; i < langs.size(); ++i) {
+      opts.push_back(media::langName(langs[i]));
+      if (langs[i] == tracks_.subtitles) sel = int(i) + 2;
+    }
+    openPopup("Subtitles", opts, sel, subsBtn_, [this, langs](int i) {
+      tracks_.subtitles = i == 0 ? "" : i == 1 ? "off" : langs[i - 2];
+      saveTracks();
+    }, details);
   }
 
   void reload() {
@@ -189,7 +261,7 @@ class LibraryScreen : public Screen {
   }
 
   void openPopup(const std::string& title, std::vector<std::string> options, int selected, Node* anchor,
-                 std::function<void(int)> onPick) {
+                 std::function<void(int)> onPick, const std::vector<std::string>& details = {}) {
     closePopup();
     auto* scrim = root_->add<Scrim>();
     scrim->width = 1920;
@@ -206,7 +278,7 @@ class LibraryScreen : public Screen {
         closePopup();
         onPick(i);
       });
-    });
+    }, details);
     popupScrim_ = scrim;
     root_->invalidateLayout();
     b_.focus().setFocus(popup_->selectedNode());
@@ -281,6 +353,9 @@ class LibraryScreen : public Screen {
   media::LibraryQuery query_;
   Label *count_ = nullptr, *empty_ = nullptr;
   ActionButton *sortBtn_ = nullptr, *genreBtn_ = nullptr, *yearBtn_ = nullptr, *watchBtn_ = nullptr;
+  ActionButton *audioBtn_ = nullptr, *subsBtn_ = nullptr;
+  media::TrackPrefs tracks_;       // this library's defaults
+  media::LibraryLanguages langs_;  // found in its files
   VirtualList* grid_ = nullptr;
   Node* content_ = nullptr;
   Node* popupScrim_ = nullptr;

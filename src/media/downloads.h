@@ -72,6 +72,8 @@ class DownloadManager {
   // Replaces the stored copy of a downloaded item's metadata (fresher user
   // data from the server).
   void updateItem(const Item& item);
+  // Sets the library of a movie, or of a show and its episodes.
+  void setLibrary(const std::string& key, const std::string& libraryId);
 
   // A complete download on a mounted volume: fills the local file,
   // subtitles and trickplay. False otherwise (`why` says).

@@ -1,10 +1,11 @@
-// Typed access to the offline tables in the local store (schema version 2):
+// Typed access to the offline tables in the local store (schema version 3):
 //
 //   downloads      one row per movie or episode asked for: state, where the
 //                  files are, byte counts, the item as downloaded
 //   offline_items  show and season metadata for the offline pages
 //   user_state     playback position and played state made on this device,
 //                  `dirty` until the server has it
+//   track_prefs    audio and subtitle choice per library, show or movie
 #pragma once
 
 #include <cstdint>
@@ -72,6 +73,11 @@ void saveState(CacheStore& s, const LocalState& st);
 // Clears `dirty` if the row has not changed since `updated`.
 void markSynced(CacheStore& s, const std::string& id, int64_t updated);
 void eraseState(CacheStore& s, const std::string& id);
+
+// Empty prefs when none are stored.
+TrackPrefs loadTrackPrefs(CacheStore& s, const std::string& scope);
+// Both values empty removes the row.
+void saveTrackPrefs(CacheStore& s, const std::string& scope, const TrackPrefs& p);
 
 std::string serialize(const DownloadFiles& f);
 bool deserialize(const std::string& text, DownloadFiles& f);

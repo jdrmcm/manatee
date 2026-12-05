@@ -44,6 +44,10 @@ class JellyfinRepository : public Repository {
   void reportProgress(const Playable& p, double position, bool paused) override;
   void reportStop(const Playable& p, double position) override;
   void setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) override;
+  void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) override;
+  // The library an item is in (stored after the first lookup). Blocking:
+  // worker threads only.
+  std::string libraryOf(const Item& item);
   uint64_t userDataVersion() const override { return userDataVersion_; }
   bool reachable() const override { return reachable_; }
 

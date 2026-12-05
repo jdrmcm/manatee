@@ -112,6 +112,7 @@ struct Item {
   // Provider ids, matching library items to request service titles.
   std::string tmdbId, tvdbId;
   RequestInfo request;
+  std::string libraryId;  // the server library it is in, when known
 };
 
 // Titles from the request service that are not in the library have ids
@@ -193,6 +194,20 @@ struct SubtitlePrefs {
   std::string language, mode;
 };
 
+// Audio and subtitle choice kept on this device, for a library (its
+// default) or for one show or movie (the user's pick in the player).
+// Empty means Auto. Audio: a language ("jpn") or "#<track id>".
+// Subtitles: "off", a language, a language with "/signs" (signs and songs
+// only), or "#<track id>".
+struct TrackPrefs {
+  std::string audio, subtitles;
+};
+
+// Languages (ISO 639-2 codes) seen in a library's files, most common first.
+struct LibraryLanguages {
+  std::vector<std::string> audio, subtitles;
+};
+
 // Everything the player needs to start an item.
 struct Playable {
   Item item;
@@ -208,6 +223,13 @@ struct Playable {
   int selectSubtitle = -1;
   std::string subtitleLanguage;
   bool subtitlesOff = false;
+  // Track plan from chooseTracks (media/tracks.h), resolved against the
+  // player's own track list: the audio language (or "#<id>") to select,
+  // and an embedded subtitle track by language (or "#<id>"), signs and
+  // songs only when `subtitleSigns`. Empty leaves the player's choice.
+  std::string audioLanguage;
+  std::string subtitleTrack;
+  bool subtitleSigns = false;
   bool local = false;  // plays a downloaded file
 };
 
@@ -270,11 +292,13 @@ std::string serialize(const ItemPage& v);
 std::string serialize(const std::vector<Item>& v);
 std::string serialize(const std::vector<std::string>& v);
 std::string serialize(const std::vector<Row>& v);
+std::string serialize(const LibraryLanguages& v);
 bool deserialize(const std::string& s, Home& v);
 bool deserialize(const std::string& s, Item& v);
 bool deserialize(const std::string& s, ItemPage& v);
 bool deserialize(const std::string& s, std::vector<Item>& v);
 bool deserialize(const std::string& s, std::vector<std::string>& v);
 bool deserialize(const std::string& s, std::vector<Row>& v);
+bool deserialize(const std::string& s, LibraryLanguages& v);
 
 }  // namespace mt::media

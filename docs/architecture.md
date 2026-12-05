@@ -34,7 +34,8 @@ src/
 tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
-                        stabiliser, input and playback rules
+                        stabiliser, input and playback rules, track choice,
+                        page stack
 tools/                  test clip generator, fake Jellyfin and Seerr
                         servers, network shim for offline tests, CJK font
                         subset, aarch64 cross build
@@ -121,7 +122,8 @@ is there, else `auto-safe` (`video/decode_policy.h`). The policy:
   an error instead of a wrong picture or a hang.
 - A failure is remembered by codec and bit depth class (`hevc/deep`) for
   the session: an `on_preloaded` hook sets `file-local-options/hwdec=no`
-  for the next such file, so it starts in software.
+  for the next such file, so it starts in software. The same hook applies
+  the audio and subtitle choice (see Audio and subtitle choice).
 - With V4L2 first, streams known to have more than 8 bits (from the codec
   profile, or the bit depth Jellyfin reports) start in software, except
   10-bit HEVC when the Q10C converter works. 12-bit always starts in
@@ -388,11 +390,26 @@ under a screen root. Push slides the new page in from the right and fades
 it in (0.26 s, ease out); back reverses it. Back always pops one level: a
 popup, the Quick Connect step, the page. At the root it does nothing.
 
+Two more moves keep episode browsing from piling up pages:
+
+- Replace: picking another episode in an episode page's row swaps the
+  page for that episode's (`replaceTop`). Back from a chain of episode
+  pages takes one press, to where the first one was opened.
+- Back to: Show on an episode page goes back to the show page if one is
+  below in the stack (`backTo` drops every page above it at once) and
+  focuses the episode there; otherwise it pushes a show page opened on
+  the episode's season with the episode focused.
+
+So the stack under a page never holds the same show twice in a row, and
+it holds at most home, an episode page, the show and one more episode page
+for any one show.
+
 | Screen | File | Contents |
 |---|---|---|
 | Home | `home_screen.cpp` | tab bar (search, home, libraries, requests, downloads, offline, sign out or sign in), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
-| Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state (popup lists) |
+| Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
 | Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
+| Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
 | Sign-in | `signin_screen.cpp` | server address with the keyboard, then a Quick Connect code and polling |
 | Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, the queue with progress, downloaded movies and shows by size; a show opens its own list by season |
@@ -406,8 +423,13 @@ state (see below). Continue Watching and Next Up use the show's
 landscape art rather than the episode still (servers can blur unwatched
 stills to avoid spoilers).
 
-Selecting a card in Continue Watching or Next Up plays it; elsewhere it
-opens the page. Play/pause on a focused card plays it directly.
+Selecting a card opens its page everywhere: an episode in Continue
+Watching, Next Up, Recently Added, search, the downloads view or a show's
+episode row opens the episode page, with Resume focused, so two presses of
+Accept still play it. Play/pause on a focused card plays it directly.
+Back from the page returns to the card. When playback started from a
+page ends or is left, the page comes back with fresh progress; if Up Next
+moved on to later episodes, the episode page shows the last one played.
 
 ### UI pieces added for the browser
 
@@ -576,14 +598,16 @@ stays valid when the mode changes.
 
 ### Storage
 
-The local store (`meta.db`) is at schema version 2. Version 1 stores (the
-cache) open and gain three tables; the cache rows stay.
+The local store (`meta.db`) is at schema version 3. Version 1 stores (the
+cache) open and gain the tables below; the cache rows stay. Version 3
+added `track_prefs`.
 
 | Table | Rows |
 |---|---|
 | `downloads` | one per movie or episode asked for: state, error, volume id, folder, file name, total, done and synced bytes, side file bytes, times, the item JSON, side files (subtitles, trickplay) |
 | `offline_items` | show and season metadata for offline pages |
 | `user_state` | position and played state saved on this device, `dirty` until the server has it |
+| `track_prefs` | audio and subtitle choice per library, show or movie |
 
 Media files live on the chosen volume, under `matinee/<library key>/` on
 a card or `<data>/downloads/<library key>/` on internal storage
@@ -722,6 +746,53 @@ track first (mpv `slang`), else an external one; OnlyForced picks a
 forced track; None turns subtitles off; Default and Smart keep tracks
 flagged default or forced. External tracks are added with `sub-add
 select` when chosen.
+
+### Audio and subtitle choice
+
+Each library can have a default audio language and a subtitle setting,
+set with the Audio and Subtitles pills on its grid. A track picked by hand
+in the player is kept for the show (episodes) or the movie. Both live in
+the local store (`track_prefs`, keyed `lib/<id>`, `show/<id>`,
+`movie/<id>`), so they are per server and user and work offline.
+
+Which choice wins, for audio and subtitles separately:
+
+1. the pick by hand for this show or movie;
+2. the library's default;
+3. the server's preference and the file's flags, as before.
+
+`chooseTracks` (`media/tracks.cpp`) makes a plan from the item's stream
+list; the player resolves it against mpv's own track list in the
+`on_preloaded` hook, before mpv picks tracks, so the wrong language never
+plays first. A language with no matching track falls back to the next
+rule, and a plan that finds nothing in mpv's list leaves mpv's choice.
+
+Matching: codes are compared after mapping to ISO 639-2 (`ja`, `jp`,
+`jpn`; `zh`, `chi`, `zho`; `en`, `eng`; region suffixes dropped). Among
+audio tracks in the language: not commentary, then the default flag, then
+most channels.
+
+Subtitles: Off turns them off; a language picks a track in it. Auto keeps
+the server's choice, and when the audio that will play is in another
+language than the user's subtitle language (English if none is set) it
+turns on subtitles in the user's language, unless the server mode is
+None. Between a full track and a signs-and-songs track in the language:
+full when the audio is in another language, signs when the audio is
+already in that language (a pick by hand keeps its kind). A track counts
+as signs by its title ("Signs", "Songs", "Forced"; "Full", "Dialogue" or
+"Translation" mean full), else by its forced flag, since files often flag
+them wrongly.
+
+The pills offer the languages found in a random sample of 60 of the
+library's files (`/Items?fields=MediaStreams`, stored like every answer),
+most common first, named in words; codes with no known name are left out.
+Without a sample (offline with nothing downloaded from it) they offer
+eight common languages.
+
+The library of an item comes from `/Items/{id}/Ancestors` (the
+`CollectionFolder`), looked up once per show or movie and stored
+(`libof/<id>`). Downloads keep it in their item metadata; downloads made
+before that get it on the next sync pass, one lookup per show.
 
 ### Download state in the UI
 

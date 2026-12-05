@@ -103,6 +103,10 @@ class LibraryRepository : public Repository {
   void setDownloadVolume(const std::string& volumeId) override;
   uint64_t downloadsVersion() const override { return downloads_->version(); }
 
+  TrackPrefs trackPrefs(const std::string& scope) const override;
+  void setTrackPrefs(const std::string& scope, const TrackPrefs& prefs) override;
+  void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) override;
+
   bool requestsLinked() const override { return seerr_ && !seerr_->signedOut(); }
   bool canRequest() const override;
   void discover(Callback<std::vector<Row>> cb) override;

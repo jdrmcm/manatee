@@ -17,7 +17,9 @@ names, markers, a card taken out), the download queue against a fake
 transport (a dropped connection resumed with a range, pause and resume,
 quitting mid-transfer and resuming on the next start, not enough space),
 and the sync rule, local progress surviving a reopen, the subtitle
-choice, and for Seerr: JSON mapping (results, movie and show details,
+choice, the audio and subtitle choice (language codes, track ranking,
+which choice wins), the page stack (replace, back to a page below), and
+for Seerr: JSON mapping (results, movie and show details,
 seasons, quota), request states (media status, requests, download
 progress, request answers) and the merged search with its duplicates
 left out. The head stabiliser gets synthetic pose streams (drift while
@@ -83,6 +85,8 @@ Commands, separated by `;` or new lines:
 | `sync` | run a progress sync pass now |
 | `mode` | print a `MODE` line: online or offline, signed in, can download |
 | `tracks` | print a `TRACKS` line: tracks, position, duration |
+| `pick audio\|sub ID` | select a track as the player's list does, and remember it for the show or movie (`sub 0`: off) |
+| `picker audio\|sub` | open the player's audio or subtitle list |
 | `uptime` | print milliseconds since the process started |
 | `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
 | `seek T`, `pause`, `play` | playback |
@@ -135,7 +139,7 @@ on a headset without them.
 ## Pointer runs
 
 Drag scrolling, hover and the stick after the ray (real library, read
-only: do not click Continue Watching or Next Up, which play):
+only; cards open pages, Play is the only thing that plays):
 
 ```sh
 ./build/matinee --headless --mute --dev-session --config-dir /tmp/mt --size 1600x900 \
@@ -204,6 +208,23 @@ and `POST /UserItems/{id}/UserData` change (each change is logged as a
 | `--scratch DIR` | where the generated file goes |
 
 Every stream honours range requests and logs the range it was asked for.
+
+Stream lists come from `ffprobe` of the served file. For the audio and
+subtitle choice:
+
+| Option | Effect |
+|---|---|
+| `--anime` | add an Anime library: one show of three episodes playing a copy of `--media` (needs two audio and two subtitle tracks, as `media/tracks.mkv` has) with English (default), Japanese and Japanese commentary audio, and English signs (forced, default), English full and French subtitles |
+| `--seed` | mark episodes watched or started, so Continue Watching and Next Up have episodes |
+| `--sub-mode MODE` | the user's subtitle mode (Always by default) |
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --anime --seed --sub-mode Default \
+  --media media/tracks.mkv --scratch /tmp/mt-fake &
+```
+
+The fake also answers `/Items/{id}/Ancestors` and a library's file sample
+for the language pills.
 
 Only test against a real server with read-only use in mind: playback runs
 report progress and can change an item's played state and resume point.

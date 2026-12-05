@@ -131,6 +131,9 @@ class App : public browse::BrowserHost {
   bool saveScreen(const std::string& path);
   // Scripts: open an item's page, or play it, by id.
   void scriptOpen(const std::string& id, bool play);
+  // Scripts: pick a track as the player's lists do; open a list.
+  void scriptPickTrack(bool audio, int64_t id);
+  void scriptOpenPicker(bool audio);
   // Scripts: queue an item (movie, episode, season or show) for download.
   void scriptDownload(const std::string& id);
   // Scripts: no download queued or running.
@@ -215,6 +218,7 @@ class App : public browse::BrowserHost {
   void repositoryModeChanged();
   void startPlayback(media::Playable p);
   void stopPlayback();
+  void rememberTrack(bool audio, int64_t id);
   void updatePlayback(float dt);
   void playNext();
   void showUpNext(bool show);
