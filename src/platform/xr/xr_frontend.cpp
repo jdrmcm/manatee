@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -48,14 +49,30 @@ XrPosef toXr(const Pose& p) {
   return o;
 }
 
+// Content images (video, browser, panels) go to the compositor one frame
+// after they are drawn, once the GPU has finished them: a fence is set when
+// drawing ends and the image is released at the start of the next frame
+// (waiting there if the GPU is still busy). Released at once, an image the
+// GPU had not finished could be shown with its old content, a picture from
+// a few frames earlier, unless the runtime's GL to Vulkan sync holds the
+// compositor back, which is not relied on.
+// MATINEE_XR_RELEASE=now releases at once instead, to compare.
+const bool kReleaseNextFrame = [] {
+  const char* v = std::getenv("MATINEE_XR_RELEASE");
+  return !(v && std::strcmp(v, "now") == 0);
+}();
+
 // One OpenXR swapchain with a framebuffer per image.
 struct Swapchain {
   XrSwapchain handle = XR_NULL_HANDLE;
   int width = 0, height = 0;
   std::vector<std::unique_ptr<RenderTarget>> targets;
   uint32_t current = 0;
+  bool acquired = false;  // current is held by the app
   bool released = false;  // at least one image went to the compositor
   uint32_t shown = 0;     // the image released last
+  uint64_t acquires = 0, releases = 0;
+  double waitMs = 0;      // GPU wait before the last release
 
   bool create(XrSession session, XrGraphicsBinding& gfx, int64_t format, int w, int h, XrSwapchainUsageFlags usage) {
     XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -80,14 +97,19 @@ struct Swapchain {
   const RenderTarget* acquire() {
     XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     if (XR_FAILED(xrAcquireSwapchainImage(handle, &ai, &current))) return nullptr;
+    acquired = true;
+    ++acquires;
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wi.timeout = XR_INFINITE_DURATION;
     if (XR_FAILED(xrWaitSwapchainImage(handle, &wi))) return nullptr;
     return targets[current].get();
   }
   void release() {
+    if (!acquired) return;
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     xrReleaseSwapchainImage(handle, &ri);
+    acquired = false;
+    ++releases;
     released = true;
     shown = current;
   }
@@ -100,17 +122,43 @@ struct Swapchain {
 
 class SwapchainSurface : public Surface {
  public:
-  SwapchainSurface(Swapchain sc) : sc_(std::move(sc)) {
+  SwapchainSurface(Swapchain sc, std::vector<SwapchainSurface*>* live) : sc_(std::move(sc)), live_(live) {
     width = sc_.width;
     height = sc_.height;
+    live_->push_back(this);
   }
-  ~SwapchainSurface() override { sc_.destroy(); }
+  ~SwapchainSurface() override {
+    settle();
+    live_->erase(std::find(live_->begin(), live_->end(), this));
+    sc_.destroy();
+  }
   const RenderTarget& begin() override {
+    settle();  // drawn twice in one frame: the first one goes out now
     const RenderTarget* t = sc_.acquire();
     return t ? *t : dummy_;
   }
-  void end() override { sc_.release(); }
+  void end() override {
+    if (!sc_.acquired) return;
+    if (!kReleaseNextFrame) {
+      sc_.waitMs = 0;
+      sc_.release();
+      return;
+    }
+    fence_ = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();
+  }
+  // Releases an image drawn earlier, waiting for the GPU to finish it.
+  void settle() {
+    if (!fence_) return;
+    double t0 = uptimeMs();
+    glClientWaitSync(fence_, GL_SYNC_FLUSH_COMMANDS_BIT, 200'000'000);
+    glDeleteSync(fence_);
+    fence_ = nullptr;
+    sc_.waitMs = uptimeMs() - t0;
+    sc_.release();
+  }
   GLuint sampleTexture() const override { return 0; }
+  int imageIndex() const override { return int(sc_.current); }
   GLuint shownTexture() const override {
     return sc_.released && sc_.shown < sc_.targets.size() ? sc_.targets[sc_.shown]->texture() : 0;
   }
@@ -118,6 +166,8 @@ class SwapchainSurface : public Surface {
 
  private:
   Swapchain sc_;
+  std::vector<SwapchainSurface*>* live_;
+  GLsync fence_ = nullptr;
   RenderTarget dummy_;
 };
 
@@ -141,7 +191,7 @@ enum Hand { kLeft = 0, kRight = 1 };
 
 class XrFrontend : public SurfaceFactory, public ScriptHost {
  public:
-  explicit XrFrontend(const FrontendOptions& o) : opts_(o) {}
+  explicit XrFrontend(const FrontendOptions& o) : opts_(o) { opts_.app.video.timed = true; }
   ~XrFrontend() override { teardown(); }
   int run();
 
@@ -153,7 +203,7 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
       LOGE("swapchain for %s failed", name);
       return std::make_unique<TextureSurface>(w, h);
     }
-    return std::make_unique<SwapchainSurface>(std::move(sc));
+    return std::make_unique<SwapchainSurface>(std::move(sc), &liveSurfaces_);
   }
   bool supportsCylinderLayers() const override { return hasCylinder_; }
   bool supportsPassthrough() const override { return hasAlphaBlend_; }
@@ -213,6 +263,7 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   void applyLifecycle();
   void logInteractionProfiles();
   void captureFlat(const XrView& eye);
+  void followDisplayPeriod(XrDuration period);
 
   bool hasExt(const char* name) const { return available_.count(name) != 0; }
 
@@ -241,11 +292,13 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   PFN_xrGetDisplayRefreshRateFB getRate_ = nullptr;
   PFN_xrRequestDisplayRefreshRateFB requestRate_ = nullptr;
   std::vector<float> rates_;
+  PFN_xrConvertTimeToTimespecTimeKHR toTimespec_ = nullptr;
   float rate_ = 0, requested_ = 0;
   double nextRateCheck_ = 0;
 
   std::vector<XrViewConfigurationView> viewConfigs_;
   Swapchain eye_[2];
+  std::vector<SwapchainSurface*> liveSurfaces_;
   // Rays, cursors and handles, one cell each, shown as quad layers.
   static constexpr int kAtlas = 512;
   Swapchain overlayAtlas_;
@@ -279,6 +332,17 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   double lastNow_ = 0;
   XrTime lastTime_ = 0;
   uint64_t frames_ = 0;
+  // The runtime's frame period, when it disagrees with the rate it reports.
+  int periodMismatch_ = 0;
+  bool ratesWrong_ = false;  // then the offered list is not trusted either
+  // MATINEE_XR_RENDER=always: draw and submit even when the runtime says
+  // shouldRender is false (headset idle), so test runs take the worn path.
+  bool renderAlways_ = [] {
+    const char* v = std::getenv("MATINEE_XR_RENDER");
+    return v && std::strcmp(v, "always") == 0;
+  }();
+  XrTime firstTime_ = 0;
+  uint64_t logAcq_ = 0, logRel_ = 0;
   std::string shotPath_;
   RenderTarget shotScene_, shotOut_;
 };
@@ -316,6 +380,8 @@ bool XrFrontend::createInstance() {
   hasFrameController_ = hasExt("XR_VALVE_frame_controller_interaction");
   hasRefreshRate_ = hasExt(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
   if (hasRefreshRate_) want.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+  bool timespec = hasExt(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
+  if (timespec) want.push_back(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
   if (hasCylinder_) want.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
   if (hasHandInteraction_) want.push_back("XR_EXT_hand_interaction");
   if (hasFrameController_) want.push_back("XR_VALVE_frame_controller_interaction");
@@ -363,6 +429,10 @@ bool XrFrontend::createInstance() {
   }
   if (!hasOpaque && !modes.empty()) opaqueMode_ = modes[0];
   LOGI("blend modes: %u, alpha blend (passthrough): %s", bn, hasAlphaBlend_ ? "yes" : "no");
+  toTimespec_ = nullptr;
+  if (timespec)
+    xrGetInstanceProcAddr(instance_, "xrConvertTimeToTimespecTimeKHR", reinterpret_cast<PFN_xrVoidFunction*>(&toTimespec_));
+  LOGI("XrTime to CLOCK_MONOTONIC: %s", toTimespec_ ? "XR_KHR_convert_timespec_time" : "taken as the same clock");
   if (hasRefreshRate_) {
     xrGetInstanceProcAddr(instance_, "xrEnumerateDisplayRefreshRatesFB",
                           reinterpret_cast<PFN_xrVoidFunction*>(&enumRates_));
@@ -682,7 +752,7 @@ void XrFrontend::applyLifecycle() {
 
 // Asks for a refresh rate that suits what is on screen, once a second.
 void XrFrontend::updateRefreshRate(double now) {
-  if (!requestRate_ || rates_.empty() || now < nextRateCheck_) return;
+  if (!requestRate_ || rates_.empty() || ratesWrong_ || now < nextRateCheck_) return;
   nextRateCheck_ = now + 1.0;
   double fps = 0;
   if (app_->playing()) fps = app_->video().stats().containerFps;
@@ -858,11 +928,48 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
   return in;
 }
 
+// SteamVR on the Steam Frame reports 120 Hz through XR_FB_display_refresh_rate
+// and then runs the app at 72 Hz without a change event. The frame period
+// is what the display really does; mpv is told that.
+void XrFrontend::followDisplayPeriod(XrDuration period) {
+  if (period <= 0) return;
+  double hz = 1e9 / double(period);
+  if (std::fabs(hz - rate_) < 0.5) {
+    periodMismatch_ = 0;
+    return;
+  }
+  if (++periodMismatch_ < 30) return;
+  periodMismatch_ = 0;
+  LOGI("display runs at %.2f Hz (runtime said %.1f)", hz, rate_);
+  rate_ = float(hz);
+  ratesWrong_ = true;
+  app_->setDisplayRate(hz);
+}
+
 bool XrFrontend::frame() {
   XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
   XrFrameState fs{XR_TYPE_FRAME_STATE};
+  double tWait = uptimeMs();
   XR_CHECK(xrWaitFrame(session_, &wi, &fs));
+  double tBegin = uptimeMs();
   XR_CHECK(xrBeginFrame(session_, nullptr));
+  followDisplayPeriod(fs.predictedDisplayPeriod);
+  bool render = fs.shouldRender || renderAlways_;
+  {
+    // A picture drawn now reaches the display with the next frame's
+    // submission when content images go out a frame late.
+    XrTime shown = fs.predictedDisplayTime + (kReleaseNextFrame ? fs.predictedDisplayPeriod : 0);
+    int64_t ns = int64_t(shown);
+    timespec ts;
+    if (toTimespec_ && XR_SUCCEEDED(toTimespec_(instance_, shown, &ts))) ns = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+    if (frames_ == 100) {
+      timespec now;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      LOGI("a picture drawn now reaches the display in %.1f ms",
+           double(ns - (int64_t(now.tv_sec) * 1000000000 + now.tv_nsec)) * 1e-6);
+    }
+    app_->setDisplayTiming(ns, fs.predictedDisplayPeriod);
+  }
 
   float dt = lastTime_ ? float(double(fs.predictedDisplayTime - lastTime_) * 1e-9) : 0.f;
   lastTime_ = fs.predictedDisplayTime;
@@ -870,6 +977,9 @@ bool XrFrontend::frame() {
   script_.step(now, *this);
   InputFrame in = readInput(fs.predictedDisplayTime, dt);
   app_->update(in);
+  // What was drawn last frame goes to the compositor now (see
+  // kReleaseNextFrame); this frame's drawing goes out with the next.
+  for (SwapchainSurface* s : liveSurfaces_) s->settle();
   app_->renderSurfaces();
   updateRefreshRate(now);
 
@@ -890,7 +1000,9 @@ bool XrFrontend::frame() {
   bool projection = !scene.environmentEmpty() || anyInProjection;
   bool passthrough = hasAlphaBlend_ && scene.passthrough > 0.001f;
 
-  if (fs.shouldRender) {
+  bool videoSubmitted = false;
+  auto* videoSc = dynamic_cast<SwapchainSurface*>(app_->videoSurface());
+  if (render) {
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
     vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     vli.displayTime = fs.predictedDisplayTime;
@@ -932,6 +1044,7 @@ bool XrFrontend::frame() {
       if (l.inProjection) continue;
       auto* ss = dynamic_cast<SwapchainSurface*>(l.surface);
       if (!ss || !ss->swapchain().released) continue;
+      if (ss == videoSc) videoSubmitted = true;
       XrSwapchainSubImage sub{ss->swapchain().handle, {{0, 0}, {ss->width, ss->height}}, 0};
       XrCompositionLayerFlags flags = l.blend ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
       if (l.shape == Layer::Shape::Cylinder && hasCylinder_) {
@@ -1007,7 +1120,7 @@ bool XrFrontend::frame() {
     }
   }
 
-  if (!fs.shouldRender && !shotPath_.empty()) {
+  if (!render && !shotPath_.empty()) {
     // The headset is idle: still take the scripted picture.
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
     vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1036,6 +1149,37 @@ bool XrFrontend::frame() {
     return false;
   }
   if (frames_++ == 0) LOGI("first frame submitted: %u layers", ei.layerCount);
+  if (frameLogOn()) {
+    // One line per frame for tools/framecheck.py: display time and period,
+    // shouldRender, time in xrWaitFrame and from xrBeginFrame to the end of
+    // xrEndFrame; what was drawn into the video swapchain (image, draw
+    // number, mpv position; App's "D" lines carry the picture's frame code
+    // and checksum), acquires and releases of it this
+    // frame, the image the compositor now holds, whether the video layer
+    // went out, the GPU wait before its release, the layer count and mpv's
+    // dropped frames.
+    if (!firstTime_) firstTime_ = fs.predictedDisplayTime;
+    const App::VideoDraw& vd = app_->videoDraw();
+    uint64_t acq = 0, rel = 0;
+    int shown = -1;
+    double gw = 0;
+    if (videoSc) {
+      const Swapchain& sc = videoSc->swapchain();
+      acq = sc.acquires - logAcq_;
+      rel = sc.releases - logRel_;
+      logAcq_ = sc.acquires;
+      logRel_ = sc.releases;
+      shown = sc.released ? int(sc.shown) : -1;
+      gw = rel ? sc.waitMs : 0;
+    }
+    frameLog("F %llu t=%.3f dp=%.3f sr=%d w=%.2f cpu=%.2f vd=%d img=%d ds=%llu pos=%.3f late=%.2f acq=%llu rel=%llu "
+             "shown=%d sub=%d gw=%.2f L=%u drop=%lld",
+             (unsigned long long)frames_, double(fs.predictedDisplayTime - firstTime_) * 1e-6,
+             double(fs.predictedDisplayPeriod) * 1e-6, fs.shouldRender ? 1 : 0, tBegin - tWait,
+             uptimeMs() - tBegin, vd.drawn ? 1 : 0, vd.image, (unsigned long long)vd.seq, vd.position, vd.late,
+             (unsigned long long)acq, (unsigned long long)rel, shown, videoSubmitted ? 1 : 0, gw, ei.layerCount,
+             (long long)app_->video().stats().frameDrops);
+  }
   app_->presented();
   return true;
 }
@@ -1071,6 +1215,8 @@ void XrFrontend::teardown() {
   state_ = XR_SESSION_STATE_UNKNOWN;
   lastTime_ = 0;
   requested_ = 0;
+  ratesWrong_ = false;
+  periodMismatch_ = 0;
 }
 
 bool XrFrontend::startAll(const ResumeState& resume) {
@@ -1082,6 +1228,7 @@ bool XrFrontend::startAll(const ResumeState& resume) {
   if (resume.valid()) o.media.clear();
   if (!app_->init(o, this, gfx_->procLoader(), [] {})) return false;
   if (rate_ > 0) app_->setDisplayRate(rate_);
+  if (renderAlways_) LOGI("drawing every frame, whatever the runtime says (MATINEE_XR_RENDER)");
   return true;
 }
 

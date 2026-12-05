@@ -131,6 +131,7 @@ struct DownloadManager::Job {
   DownloadRow row;
   bool running = false;
   bool pauseReq = false, removeReq = false;
+  bool moveReq = false;  // the server address changed: start again there
   std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
   std::atomic<int64_t> live{0};  // bytes of the media file so far
   std::atomic<double> rate{0};
@@ -192,9 +193,16 @@ void DownloadManager::load() {
 
 void DownloadManager::setServer(const Server& s) {
   std::lock_guard<std::mutex> lock(mu_);
+  bool moved = s.valid() && server_.valid() && s.url != server_.url;
   server_ = s;
   if (s.valid())
-    for (auto& [id, j] : jobs_) j->retryAt = 0;  // back online: try now
+    for (auto& [id, j] : jobs_) {
+      j->retryAt = 0;  // back online: try now
+      if (moved && j->running) {
+        j->moveReq = true;
+        *j->cancel = true;
+      }
+    }
   pump();
 }
 
@@ -1078,13 +1086,20 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
   }
 
   bool removed = false;
+  std::string netError;
   {
     std::lock_guard<std::mutex> lock(mu_);
     job.running = false;
     --running_;
     DownloadRow& r = job.row;
+    bool moved = job.moveReq;
+    job.moveReq = false;
     if (job.removeReq) {
       removed = true;
+    } else if (result == Transfer::Stopped && moved && !job.pauseReq) {
+      r.state = DownloadState::Queued;
+      job.retryAt = 0;
+      LOGI("download moves to the other server address");
     } else if (result == Transfer::Stopped) {
       // Paused by the user, or the app is closing (stays queued).
       r.state = job.pauseReq ? DownloadState::Paused : DownloadState::Queued;
@@ -1107,6 +1122,7 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
                                        : std::min(300.0, retryDelay * std::pow(2.0, std::min(job.attempts - 1, 6)));
       job.retryAt = steadyNow() + delay;
       LOGW("download interrupted (%s), retry in %.0f s", error.c_str(), job.retryAt - steadyNow());
+      if (error == "Connection lost" && onNetError) netError = srv.url;
     } else {
       r.state = DownloadState::Failed;
       r.error = error;
@@ -1116,6 +1132,7 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
     pump();
   }
   if (removed) finishRemove(job.row);
+  if (!netError.empty()) onNetError(netError);
   bump();
 }
 

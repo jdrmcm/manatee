@@ -102,15 +102,35 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
   if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
   offlineRepo_ = std::make_unique<OfflineRepository>(downloads_.get(), states_.get(), main_);
   if (opts_.session.valid()) {
-    online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_);
+    jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
+    online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
     authHeader_ = jf::authHeader("Linux", opts_.session.deviceId, JellyfinRepository::kVersion,
                                  opts_.session.accessToken);
+    net::Transport* t = transport_;
+    std::weak_ptr<bool> alive = alive_;
+    jfKeeper_ = std::make_shared<AddressKeeper>(
+        jfBase_, opts_.session.serverId,
+        [t](const std::string& base, int ms) { return jellyfinIdentity(*t, base, ms); },
+        [this, alive] {
+          main_->post([this, alive] {
+            if (auto a = alive.lock(); a && *a) addressChanged();
+          });
+        });
+    jfKeeper_->label = "jellyfin";
+    std::weak_ptr<AddressKeeper> keeper = jfKeeper_;
+    auto failed = [keeper](const std::string& url) {
+      if (auto k = keeper.lock()) k->failed(url);
+    };
+    online_->onNetError = failed;
+    downloads_->onNetError = failed;
   }
   sessionOk_ = online_ != nullptr;
   if (opts_.seerr.valid()) setSeerr(&opts_.seerr);
 }
 
 LibraryRepository::~LibraryRepository() {
+  seerrKeeper_.reset();
+  jfKeeper_.reset();
   seerr_.reset();
   *alive_ = false;
   *cancel_ = true;
@@ -135,6 +155,8 @@ void LibraryRepository::start() {
     LOGI("library: offline (%s)", opts_.networkAllowed ? "no session" : "network off");
     return;
   }
+  if (!opts_.session.localUrl.empty()) jfKeeper_->start();
+  if (seerrKeeper_ && seerr_ && !seerr_->base()->local().empty()) seerrKeeper_->start();
   if (!hasNetworkRoute()) {
     offline_ = downloads_->any();
     {
@@ -170,24 +192,77 @@ void LibraryRepository::startProbe() {
 
 LibraryRepository::Probe LibraryRepository::probe(SubtitlePrefs& prefs) {
   if (!hasNetworkRoute()) return Probe::Unreachable;
-  net::Request r;
-  r.url = opts_.session.serverUrl + "/Users/" + opts_.session.userId;
-  r.headers = {authHeader_, "Accept: application/json"};
-  r.connectTimeoutMs = kProbeConnectMs;
-  r.timeoutMs = kProbeTotalMs;
-  r.cancel = cancel_;
-  auto t0 = steadyMs();
-  net::Response res = transport_->send(r);
-  LOGI("library: server check %d %s (%lld ms)", res.status, res.error.c_str(), (long long)(steadyMs() - t0));
-  if (res.status == 401 || res.status == 403) return Probe::Unauthorized;
-  if (!res.ok()) return Probe::Unreachable;
-  json j = json::parse(res.body, nullptr, false);
-  if (j.is_object())
-    if (auto c = j.find("Configuration"); c != j.end() && c->is_object()) {
-      prefs.language = c->value("SubtitleLanguagePreference", "");
-      prefs.mode = c->value("SubtitleMode", "");
-    }
-  return Probe::Ok;
+  auto check = [this](const std::string& base, SubtitlePrefs& out) {
+    net::Request r;
+    r.url = base + "/Users/" + opts_.session.userId;
+    r.headers = {authHeader_, "Accept: application/json"};
+    r.connectTimeoutMs = kProbeConnectMs;
+    r.timeoutMs = kProbeTotalMs;
+    r.cancel = cancel_;
+    auto t0 = steadyMs();
+    net::Response res = transport_->send(r);
+    LOGI("library: server check %d %s (%lld ms)", res.status, res.error.c_str(), (long long)(steadyMs() - t0));
+    if (res.status == 401 || res.status == 403) return Probe::Unauthorized;
+    if (!res.ok()) return Probe::Unreachable;
+    json j = json::parse(res.body, nullptr, false);
+    if (j.is_object())
+      if (auto c = j.find("Configuration"); c != j.end() && c->is_object()) {
+        out.language = c->value("SubtitleLanguagePreference", "");
+        out.mode = c->value("SubtitleMode", "");
+      }
+    return Probe::Ok;
+  };
+  if (jfBase_->local().empty()) return check(jfBase_->url(), prefs);
+  // With a local address, both are tried at the same time (the local one
+  // answers in 0.4 s or is not used) and the first that answers decides:
+  // a dead local address costs nothing, and a dead main one is not waited
+  // for when the local one works.
+  struct Race {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool mainDone = false, localDone = false;
+    Probe main = Probe::Unreachable, local = Probe::Unreachable;
+    SubtitlePrefs mainPrefs, localPrefs;
+  };
+  auto race = std::make_shared<Race>();
+  std::string mainUrl = jfBase_->main();
+  bg_.post([race, check, mainUrl] {
+    SubtitlePrefs p;
+    Probe r = check(mainUrl, p);
+    std::lock_guard<std::mutex> lock(race->mu);
+    race->mainDone = true;
+    race->main = r;
+    race->mainPrefs = p;
+    race->cv.notify_all();
+  });
+  std::weak_ptr<AddressKeeper> keeper = jfKeeper_;
+  bg_.post([this, race, check, keeper] {
+    SubtitlePrefs p;
+    Probe r = Probe::Unreachable;
+    auto k = keeper.lock();
+    if (k && !stop_ && k->proveLocal()) r = check(jfBase_->local(), p);
+    std::lock_guard<std::mutex> lock(race->mu);
+    race->localDone = true;
+    race->local = r;
+    race->localPrefs = p;
+    race->cv.notify_all();
+  });
+  auto decided = [&] {
+    bool mainOk = race->mainDone && race->main != Probe::Unreachable;
+    bool localOk = race->localDone && race->local != Probe::Unreachable;
+    return mainOk || localOk || (race->mainDone && race->localDone) || stop_;
+  };
+  std::unique_lock<std::mutex> lock(race->mu);
+  race->cv.wait_for(lock, std::chrono::milliseconds(kProbeTotalMs + 1000), decided);
+  if (race->mainDone && race->main != Probe::Unreachable) {
+    prefs = race->mainPrefs;
+    return race->main;
+  }
+  if (race->localDone && race->local != Probe::Unreachable) {
+    prefs = race->localPrefs;
+    return race->local;
+  }
+  return Probe::Unreachable;
 }
 
 void LibraryRepository::applyProbe(Probe p, const SubtitlePrefs& prefs) {
@@ -262,7 +337,7 @@ void LibraryRepository::setOffline(bool on) {
 DownloadManager::Server LibraryRepository::server() const {
   DownloadManager::Server s;
   if (!online_ || !opts_.networkAllowed) return s;
-  s.url = opts_.session.serverUrl;
+  s.url = jfBase_->url();
   s.userId = opts_.session.userId;
   s.deviceId = opts_.session.deviceId;
   s.authHeader = authHeader_;
@@ -316,7 +391,7 @@ void LibraryRepository::syncPass() {
   auto send = [&](const std::string& method, const std::string& path, const std::string& body) {
     net::Request r;
     r.method = method;
-    r.url = s.serverUrl + path;
+    r.url = jfBase_->url() + path;
     r.headers = {authHeader_, "Accept: application/json"};
     if (!body.empty()) r.headers.push_back("Content-Type: application/json");
     r.body = body;
@@ -819,6 +894,8 @@ void LibraryRepository::setDownloadVolume(const std::string& id) {
 // ---------------------------------------------------------------- requests
 
 void LibraryRepository::setSeerr(const SeerrSession* s) {
+  seerrKeeper_.reset();
+  if (s && s != &opts_.seerr) opts_.seerr = *s;
   if (seerr_) seerrBase_ += seerr_->version();
   seerr_.reset();
   ++seerrBase_;  // screens refresh: rows, search and pages change
@@ -843,6 +920,70 @@ void LibraryRepository::setSeerr(const SeerrSession* s) {
     if (!fresh) ++ownVersion_;  // gone: Seerr parts leave the screens
     if (onSeerrSession) onSeerrSession(fresh);
   };
+  makeSeerrKeeper();
+}
+
+void LibraryRepository::makeSeerrKeeper() {
+  seerrKeeper_.reset();
+  if (!seerr_) return;
+  net::Transport* t = transport_;
+  std::weak_ptr<bool> alive = alive_;
+  seerrKeeper_ = std::make_shared<AddressKeeper>(
+      seerr_->base(), opts_.seerr.fingerprint,
+      [t](const std::string& base, int ms) { return seerrIdentity(*t, base, ms); },
+      [this, alive] {
+        main_->post([this, alive] {
+          if (auto a = alive.lock(); a && *a && onAddressChange) onAddressChange();
+        });
+      });
+  seerrKeeper_->label = "seerr";
+  std::weak_ptr<AddressKeeper> keeper = seerrKeeper_;
+  seerr_->onNetError = [keeper](const std::string& url) {
+    if (auto k = keeper.lock()) k->failed(url);
+  };
+  if (!seerr_->base()->local().empty() && opts_.networkAllowed) seerrKeeper_->start();
+}
+
+// ---------------------------------------------------------------- addresses
+
+void LibraryRepository::addressChanged() {
+  // Transfers move to the address now in use (they resume with a range).
+  if (!offline_ || (manual_ && serverOk_)) downloads_->setServer(server());
+  if (onAddressChange) onAddressChange();
+}
+
+LibraryRepository::Addresses LibraryRepository::jellyfinAddresses() const {
+  Addresses a;
+  if (!jfBase_) return a;
+  a.main = jfBase_->main();
+  a.local = jfBase_->local();
+  a.onLocal = jfBase_->onLocal();
+  return a;
+}
+
+LibraryRepository::Addresses LibraryRepository::seerrAddresses() const {
+  Addresses a;
+  if (!seerr_) return a;
+  auto b = seerr_->base();
+  a.main = b->main();
+  a.local = b->local();
+  a.onLocal = b->onLocal();
+  return a;
+}
+
+std::string LibraryRepository::serverId() const { return jfKeeper_ ? jfKeeper_->expectedId() : std::string(); }
+
+void LibraryRepository::setLocalAddresses(const std::string& jellyfin, const std::string& seerr) {
+  if (jfKeeper_) {
+    opts_.session.localUrl = jellyfin;
+    jfKeeper_->setAddresses(jfBase_->main(), jellyfin);
+    if (!jellyfin.empty() && opts_.networkAllowed) jfKeeper_->start();
+  }
+  if (seerr_ && seerrKeeper_) {
+    opts_.seerr.localUrl = seerr;
+    seerrKeeper_->setAddresses(seerr_->base()->main(), seerr);
+    if (!seerr.empty() && opts_.networkAllowed) seerrKeeper_->start();
+  }
 }
 
 bool LibraryRepository::canRequest() const {

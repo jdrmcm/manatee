@@ -54,16 +54,31 @@ std::string get(const json& j, const char* k) {
 
 }  // namespace
 
-std::string Session::cacheKey() const {
-  // FNV-1a over server and user; the folder name must not reveal either.
+namespace {
+
+// FNV-1a; the folder name must not reveal the server or the user.
+std::string hashKey(const std::string& text) {
   uint64_t h = 1469598103934665603ull;
-  for (char c : serverUrl + "|" + userId) {
+  for (char c : text) {
     h ^= uint8_t(c);
     h *= 1099511628211ull;
   }
   char buf[20];
   std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
   return buf;
+}
+
+}  // namespace
+
+std::string Session::addressKey() const { return hashKey(serverUrl + "|" + userId); }
+std::string Session::idKey() const { return serverId.empty() ? addressKey() : hashKey("id:" + serverId + "|" + userId); }
+std::string Session::cacheKey() const { return storeKey.empty() ? addressKey() : storeKey; }
+
+std::string chooseStoreKey(const Session& s, const std::string& cacheRoot) {
+  struct stat st;
+  std::string old = s.addressKey();
+  if (::stat((cacheRoot + "/" + old).c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return old;
+  return s.idKey();
 }
 
 bool loadSession(const std::string& path, Session& out) {
@@ -73,6 +88,8 @@ bool loadSession(const std::string& path, Session& out) {
   if (!j.is_object()) return false;
   Session s;
   s.serverUrl = get(j, "serverUrl");
+  s.localUrl = get(j, "localUrl");
+  s.storeKey = get(j, "storeKey");
   s.serverId = get(j, "serverId");
   s.serverName = get(j, "serverName");
   s.userId = get(j, "userId");
@@ -88,6 +105,8 @@ bool saveSession(const std::string& path, const Session& s) {
   json j = {{"serverUrl", s.serverUrl}, {"serverId", s.serverId}, {"serverName", s.serverName},
             {"userId", s.userId},       {"userName", s.userName}, {"accessToken", s.accessToken},
             {"deviceId", s.deviceId}};
+  if (!s.localUrl.empty()) j["localUrl"] = s.localUrl;
+  if (!s.storeKey.empty()) j["storeKey"] = s.storeKey;
   return writePrivate(path, j.dump(2) + "\n");
 }
 
@@ -100,6 +119,7 @@ bool loadDevSession(const std::string& path, Session& out) {
   if (!j.is_object()) return false;
   Session s;
   s.serverUrl = normalizeServerUrl(get(j, "jellyfin_url"));
+  s.localUrl = normalizeServerUrl(get(j, "jellyfin_local_url"));
   s.userId = get(j, "user_id");
   s.accessToken = get(j, "access_token");
   s.deviceId = get(j, "device_id");

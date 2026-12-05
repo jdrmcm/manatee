@@ -9,6 +9,7 @@
 #include "core/tasks.h"
 #include "media/cache_store.h"
 #include "media/repository.h"
+#include "media/server_address.h"
 #include "media/session.h"
 #include "net/http.h"
 
@@ -18,11 +19,17 @@ class JellyfinRepository : public Repository {
  public:
   // `store` may be closed (no caching). `transport` and `main` must outlive
   // the repository.
+  // `base` holds the main and local addresses (see server_address.h);
+  // null: the session's main address only.
   JellyfinRepository(Session session, CacheStore* store, net::Transport* transport, MainQueue* main,
-                     int threads = 6);
+                     int threads = 6, std::shared_ptr<ServerBase> base = nullptr);
   ~JellyfinRepository() override;
 
   const Session& session() const { return session_; }
+  // The address requests, artwork and streams use now.
+  std::string baseUrl() const { return base_->url(); }
+  // Worker thread: a request to this address got no answer.
+  std::function<void(const std::string&)> onNetError;
   // Requests queued or running.
   bool busy() const { return !pool_.idle(); }
   // Waits up to `ms` for queued reports to go out (before quitting).
@@ -56,6 +63,9 @@ class JellyfinRepository : public Repository {
  private:
   net::Response get(const std::string& path, int timeoutMs = 15000);
   net::Response post(const std::string& path, const std::string& body);
+  // Sends to the address in use; with no answer from it, once more to the
+  // other one if the keeper moved.
+  net::Response send(net::Request r, const std::string& path);
   // Store-then-network for one GET. `parse` turns the response JSON text
   // into T; `ser`/`deser` move T in and out of the store.
   template <class T>
@@ -66,6 +76,7 @@ class JellyfinRepository : public Repository {
   void markReachable(const net::Response& r);
 
   Session session_;
+  std::shared_ptr<ServerBase> base_;
   std::string authHeader_;
   CacheStore* store_;
   net::Transport* transport_;

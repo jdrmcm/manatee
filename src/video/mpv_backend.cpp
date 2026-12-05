@@ -5,7 +5,11 @@
 #include <mpv/render.h>
 #include <mpv/render_gl.h>
 
+#include <time.h>
+
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <future>
@@ -89,6 +93,14 @@ struct MpvBackend::Impl {
   bool hwDropped = false;  // this file was moved to software
   bool hwShown = false;    // the hardware gave pictures for this file
   double hwFailPos = -1;   // position at the first hardware error
+  // Display timing (VideoOptions::timed)
+  int64_t displayNs = 0, periodNs = 0;
+  int64_t clockOffsetNs = 0;  // mpv's clock minus CLOCK_MONOTONIC
+  double lastLate = NAN;      // lateness of the last frame drawn, ms
+  double latency = NAN;       // from drawing to the display, ms, smoothed
+  double videoPeriod = NAN;   // between frame times, ms, smoothed
+  int64_t lastTargetNs = 0;
+  double drawnLate = 0;
 };
 
 MpvBackend::MpvBackend() : d_(std::make_unique<Impl>()) {}
@@ -127,8 +139,10 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   set("audio-file-auto", "no");
   set("demuxer-max-bytes", "150MiB");  // load() raises it for network streams
   // The app renders when the display is ready instead of mpv blocking for
-  // the target time, so show frames when they are due.
-  set("video-timing-offset", "0");
+  // the target time. Without display timing, show frames when they are due.
+  // With it (XR), mpv hands each frame over 0.1 s early and the app keeps it
+  // for the display frame nearest its time (see frameReady).
+  set("video-timing-offset", opts.timed ? "0.1" : "0");
   if (opts.mute) set("ao", "null");
   if (opts.linearOutput) {
     // Output goes into sRGB textures: the GPU encodes on write. mpv must
@@ -170,6 +184,11 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   if (mpv_render_context_create(&d_->render, m, params) < 0) {
     LOGE("mpv_render_context_create failed");
     return false;
+  }
+  {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    d_->clockOffsetNs = mpv_get_time_us(m) * 1000 - (int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec);
   }
   mpv_set_wakeup_callback(m, onWakeup, d_.get());
   mpv_render_context_set_update_callback(d_->render, onRenderUpdate, d_.get());
@@ -263,6 +282,8 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   d_->hwDropped = false;
   d_->hwShown = false;
   d_->hwFailPos = -1;
+  d_->lastLate = d_->videoPeriod = NAN;
+  d_->lastTargetNs = 0;
   // Track choice for this file: off, a preferred language, or mpv's own.
   setAsync(d_->mpv, "slang", extra.subtitleLanguage);
   setAsync(d_->mpv, "sid", extra.subtitlesOff ? "no" : "auto");
@@ -487,6 +508,14 @@ void MpvBackend::poll() {
         if (std::strcmp(msg->prefix, "vd") == 0 && text.find("(hardware decoding)") != std::string::npos) {
           if (d_->hwErrors++ == 0) d_->hwFailPos = s.position;
         }
+        // No server addresses in the log: URLs become "<url>".
+        for (size_t at = text.find("://"); at != std::string::npos; at = text.find("://", at)) {
+          size_t from = at;
+          while (from > 0 && std::isalpha(static_cast<unsigned char>(text[from - 1]))) --from;
+          size_t to = text.find_first_of(" '\"\n", at);
+          text.replace(from, (to == std::string::npos ? text.size() : to) - from, "<url>");
+          at = from + 5;
+        }
         LOGW("mpv %s: %s", msg->prefix, text.c_str());
         break;
       }
@@ -524,8 +553,61 @@ bool MpvBackend::frameReady() {
     uint64_t flags = mpv_render_context_update(d_->render);
     if (flags & MPV_RENDER_UPDATE_FRAME) d_->frameReady = true;
   }
-  return d_->frameReady;
+  if (!d_->frameReady) return false;
+  d_->drawnLate = 0;
+  if (!d_->opts.timed || d_->displayNs == 0 || d_->periodNs <= 0) return true;
+  mpv_render_frame_info info{};
+  if (mpv_render_context_get_info(d_->render, {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info}) < 0) return true;
+  if (!(info.flags & MPV_RENDER_FRAME_INFO_PRESENT) || (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) ||
+      info.target_time == 0)
+    return true;
+  // Lateness: how long after its time the frame reaches the display if
+  // drawn now. Each frame goes out at the first display frame where that
+  // is at least `lo`, so it lands in a window one display period wide.
+  // Ideally the window is centred on zero (the nearest display frame), but
+  // mpv hands a frame over only after the one before it was due, about one
+  // video frame early, and the picture takes `latency` to reach the
+  // display; the window starts 3 ms above what that allows, or the start
+  // would hang on when mpv happens to wake. Near an edge of the window,
+  // timing noise would flip frames between two display frames (cadence 4,
+  // 2, 4, 2 for 24 fps at 72 Hz); after a frame close to an edge that edge
+  // moves 2 ms out, so the step comes once.
+  // The API says microseconds, like mpv_get_time_us(); mpv 0.37 and later
+  // give nanoseconds.
+  int64_t nowUs = mpv_get_time_us(d_->mpv);
+  int64_t targetNs = (info.target_time > nowUs * 100 ? info.target_time : info.target_time * 1000) - d_->clockOffsetNs;
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  double latency = double(d_->displayNs - (int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec)) * 1e-6;
+  d_->latency = std::isnan(d_->latency) ? latency : d_->latency + 0.05 * (latency - d_->latency);
+  double late = double(d_->displayNs - targetNs) * 1e-6;
+  double period = double(d_->periodNs) * 1e-6, slack = 2.0;
+  double lo = -period / 2;
+  if (!std::isnan(d_->videoPeriod)) lo = std::max(lo, d_->latency - d_->videoPeriod + 3.0);
+  double edge = lo;
+  if (!std::isnan(d_->lastLate)) {
+    if (d_->lastLate < lo + slack) edge = lo - slack;
+    else if (d_->lastLate > lo + period - slack) edge = lo + slack;
+  }
+  if (late < edge) return false;  // a later display frame is nearer its time
+  // Far off (a seek, a stall): no history for the next one.
+  d_->lastLate = late >= lo - slack && late <= lo + period + slack ? late : NAN;
+  if (d_->lastTargetNs) {
+    double vp = double(targetNs - d_->lastTargetNs) * 1e-6;
+    if (vp > 5 && vp < 200)
+      d_->videoPeriod = std::isnan(d_->videoPeriod) ? vp : d_->videoPeriod + 0.05 * (vp - d_->videoPeriod);
+  }
+  d_->lastTargetNs = targetNs;
+  d_->drawnLate = late;
+  return true;
 }
+
+void MpvBackend::setDisplayTiming(int64_t displayNs, int64_t periodNs) {
+  d_->displayNs = displayNs;
+  d_->periodNs = periodNs;
+}
+
+double MpvBackend::lastLatenessMs() const { return d_->drawnLate; }
 
 void MpvBackend::render(const RenderTarget& target) {
   mpv_opengl_fbo fbo{int(target.fbo()), target.width(), target.height(),

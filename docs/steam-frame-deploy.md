@@ -60,7 +60,12 @@ Debian libraries load fine next to SteamOS glibc 2.43.
    app's absolute path filled in goes to
    `~/.local/share/applications/matinee.desktop`, and the icon
    (`assets/icons/matinee.svg`, exported to PNGs beside it) to
-   `~/.local/share/icons/hicolor/<size>/apps/matinee.png`. The entry runs
+   `~/.local/share/icons/hicolor/<size>/apps/matinee.png` (16 to 256 px,
+   and the SVG under `scalable/apps/`), then touches
+   `~/.local/share/icons/hicolor`. Steam looks icons up through GTK, which
+   reads a theme folder's contents once and looks again only when the
+   folder's own time changes; icons copied in while Steam ran were never
+   seen ("Icon 'matinee' not present in theme" in the journal). The entry runs
    `matinee.sh --xr` through bash: SteamOS hides launchers whose program
    is a shell script outside Developer Mode. Matinee then shows in the
    Steam menu's bottom bar. `LAUNCHER=0` leaves the launcher alone (test
@@ -76,8 +81,11 @@ Debian libraries load fine next to SteamOS glibc 2.43.
    Steam shortcut is needed.
 
    ```sh
-   ~/matinee/app/matinee.sh --xr --verbose --mute 2> ~/matinee/log.txt
+   ~/matinee/app/matinee.sh --xr --verbose --mute
    ```
+
+   The log goes to `~/.local/state/matinee/matinee.log` in every case,
+   from the Steam bar too (the last five runs are kept).
 
 4. Quit with a script `quit` or the system menu; the log ends with the
    session going through STOPPING, IDLE and EXITING.
@@ -115,7 +123,11 @@ Debian libraries load fine next to SteamOS glibc 2.43.
 7. **Refresh rate (tested, partly).** The runtime offers one rate at a
    time: 120 Hz in some runs, 72 Hz in others, never a list. matinee
    therefore never asks for a change. Whether a list appears in some
-   other mode is unknown.
+   other mode is unknown. When the runtime says 120 Hz, SteamVR still
+   switches the session to 72 Hz right after it starts (its log: "Request
+   to change refresh to 72.000000Hz") with no change event; the app
+   follows the frame period instead (architecture.md, Presenting frames
+   in XR).
 8. **Hardware decode (tested).** See the next section.
 9. **Sleep and wake, tracking flags, hand tracking**: untested, need a
    person in the headset.
@@ -346,6 +358,45 @@ The Q10C rows and the 1080p Main10 rows ran at 72 Hz; the converter took
 costs about a fifth of a core instead of two, the same as 8-bit. The
 conversion itself takes 1.5 to 4.5 ms of GPU time a picture.
 
+
+## Frame presentation (tested, headset idle)
+
+"Every 5 seconds or so it jumps back and forth between 2 frames a few
+times and then continues" (a 1080p HEVC Main10 23.976 fps episode,
+streamed and downloaded, software decode too). The journal of those runs
+showed SteamVR switching the session to 72 Hz while the app had been told
+120 Hz, and its compositor reporting "Failed to signal gpu fence" every
+few tens of seconds.
+
+The frame log (`MATINEE_FRAMELOG=1`, `MATINEE_XR_RENDER=always`, testing.md)
+on `media/frames-1080p.mkv` with subtitles on, brightness 50%, Night on,
+Passthrough, 72 Hz (the only rate the runtime gave):
+
+| Build | Run | GPU done after the draw | Display frames per picture | back / stale / reverse |
+|---|---|---|---|---|
+| before (release at once) | 90 s, hardware | 11.9 ms median, 74 ms max (measured with a wait before release) | 3; 2 and 4 in half-second bursts every 13.9 s (63 of 2160) | 0 / 0 / 0 |
+| after | 290 s, hardware (Q10C) | released a frame later: wait 0.03 ms median, 7.5 ms max | 3; one 4 every 13.6 s (21 of 6957) | 0 / 0 / 0 |
+| after | 292 s, software | 0.03 ms median, 8.0 ms max | 3; one 4 every 13.6 s (24 of 7005) | 0 / 0 / 0 |
+| after | 164 s, library item streamed from the fake server, local address dropped at 75 s | 0.03 ms median, 0.2 ms max | 3; one 4 every 13 s (12 of 3888) | 0 / 0 / 0 |
+
+The app never drew an older picture or acquired an image without drawing
+it, before or after. What the app could not see is the compositor: with
+the headset idle it does not compose. Before the fix every video image
+went to the compositor about 12 ms before the GPU had finished it, at the
+GPU's idle clocks; a compositor that samples it then shows the image's
+old content, a picture from three frames earlier. That fits the report,
+and the bursts of 4, 2, 4, 2 at each film and display drift (every 13.9 s
+at 72 Hz) look like a picture going back and forth too. Both are fixed.
+Work per frame stayed at 0.5 ms median, under 3 ms at the 99th
+percentile, with position saves every 3 s and progress reports running.
+
+A run in the headset should show, in `frames.log` through
+`tools/framecheck.py`: display 72 (or 120) Hz, shouldRender off in a
+handful of frames at most, back, stale and reverse 0, cadence all 3 (5 at
+120 Hz) except one 4 (6) about every 14 s (8 s at 120 Hz), and GPU wait
+at release under a few ms. If the picture still jumps, `back` or a
+cadence other than that marks the frames, and `MATINEE_XR_RELEASE=now`
+gives the old release for comparison.
 
 ## Measurements still to take
 

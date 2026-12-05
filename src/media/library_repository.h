@@ -26,6 +26,7 @@
 #include "media/jellyfin_repository.h"
 #include "media/offline_repository.h"
 #include "media/seerr.h"
+#include "media/server_address.h"
 #include "media/sync.h"
 #include "media/volumes.h"
 
@@ -62,6 +63,25 @@ class LibraryRepository : public Repository {
   std::function<void(const SeerrSession*)> onSeerrSession;
   // Links Seerr (or unlinks with null). Main thread.
   void setSeerr(const SeerrSession* s);
+  // Main thread: the address in use changed (Jellyfin or Seerr).
+  std::function<void()> onAddressChange;
+  struct Addresses {
+    std::string main, local;
+    bool onLocal = false;
+  };
+  Addresses jellyfinAddresses() const;
+  Addresses seerrAddresses() const;  // empty when Seerr is not linked
+  // New local addresses (empty: none). The main ones change by opening the
+  // repository again. Main thread.
+  void setLocalAddresses(const std::string& jellyfin, const std::string& seerr);
+  // The server Id the local Jellyfin address must answer with.
+  std::string serverId() const;
+  // The Jellyfin address requests and streams use now.
+  std::string serverBaseUrl() const { return jfBase_ ? jfBase_->url() : std::string(); }
+  // A stream from `base` keeps stalling: check that address.
+  void streamStalled(const std::string& base) {
+    if (jfKeeper_) jfKeeper_->failed(base);
+  }
   bool hasDownloads() const { return downloads_->any(); }
   DownloadManager& downloads() { return *downloads_; }
   // Runs a sync pass now (tests and scripts).
@@ -131,6 +151,8 @@ class LibraryRepository : public Repository {
   void syncPass();
   void watch();
   DownloadManager::Server server() const;
+  void addressChanged();
+  void makeSeerrKeeper();
   template <class T>
   Callback<T> guard(Callback<T> cb, std::function<void(T&)> fix = nullptr);
   void overlay(Item& it) const { states_->apply(it, true); }
@@ -150,6 +172,9 @@ class LibraryRepository : public Repository {
   std::unique_ptr<OfflineRepository> offlineRepo_;
   std::unique_ptr<JellyfinRepository> online_;
   std::unique_ptr<SeerrRepository> seerr_;
+  std::shared_ptr<ServerBase> jfBase_;
+  // Shared so callbacks on worker threads can hold them weakly.
+  std::shared_ptr<AddressKeeper> jfKeeper_, seerrKeeper_;
 
   // Main thread.
   bool manual_ = false;
@@ -173,7 +198,7 @@ class LibraryRepository : public Repository {
   std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::thread watcher_;
-  TaskPool bg_{2, "mt-library"};  // last: its threads stop before the members they use go
+  TaskPool bg_{4, "mt-library"};  // last: its threads stop before the members they use go
 };
 
 }  // namespace mt::media

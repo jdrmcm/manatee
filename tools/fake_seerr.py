@@ -471,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "series4kEnabled": False, "discoverRegion": "", "streamingRegion": "",
                                     "originalLanguage": "", "mediaServerType": 2,
                                     "partialRequestsEnabled": not args.no_partial, "enableSpecialEpisodes": False,
-                                    "cacheImages": True, "vapidPublic": "", "enablePushRegistration": False,
+                                    "cacheImages": True, "vapidPublic": args.vapid, "enablePushRegistration": False,
                                     "locale": "en", "emailEnabled": False, "userEmailRequired": False,
                                     "newPlexLogin": True, "youtubeUrl": "", "jellyfinExternalHost": args.jellyfin,
                                     "jellyfinForgotPasswordUrl": "", "plexClientIdentifier": "", "versionCheck": True})
@@ -714,6 +714,8 @@ def png(w, h, top, bottom):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=5055)
+    parser.add_argument("--vapid", default="fake-seerr-push-key", help="web push key (tells installs apart)")
+    parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--jellyfin", default="http://127.0.0.1:8097")
     parser.add_argument("--approve-after", type=float, default=6, help="seconds until a request is approved")
     parser.add_argument("--download-seconds", type=float, default=30, help="seconds an approved request downloads")
@@ -728,4 +730,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.jellyfin = args.jellyfin.rstrip("/")
     seed()
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    ThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()

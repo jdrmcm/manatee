@@ -22,7 +22,9 @@ which choice wins), the page stack (replace, back to a page below), and
 for Seerr: JSON mapping (results, movie and show details,
 seasons, quota), request states (media status, requests, download
 progress, request answers) and the merged search with its duplicates
-left out. The head stabiliser gets synthetic pose streams (drift while
+left out; and the two addresses (the same-server rule, the Seerr
+fingerprint, the keeper moving to and from the local address, store
+names that survive an address change). The head stabiliser gets synthetic pose streams (drift while
 only inferred, a 0.9 m jump while tracked, a dropout with garbage and
 NaNs, return 10 cm away, leaning in plane mode, a slow vehicle turn, a
 deliberate glance) and must keep the screen within 3 mm per frame and
@@ -80,6 +82,8 @@ Commands, separated by `;` or new lines:
 | `open-search` | open search |
 | `open-requests` | open the Seerr requests view |
 | `link-seerr` | open the Link Seerr step |
+| `open-server` | open the Server page |
+| `address` | print an `ADDRESS` line: Jellyfin and Seerr on the local or main address, whether a local one is set |
 | `seerr` | print a `SEERR` line: linked, can request |
 | `offline on\|off` | downloads only by choice, or back online |
 | `sync` | run a progress sync pass now |
@@ -279,6 +283,75 @@ Never run these against a real Seerr or a real Jellyfin you care about:
 linking approves a Quick Connect code on the Jellyfin server and requests
 are real requests.
 
+## Two addresses
+
+The fakes stand in for a server with a main and a local address:
+
+| Option | Effect |
+|---|---|
+| `fake_jellyfin.py --server-id ID` | the Id `/System/Info/Public` and sign-in answer with |
+| `fake_jellyfin.py --bind ADDR` | listen there (default 127.0.0.1) |
+| `fake_jellyfin.py --discovery URL` | answer LAN discovery (UDP 7359) with URL |
+| `fake_jellyfin.py --port P --proxy-to URL` | no server: pass connections on to URL, so port P is a second address of the same server; kill it to make that address go away mid-transfer |
+| `fake_seerr.py --vapid KEY` | the web push key in the public settings (another value is another install) |
+
+`MATINEE_DISCOVERY_TO=127.0.0.1` sends the discovery question to this host
+instead of broadcasting it. A development session file takes
+`jellyfin_local_url` and `seerr_local_url`; a `session.json` written by
+hand (with `serverId` and `localUrl`) behaves as a real sign-in.
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --media media/tracks.mkv --big-mb 200 --rate 20000 &
+python3 tools/fake_jellyfin.py --port 8098 --proxy-to http://127.0.0.1:8097 &   # the local address
+```
+
+Measured on the development PC, headless, muted, a movie downloaded (so
+the first home answer waits up to 0.4 s for the server check), warm
+cache, 3 runs each, main address up:
+
+| Local address | Home on screen | In use |
+|---|---|---|
+| none | 256 to 263 ms | main |
+| up (same server) | 264 to 271 ms | local |
+| connection refused | 257 to 284 ms | main |
+| blackholed (`netshim`, packets dropped) | 260 to 270 ms | main |
+| another server (`--server-id other`) | 254 to 259 ms | main; it got only `/System/Info/Public` |
+
+With the main address refused or blackholed and the local one up, the
+app is online on the local address 0.1 s after start. A 200 MB download
+from the local address, which was killed at 114.6 MB, went on from the
+main address after 1 s with `Range: bytes=114556928-`, and the file
+matched the source (md5). A stream from the local address at 1.5 MB/s,
+killed at 16 s: mpv's own retries failed, after 3 s of buffering the app
+moved to the main address and opened the stream again at 19.9 s, and it
+played on (picture held about 7 s, since the slow fake left little in the
+cache). For Seerr, a local address of the same install is used, another
+install's (`--vapid other-key`) and a refused one are not.
+
+## Frame log
+
+`MATINEE_FRAMELOG=1` writes `frames.log` next to the log (see
+architecture.md, Logs). `tools/framecheck.py frames.log` checks it: a
+shown picture older than the one before (`back`), an image acquired
+without a picture drawn into it or held past the next frame (`stale`), mpv
+drawing an older picture (`reverse`), missed display frames (`late`), work
+longer than a display frame (`slow`), and how many display frames each
+picture stayed (cadence). It exits non-zero on `back`, `stale` or
+`reverse`. `media/frames-1080p.mkv` (`tools/make-test-clips.sh`: HEVC
+Main10 1080p, 23.976 fps, 5 minutes, a subtitle line every 2 s) carries its
+frame number in the top rows, so pictures are told apart exactly.
+
+With the headset idle, SteamVR keeps the session at SYNCHRONIZED and
+`shouldRender` false. `MATINEE_XR_RENDER=always` draws and submits as if
+it were true, and `session focused` keeps playback going:
+
+```sh
+MATINEE_FRAMELOG=1 MATINEE_XR_RENDER=always ~/matinee/app/matinee.sh --xr --mute --offline \
+  --config-dir ~/matinee/tmp/fl media/frames-1080p.mkv \
+  --script "wait-loaded; session focused; pick sub 1; wait 290; stats; quit"
+python3 tools/framecheck.py ~/matinee/tmp/fl/logs/frames.log
+```
+
 ## Offline runs
 
 `--offline` keeps the app off the network entirely: the transport refuses
@@ -299,8 +372,9 @@ LD_PRELOAD=/tmp/mt/netshim.so NETLOG=/tmp/mt/net.log FAKE_HOST=fakejelly.test FA
 address that never answers (`blackhole`), to nothing (`fail`), or hang
 (`stall`, `STALL_SECONDS`). A development session pointing at
 `http://fakejelly.test:8097` keeps the same local store across all four,
-so downloads made with `local` are there for the others. The store is
-keyed by server address and user.
+so downloads made with `local` are there for the others. A development
+session's store is keyed by its address and user (a signed-in session's by
+the `storeKey` saved at sign-in).
 
 A full disk: run the app with a file size limit and the signal ignored,
 so writes fail as they would on a full card:

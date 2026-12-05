@@ -95,4 +95,24 @@ META
     -metadata:s:s:0 language=eng -metadata:s:s:1 language=fre \
     $out/tracks.mkv
 fi
+
+# For the frame log (MATINEE_FRAMELOG, tools/framecheck.py): every picture
+# carries its frame number as 16 black or white cells, 120x40 px each, in
+# the top rows (bit 0 at the left). English subtitles change every 2 s.
+if [ ! -f $out/frames-1080p.mkv ]; then
+  python3 - "$tmp/subs.srt" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    for i in range(150):
+        a, b = i * 2, i * 2 + 1.6
+        ts = lambda t: "%02d:%02d:%02d,%03d" % (t // 3600, t // 60 % 60, int(t) % 60, int(t * 1000) % 1000)
+        f.write("%d\n%s --> %s\nLine %d of the subtitle track.\n\n" % (i + 1, ts(a), ts(b), i + 1))
+PY
+  $ff -f lavfi -i "testsrc2=size=1920x1080:rate=24000/1001:duration=300" \
+    -f lavfi -i "color=black:size=1920x40:rate=24000/1001:duration=300" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=300" -i "$tmp/subs.srt" \
+    -filter_complex "[1]format=gray,geq=lum='235*mod(floor(N/pow(2,floor(X/120))),2)'[code];[0][code]overlay=0:0,format=yuv420p10le[v]" \
+    -map "[v]" -map 2:a -map 3:s -c:v libx265 -preset ultrafast -crf 20 -x265-params log-level=error \
+    -c:a aac -b:a 128k -c:s srt -metadata:s:s:0 language=eng $out/frames-1080p.mkv
+fi
 ls -la $out

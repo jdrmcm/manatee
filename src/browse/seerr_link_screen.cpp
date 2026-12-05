@@ -3,7 +3,8 @@
 // Jellyfin Quick Connect code and approves it with this app's own Jellyfin
 // session, so nobody types a password or approves anything twice. If
 // Jellyfin will not take the approval from here, the code shows for
-// approving by hand; an API key is the last way in.
+// approving by hand; an API key is the last way in. Advanced adds an
+// optional local address (see media/server_address.h).
 #include <cmath>
 
 #include "browse/screens.h"
@@ -54,11 +55,33 @@ class LinkSeerrScreen : public Screen {
     formStep_->align = Align::Center;
     formStep_->gap = 20;
     formStep_->padding = Insets{0, 10, 0, 0};
-    hint_ = formStep_->add<Label>("Seerr address", look::kBody, FontWeight::Medium);
+    Node* fields = formStep_->add<Node>();
+    fields->axis = Axis::Row;
+    fields->gap = 28;
+    Node* mainCol = fields->add<Node>();
+    mainCol->axis = Axis::Column;
+    mainCol->align = Align::Center;
+    mainCol->gap = 14;
+    hint_ = mainCol->add<Label>("Seerr address", look::kBody, FontWeight::Medium);
     hint_->color = theme().textDim;
-    field_ = formStep_->add<TextField>("seerr.example.com");
+    field_ = mainCol->add<TextField>("seerr.example.com");
     field_->width = 900;
     field_->onChange = [this](const std::string&) { edited_ = true; };
+    field_->focusable = true;
+    field_->onActivate = [this] { target(field_); };
+    localCol_ = fields->add<Node>();
+    localCol_->axis = Axis::Column;
+    localCol_->align = Align::Center;
+    localCol_->gap = 14;
+    auto* lh = localCol_->add<Label>("Local address", look::kBody, FontWeight::Medium);
+    lh->color = theme().textDim;
+    local_ = localCol_->add<TextField>("192.168.1.10:5055");
+    local_->width = 720;
+    local_->active = false;
+    local_->focusable = true;
+    local_->onActivate = [this] { target(local_); };
+    localCol_->setVisible(false);
+    typing_ = field_;
     status_ = formStep_->add<Label>("", look::kBody, FontWeight::Medium);
     status_->color = theme().accent;
     Node* buttons = formStep_->add<Node>();
@@ -68,12 +91,14 @@ class LinkSeerrScreen : public Screen {
     link_->onActivate = [this] { submit(); };
     skip_ = buttons->add<ActionButton>(Icon::None, "Skip", ActionButton::Kind::Secondary);
     skip_->onActivate = [this] { b_.back(); };
+    advanced_ = buttons->add<ActionButton>(Icon::Down, "Advanced", ActionButton::Kind::Secondary);
+    advanced_->onActivate = [this] { showAdvanced(!localCol_->visible); };
     urlKb_ = formStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":5055"});
     keyKb_ = formStep_->add<Keyboard>(Keyboard::Layout::Key);
     for (Keyboard* kb : {urlKb_, keyKb_}) {
-      kb->onText = [this](const std::string& s) { field_->insert(s); };
-      kb->onErase = [this] { field_->erase(); };
-      kb->onClear = [this] { field_->setText(""); };
+      kb->onText = [this](const std::string& s) { typing_->insert(s); };
+      kb->onErase = [this] { typing_->erase(); };
+      kb->onClear = [this] { typing_->setText(""); };
       kb->onDone = [this] { submit(); };
     }
     keyKb_->setVisible(false);
@@ -137,10 +162,10 @@ class LinkSeerrScreen : public Screen {
   }
   bool wantsText() const override { return formStep_->visible; }
   void text(const std::string& s) override {
-    if (formStep_->visible) field_->insert(s);
+    if (formStep_->visible) typing_->insert(s);
   }
   void erase() override {
-    if (formStep_->visible) field_->erase();
+    if (formStep_->visible) typing_->erase();
   }
   bool back() override {
     // From the key or code step, back to the address; from there, leave.
@@ -335,10 +360,29 @@ class LinkSeerrScreen : public Screen {
     });
   }
 
-  void linked(const media::SeerrSession& s) {
+  void linked(const media::SeerrSession& linkedSession) {
     polling_ = false;
     showWorking("Linked");
+    media::SeerrSession s = linkedSession;
+    s.localUrl = media::normalizeServerUrl(local_->text());
     b_.host().seerrLinked(s);
+  }
+
+  // The keyboard types into `f`.
+  void target(TextField* f) {
+    for (TextField* x : {field_, local_}) {
+      x->active = x == f;
+      x->invalidate();
+    }
+    typing_ = f;
+  }
+
+  void showAdvanced(bool on) {
+    localCol_->setVisible(on);
+    advanced_->setIcon(on ? Icon::Up : Icon::Down);
+    field_->width = on ? 720 : 900;
+    field_->invalidateLayout();
+    if (!on) target(field_);
   }
 
   void failed(const std::string& error) {
@@ -361,6 +405,7 @@ class LinkSeerrScreen : public Screen {
       setField(server_.url.empty() ? address_ : server_.url);
     }
     hint_->setText("Seerr address");
+    advanced_->setVisible(true);
     urlKb_->setVisible(true);
     keyKb_->setVisible(false);
     urlKb_->setUpTarget(link_);
@@ -380,6 +425,8 @@ class LinkSeerrScreen : public Screen {
       field_->setText("");
     }
     hint_->setText("Seerr API key (Seerr settings, General)");
+    showAdvanced(false);
+    advanced_->setVisible(false);
     status_->setText(note);
     urlKb_->setVisible(false);
     keyKb_->setVisible(true);
@@ -393,7 +440,9 @@ class LinkSeerrScreen : public Screen {
   Node *formStep_ = nullptr, *workStep_ = nullptr, *codeStep_ = nullptr;
   Label *hint_ = nullptr, *status_ = nullptr, *workText_ = nullptr, *codeNote_ = nullptr, *code_ = nullptr,
         *waitText_ = nullptr;
-  TextField* field_ = nullptr;
+  TextField *field_ = nullptr, *local_ = nullptr, *typing_ = nullptr;
+  Node* localCol_ = nullptr;
+  ActionButton* advanced_ = nullptr;
   Keyboard *urlKb_ = nullptr, *keyKb_ = nullptr;
   ActionButton *link_ = nullptr, *skip_ = nullptr, *newCode_ = nullptr, *useKey_ = nullptr;
   Spinner* codeSpinner_ = nullptr;

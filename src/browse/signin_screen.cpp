@@ -1,10 +1,12 @@
 // Sign-in: type the server address on the on-screen keyboard, then approve
 // a Quick Connect code from another signed-in device. No password typing.
+// Advanced adds an optional local address (see media/server_address.h).
 #include <cmath>
 
 #include "browse/screens.h"
 #include "core/log.h"
 #include "media/jellyfin_repository.h"
+#include "media/server_address.h"
 #include "ui/keyboard.h"
 
 namespace mt::browse {
@@ -45,18 +47,44 @@ class SignInScreen : public Screen {
     urlStep_->axis = Axis::Column;
     urlStep_->align = Align::Center;
     urlStep_->gap = 24;
-    auto* hint = urlStep_->add<Label>("Server address", look::kBody, FontWeight::Medium);
-    hint->color = theme().textDim;
-    field_ = urlStep_->add<TextField>("192.168.1.10:8096");
-    field_->width = 900;
+    Node* fields = urlStep_->add<Node>();
+    fields->axis = Axis::Row;
+    fields->gap = 28;
+    auto column = [&](const char* label, const char* placeholder, TextField*& f) {
+      Node* c = fields->add<Node>();
+      c->axis = Axis::Column;
+      c->align = Align::Center;
+      c->gap = 14;
+      auto* hint = c->add<Label>(label, look::kBody, FontWeight::Medium);
+      hint->color = theme().textDim;
+      f = c->add<TextField>(placeholder);
+      f->width = 900;
+      f->focusable = true;
+      TextField* self = f;
+      f->onActivate = [this, self] { target(self); };
+      return c;
+    };
+    column("Server address", "jellyfin.example.com", field_);
+    localCol_ = column("Local address", "192.168.1.10:8096", local_);
+    localCol_->setVisible(false);
+    local_->active = false;
     status_ = urlStep_->add<Label>("", look::kBody, FontWeight::Medium);
     status_->color = theme().accent;
-    Node* statusRow = status_;
-    (void)statusRow;
+    Node* more = urlStep_->add<Node>();
+    more->axis = Axis::Row;
+    more->gap = 18;
+    advanced_ = more->add<ActionButton>(Icon::Down, "Advanced", ActionButton::Kind::Secondary);
+    advanced_->onActivate = [this] { showAdvanced(!localCol_->visible); };
+    find_ = more->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
+    find_->onActivate = [this] { findLocal(); };
+    find_->setVisible(false);
     kb_ = urlStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096"});
-    kb_->onText = [this](const std::string& s) { field_->insert(s); };
-    kb_->onErase = [this] { field_->erase(); };
+    kb_->onText = [this](const std::string& s) { typing_->insert(s); };
+    kb_->onErase = [this] { typing_->erase(); };
+    kb_->onClear = [this] { typing_->setText(""); };
     kb_->onDone = [this] { probe(); };
+    kb_->setUpTarget(advanced_);
+    typing_ = field_;
 
     // Step 2: Quick Connect code.
     codeStep_ = root_->add<Node>();
@@ -95,10 +123,10 @@ class SignInScreen : public Screen {
   Node* initialFocus() override { return codeStep_->visible ? static_cast<Node*>(newCode_) : kb_->doneKey(); }
   bool wantsText() const override { return urlStep_->visible; }
   void text(const std::string& s) override {
-    if (urlStep_->visible) field_->insert(s);
+    if (urlStep_->visible) typing_->insert(s);
   }
   void erase() override {
-    if (urlStep_->visible) field_->erase();
+    if (urlStep_->visible) typing_->erase();
   }
   bool back() override {
     if (codeStep_->visible) {
@@ -134,6 +162,45 @@ class SignInScreen : public Screen {
         if (!alive.expired()) fn(self);
       });
     };
+  }
+
+  // The keyboard types into `f`.
+  void target(TextField* f) {
+    for (TextField* x : {field_, local_}) {
+      x->active = x == f;
+      x->invalidate();
+    }
+    typing_ = f;
+  }
+
+  void showAdvanced(bool on) {
+    localCol_->setVisible(on);
+    find_->setVisible(on);
+    advanced_->setIcon(on ? Icon::Up : Icon::Down);
+    field_->width = local_->width = on ? 720 : 900;
+    field_->invalidateLayout();
+    if (!on) target(field_);
+  }
+
+  // Jellyfin's LAN discovery fills the local address with the first server
+  // that answers; it is used only once it proves to be the same server.
+  void findLocal() {
+    if (finding_) return;
+    finding_ = true;
+    status_->setText("Looking on this network\xE2\x80\xA6");
+    auto post = postBack();
+    pool_.post([post] {
+      auto found = media::discoverJellyfin(1500);
+      post([found](SignInScreen* s) {
+        s->finding_ = false;
+        if (found.empty()) {
+          s->status_->setText("None found");
+          return;
+        }
+        s->status_->setText("Found " + (found[0].name.empty() ? std::string("a server") : found[0].name));
+        s->local_->setText(found[0].address);
+      });
+    });
   }
 
   void probe() {
@@ -210,12 +277,14 @@ class SignInScreen : public Screen {
     waitText_->setText("Signing in");
     media::ServerInfo info = info_;
     std::string dev = b_.host().deviceId(), secret = secret_;
+    std::string local = localCol_->visible ? media::normalizeServerUrl(local_->text()) : std::string();
     net::Transport* t = &b_.host().transport();
     auto post = postBack();
-    pool_.post([t, info, dev, secret, post] {
+    pool_.post([t, info, dev, secret, local, post] {
       media::Session s;
       std::string err;
       bool ok = media::quickConnectFinish(*t, info, dev, secret, s, err);
+      s.localUrl = local;
       post([ok, s, err](SignInScreen* self) {
         if (ok)
           self->b_.host().signedIn(s);
@@ -236,7 +305,10 @@ class SignInScreen : public Screen {
 
   TaskPool pool_;
   Node *urlStep_ = nullptr, *codeStep_ = nullptr;
-  TextField* field_ = nullptr;
+  TextField *field_ = nullptr, *local_ = nullptr, *typing_ = nullptr;
+  Node* localCol_ = nullptr;
+  ActionButton *advanced_ = nullptr, *find_ = nullptr;
+  bool finding_ = false;
   Keyboard* kb_ = nullptr;
   Label *status_ = nullptr, *server_ = nullptr, *code_ = nullptr, *waitText_ = nullptr;
   Spinner* spinner_ = nullptr;

@@ -33,6 +33,14 @@ Download tests:
     --rate KB      send streams at most KB kilobytes per second
     --drop-after B close each stream connection after B bytes
 
+Two addresses (main and local):
+    --server-id ID      the Id /System/Info/Public answers with
+    --bind ADDR         listen there (default 127.0.0.1)
+    --discovery URL     answer Jellyfin's LAN discovery (UDP 7359) with URL
+    --proxy-to URL      no server: pass every connection on to URL, so a
+                        second port reaches the same server; kill it to make
+                        that address go away mid-transfer
+
     python3 tools/fake_jellyfin.py [--port 8097] [--media FILE] [--tiles DIR]
         [--library] [--anime] [--seed] [--sub-mode MODE] [--big-mb N] [--rate KB]
         [--drop-after B] [--authorize-off]
@@ -42,6 +50,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import struct
 import subprocess
 import sys
@@ -347,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/System/Info/Public":
-            return self.reply(200, {"Id": "fakeserver", "ServerName": "Fake", "Version": "10.11.0"})
+            return self.reply(200, {"Id": args.server_id, "ServerName": "Fake", "Version": "10.11.0"})
         if path == "/QuickConnect/Connect":
             secret = self.path.split("secret=")[-1]
             if secret not in pending:
@@ -533,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
             secret = json.loads(body or b"{}").get("Secret", "")
             if secret not in pending or not self.qc_approved(secret):
                 return self.reply(401)
-            return self.reply(200, {"AccessToken": TOKEN, "ServerId": "fakeserver", "User": USER})
+            return self.reply(200, {"AccessToken": TOKEN, "ServerId": args.server_id, "User": USER})
         if not self.authed():
             return self.reply(401)
         data = json.loads(body or b"{}") if body else {}
@@ -577,6 +586,50 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("fake-jellyfin: " + fmt % a + "\n")
 
 
+def discovery(url, server_id):
+    """Answers "who is JellyfinServer?" on UDP 7359."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", 7359))
+    while True:
+        data, peer = s.recvfrom(256)
+        if data.startswith(b"who is JellyfinServer"):
+            answer = {"Address": url, "Id": server_id, "Name": "Fake", "EndpointAddress": None}
+            s.sendto(json.dumps(answer).encode(), peer)
+            sys.stderr.write("fake-jellyfin: DISCOVERY answered\n")
+
+
+def proxy(bind, port, target):
+    """Passes each TCP connection on to the server at `target`."""
+    host, _, tport = target.split("://", 1)[1].partition(":")
+    tport = int(tport.split("/")[0] or 80)
+    ls = socket.socket()
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind((bind, port))
+    ls.listen(64)
+
+    def pipe(a, b):
+        try:
+            while True:
+                d = a.recv(65536)
+                if not d:
+                    break
+                b.sendall(d)
+        except OSError:
+            pass
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    while True:
+        c, _ = ls.accept()
+        u = socket.create_connection((host, tport))
+        threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+        threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8097)
@@ -591,9 +644,18 @@ if __name__ == "__main__":
     parser.add_argument("--anime", action="store_true")
     parser.add_argument("--seed", action="store_true")
     parser.add_argument("--sub-mode", default="Always")
+    parser.add_argument("--server-id", default="fakeserver")
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--discovery")
+    parser.add_argument("--proxy-to")
     args = parser.parse_args()
+    if args.proxy_to:
+        proxy(args.bind, args.port, args.proxy_to)
+        sys.exit(0)
+    if args.discovery:
+        threading.Thread(target=discovery, args=(args.discovery, args.server_id), daemon=True).start()
     if args.library:
         if not args.media:
             sys.exit("--library needs --media")
         build_library()
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    ThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()

@@ -212,6 +212,7 @@ void Browser::openSearch() { push(makeSearchScreen(*this)); }
 void Browser::openDownloads(const media::Item* show) { push(makeDownloadsScreen(*this, show)); }
 void Browser::openRequests() { push(makeRequestsScreen(*this)); }
 void Browser::openLinkSeerr() { push(makeLinkSeerrScreen(*this)); }
+void Browser::openServer() { push(makeServerScreen(*this)); }
 
 Node* Browser::focusRoot() const {
   Screen* t = top();

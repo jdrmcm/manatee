@@ -98,6 +98,9 @@ class HomeScreen : public Screen {
     offlineTab_->onActivate = [this] {
       if (media::Repository* r = repo()) r->setOffline(!r->offline());
     };
+    // Addresses of Jellyfin and Seerr; the icon shows which one is in use.
+    serverTab_ = tabs_->add<ActionButton>(Icon::Globe, "Server", ActionButton::Kind::Tab);
+    serverTab_->onActivate = [this] { b_.openServer(); };
     // Signing out takes two presses: the first asks.
     signOut_ = tabs_->add<ActionButton>(Icon::None, "Sign out", ActionButton::Kind::Tab);
     signOut_->onActivate = [this] {
@@ -211,6 +214,12 @@ class HomeScreen : public Screen {
       requestsTab_->setVisible(r->signedIn() && !r->offline());
       offlineTab_->setSelected(r->offline());
       offlineTab_->setVisible(r->signedIn() || r->offline());
+      serverTab_->setVisible(r->signedIn());
+      uint64_t av = b_.host().addressesVersion();
+      if (av != addressesShown_) {
+        addressesShown_ = av;
+        serverTab_->setIcon(b_.host().addresses().jellyfinOnLocal ? Icon::Home : Icon::Globe);
+      }
       if (!r->signedIn()) signOut_->setLabel("Sign in");
       else if (confirmOut_ <= 0) signOut_->setLabel("Sign out");
     }
@@ -453,6 +462,8 @@ class HomeScreen : public Screen {
 
   Backdrop* hero_ = nullptr;
   TopFade* fade_ = nullptr;
+  ActionButton* serverTab_ = nullptr;
+  uint64_t addressesShown_ = 0;
   ActionButton *signOut_ = nullptr, *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr;
   std::vector<media::Row> discover_;
   bool discoverAsked_ = false, discoverLogged_ = false, pendingDiscoverReady_ = false;

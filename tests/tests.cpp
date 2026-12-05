@@ -29,6 +29,8 @@
 #include "media/jellyfin_repository.h"
 #include "media/offline_store.h"
 #include "media/seerr_api.h"
+#include "media/server_address.h"
+#include "media/session.h"
 #include "media/sync.h"
 #include "media/tracks.h"
 #include "browse/browser.h"
@@ -1134,7 +1136,83 @@ static void testBrowserStack() {
   CHECK(!b.backTo(show) && b.back() && b.depth() == 1 && !b.back());
 }
 
+// Main and local addresses: the same-server rule, the keeper's moves, and
+// store names that do not depend on the address in use.
+static void testServerAddresses() {
+  using namespace mt::media;
+  CHECK(sameServer("abc", {true, "abc"}));
+  CHECK(!sameServer("abc", {true, "xyz"}));   // another server answers
+  CHECK(!sameServer("abc", {false, ""}));     // nothing answers
+  CHECK(!sameServer("", {true, ""}));
+  CHECK(seerrFingerprint(R"({"applicationTitle":"Seerr","vapidPublic":"K1"})") == "vapid:K1");
+  CHECK(seerrFingerprint(R"({"applicationTitle":"Seerr","vapidPublic":""})") !=
+        seerrFingerprint(R"({"applicationTitle":"Other","vapidPublic":""})"));
+  CHECK(seerrFingerprint(R"({"version":"1"})").empty());
+  CHECK(rebase("http://lan:8096/Videos/1/stream?x=1", "http://lan:8096", "https://pub") ==
+        "https://pub/Videos/1/stream?x=1");
+  CHECK(rebase("http://lan:80961/a", "http://lan:8096", "https://pub") == "http://lan:80961/a");
+  FoundServer f;
+  CHECK(parseDiscoveryReply(R"({"Address":"http://10.0.0.5:8096/","Id":"abc","Name":"Home"})", f) &&
+        f.address == "http://10.0.0.5:8096" && f.id == "abc");
+  CHECK(!parseDiscoveryReply("who is JellyfinServer?", f));
+
+  // The keeper with answers made up per address.
+  std::map<std::string, ServerIdentity> answers = {{"https://pub", {true, "abc"}}, {"http://lan", {true, "abc"}}};
+  std::mutex mu;
+  auto identify = [&](const std::string& base, int) {
+    std::lock_guard<std::mutex> lock(mu);
+    auto it = answers.find(base);
+    return it == answers.end() ? ServerIdentity{} : it->second;
+  };
+  auto base = std::make_shared<ServerBase>("https://pub", "http://lan");
+  int changes = 0;
+  AddressKeeper k(base, "abc", identify, [&] { ++changes; });
+  k.networkSignature = nullptr;
+  CHECK(base->url() == "https://pub");  // nothing proved yet
+  CHECK(k.proveLocal() && base->url() == "http://lan" && changes == 1);
+  k.failed("http://lan/Users/u");  // the local address stops answering
+  CHECK(base->url() == "https://pub" && changes == 2);
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    answers["http://lan"] = {true, "other"};  // another server took the address
+  }
+  CHECK(!k.proveLocal() && base->url() == "https://pub");
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    answers.erase("http://lan");  // refused or blackholed
+  }
+  CHECK(!k.proveLocal() && base->url() == "https://pub" && changes == 2);
+  // No Id known yet (development session): learnt from the main address.
+  answers["http://lan"] = {true, "abc"};
+  auto base2 = std::make_shared<ServerBase>("https://pub", "http://lan");
+  AddressKeeper k2(base2, "", identify, nullptr);
+  k2.networkSignature = nullptr;
+  CHECK(k2.proveLocal() && k2.expectedId() == "abc");
+
+  // Store names: fixed at sign-in, kept when the address changes.
+  Session s;
+  s.serverUrl = "https://pub";
+  s.serverId = "abc";
+  s.userId = "u1";
+  std::string legacy = s.addressKey();
+  CHECK(s.cacheKey() == legacy);  // sessions saved before the change
+  s.storeKey = s.idKey();
+  std::string key = s.cacheKey();
+  s.serverUrl = "https://other-name";
+  CHECK(s.cacheKey() == key && key != legacy);
+  std::string root = "/tmp/mt-test-keys-" + std::to_string(::getpid());
+  std::filesystem::create_directories(root + "/" + legacy);
+  Session again;
+  again.serverUrl = "https://pub";
+  again.serverId = "abc";
+  again.userId = "u1";
+  CHECK(chooseStoreKey(again, root) == legacy);  // signing in again keeps old downloads
+  std::filesystem::remove_all(root);
+  CHECK(chooseStoreKey(again, root) == again.idKey());
+}
+
 int main() {
+  testServerAddresses();
   testInputAndPlaybackRules();
   testStabilizer();
   testFacing();

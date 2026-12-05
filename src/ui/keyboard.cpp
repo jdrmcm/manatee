@@ -67,16 +67,21 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     return r;
   };
   bool top = true;
+  float stripEnd = 0;  // where the shortcut strip ends, in units
   if (!shortcuts.empty()) {
     Node* strip = newRow();
     for (const std::string& t : shortcuts) {
-      Key* k = strip->add<Key>(t, Icon::None, width(t.size() > 5 ? 2.25f : 1.75f), h);
+      float w = t.size() > 5 ? 2.25f : 1.75f;
+      Key* k = strip->add<Key>(t, Icon::None, width(w), h);
       k->onActivate = [this, t] { if (onText) onText(t); };
       topRow_.push_back(k);
+      stripEnd += w;
     }
     top = false;
   }
+  float x0 = 0;  // number row: keys with nothing of the strip above them go up too
   // Character keys: what they type, with Shift, and on the symbols page.
+  Node* numberRow = nullptr;
   auto chars = [&](Node* row, const char* normal, const char* shifted, const std::vector<const char*>& symbol,
                    float units = 1) {
     size_t n = std::strlen(normal);
@@ -90,7 +95,8 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
       c.key->onActivate = [this, index] { type(chars_[index]); };
       chars_.push_back(c);
       if (!first_) first_ = c.key;
-      if (top) topRow_.push_back(c.key);
+      if (top || (row == numberRow && x0 >= stripEnd)) topRow_.push_back(c.key);
+      if (row == numberRow) x0 += units;
     }
   };
   auto special = [&](Node* row, const std::string& label, Icon icon, float units, std::function<void()> fn) {
@@ -100,9 +106,10 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
   };
 
   Node* r0 = newRow();
+  numberRow = r0;
   chars(r0, "1234567890-=", "!@#$%^&*()_+", {"~", "`", "|", "\\", "{", "}", "[", "]", "<", ">", "_", "+"});
   Key* bksp = special(r0, "", Icon::Erase, 3.0f, [this] { if (onErase) onErase(); });
-  if (top) topRow_.push_back(bksp);
+  if (top || x0 >= stripEnd) topRow_.push_back(bksp);
 
   // The letter rows step right as on a real keyboard: Tab's width before q,
   // Caps before a, Shift before z.
@@ -222,7 +229,10 @@ bool TextField::animateSelf(float dt) {
 void TextField::drawSelf(Painter& p) {
   const Theme& th = theme();
   p.rect(frame, 18, Color::hex(0xFFFFFF12));
-  p.stroke(frame, 18, 2, active ? Color::hex(0xFFFFFF40) : Color::hex(0xFFFFFF1A));
+  // Focusable fields (more than one on a page): focus is the solid white
+  // ring, as on buttons; the field the keyboard types into is brighter.
+  Color ring = focused ? th.text : hovered ? Color::hex(0xFFFFFF66) : active ? Color::hex(0xFFFFFF40) : Color::hex(0xFFFFFF1A);
+  p.stroke(frame, 18, focused ? 3 : 2, ring);
   float x = frame.x + 28;
   if (icon != Icon::None) {
     drawIcon(p, icon, {x + 14, frame.center().y}, 30, th.textDim);

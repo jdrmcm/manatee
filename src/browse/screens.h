@@ -21,5 +21,7 @@ std::unique_ptr<Screen> makeDownloadsScreen(Browser& b, const media::Item* show)
 std::unique_ptr<Screen> makeRequestsScreen(Browser& b);
 // Links Seerr with the Jellyfin session; skippable.
 std::unique_ptr<Screen> makeLinkSeerrScreen(Browser& b);
+// Main and local addresses of Jellyfin and Seerr.
+std::unique_ptr<Screen> makeServerScreen(Browser& b);
 
 }  // namespace mt::browse

@@ -20,13 +20,16 @@
 #include "media/cache_store.h"
 #include "media/image_loader.h"
 #include "media/repository.h"
+#include "media/server_address.h"
 #include "media/session.h"
 #include "net/http.h"
 
 namespace mt::media {
 
 struct SeerrSession {
-  std::string url;             // no trailing slash
+  std::string url;             // the main address, no trailing slash
+  std::string localUrl;        // optional address on the home network
+  std::string fingerprint;     // seerrFingerprint() of the main address, at link time
   std::string cookie;          // "connect.sid=..."
   std::string apiKey;          // used instead of a cookie
   int userId = 0;              // Seerr's user id (sent as X-API-User with a key)
@@ -52,6 +55,7 @@ struct SeerrServer {
   std::string url, version, error;
   bool quickConnect = false;  // Jellyfin login with Quick Connect (Seerr 3.4 and later)
   bool partialRequests = true, imageProxy = false;
+  std::string fingerprint;  // seerrFingerprint() of its public settings
 };
 // Checks /api/v1/status and /api/v1/settings/public (no session needed).
 SeerrServer probeSeerr(net::Transport& t, const std::string& typed);
@@ -92,6 +96,10 @@ class SeerrRepository {
   std::function<bool(SeerrSession&)> relink;
   // Main thread: the session changed (save it) or is gone (null).
   std::function<void(const SeerrSession*)> onSession;
+  // Worker thread: a request to this address got no answer.
+  std::function<void(const std::string&)> onNetError;
+  // The main and local addresses and which one is in use.
+  std::shared_ptr<ServerBase> base() const { return base_; }
 
   void discover(Callback<std::vector<Row>> cb);
   void search(const std::string& text, Callback<std::vector<Item>> cb);
@@ -125,7 +133,8 @@ class SeerrRepository {
   SeerrSession session() const;
 
   mutable std::mutex mu_;
-  SeerrSession s_;  // under mu_ (relinking replaces it)
+  SeerrSession s_;  // under mu_ (relinking replaces it); its url is the main address
+  std::shared_ptr<ServerBase> base_;
   std::mutex relinkMu_;
   CacheStore* store_;
   net::Transport* transport_;

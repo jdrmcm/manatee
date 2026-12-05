@@ -5,6 +5,7 @@
 #include <sstream>
 #include <string>
 
+#include "core/config.h"
 #include "core/log.h"
 #include "core/paths.h"
 #include "platform/frontend.h"
@@ -39,7 +40,10 @@ void usage() {
       "  --verbose          debug logging\n"
       "\n"
       "Environment: MATINEE_HEADLESS=1, MATINEE_SCRIPT=..., MATINEE_MUTE=1,\n"
-      "MATINEE_DEV_SESSION=1 or a path");
+      "MATINEE_DEV_SESSION=1 or a path, MATINEE_FRAMELOG=1 (a line per XR frame)\n"
+      "\n"
+      "The log goes to $XDG_STATE_HOME/matinee/matinee.log (<config-dir>/logs\n"
+      "with --config-dir).");
 }
 
 bool envFlag(const char* name) {
@@ -122,6 +126,18 @@ int main(int argc, char** argv) {
       return 2;
     } else {
       o.app.media = a;
+    }
+  }
+  {
+    // The log file, and the frame log when MATINEE_FRAMELOG or
+    // debug.framelog in the settings file asks for it.
+    std::string dir = o.app.configDir.empty() ? mt::stateDir() : o.app.configDir + "/logs";
+    mt::openLogFile(dir);
+    mt::Config c;
+    c.load((o.app.configDir.empty() ? mt::configDir() : o.app.configDir) + "/settings.conf");
+    if (envFlag("MATINEE_FRAMELOG") || c.getBool("debug.framelog", false)) {
+      mt::openFrameLog(dir);
+      LOGI("frame log on: %s/frames.log", dir.c_str());
     }
   }
   if (mode == Xr) {

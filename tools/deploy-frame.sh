@@ -26,10 +26,16 @@ if [ "${LAUNCHER:-1}" = 1 ]; then
     data=\${XDG_DATA_HOME:-\$HOME/.local/share}
     mkdir -p \"\$data/applications\"
     sed \"s|@APPDIR@|\$app|g\" >\"\$data/applications/matinee.desktop\"
-    for n in 48 64 128 256; do
+    for n in 16 24 32 48 64 96 128 256; do
       mkdir -p \"\$data/icons/hicolor/\${n}x\${n}/apps\"
       cp \"\$app/share/matinee/icons/matinee-\$n.png\" \"\$data/icons/hicolor/\${n}x\${n}/apps/matinee.png\"
     done
+    mkdir -p \"\$data/icons/hicolor/scalable/apps\"
+    cp \"\$app/share/matinee/icons/matinee.svg\" \"\$data/icons/hicolor/scalable/apps/matinee.svg\"
+    # A running Steam looks icons up through GTK, which notices new files
+    # only when the theme folder's own time changes (as xdg-icon-resource
+    # does it).
+    touch \"\$data/icons/hicolor\"
     echo \"launcher: \$data/applications/matinee.desktop\"
   " <"$here/tools/matinee.desktop.in"
 fi

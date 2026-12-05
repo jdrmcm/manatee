@@ -33,6 +33,8 @@ class MpvBackend : public VideoBackend {
   void setSubtitlePosition(int pos) override;
   void setVolume(double percent) override;
   void setDisplayFps(double hz) override;
+  void setDisplayTiming(int64_t displayNs, int64_t periodNs) override;
+  double lastLatenessMs() const override;
 
   struct Impl;
 

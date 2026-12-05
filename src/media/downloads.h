@@ -45,8 +45,12 @@ class DownloadManager {
                   std::string artDir, std::string folderPrefix, int concurrency = 2);
   ~DownloadManager();
 
-  // Where to download from. An empty server holds the queue (offline).
+  // Where to download from. An empty server holds the queue (offline). A
+  // new address restarts running transfers there at once (they resume
+  // with a range request).
   void setServer(const Server& s);
+  // Worker thread: a transfer from this address lost its connection.
+  std::function<void(const std::string&)> onNetError;
   // Volume for new downloads.
   void setVolume(const std::string& id);
   std::string volume() const;

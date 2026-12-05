@@ -40,6 +40,23 @@ class BrowserHost {
   virtual void seerrLinked(const media::SeerrSession& s) {}
   // Seerr addresses to offer in the link step, best first.
   virtual std::vector<std::string> seerrAddresses() const { return {}; }
+
+  // Main and local addresses of Jellyfin and Seerr (the Server page).
+  struct Addresses {
+    std::string jellyfin, jellyfinLocal, seerr, seerrLocal;
+    bool jellyfinOnLocal = false, seerrOnLocal = false;
+    bool seerrLinked = false;
+    bool online = false;
+    std::string serverId;  // what the local Jellyfin address must answer with
+  };
+  virtual Addresses addresses() const { return {}; }
+  // Goes up when the addresses or the one in use change.
+  virtual uint64_t addressesVersion() const { return 0; }
+  // Saves new addresses. A new main address must answer as the same server
+  // first. `done` runs on the main thread with an error, or empty.
+  virtual void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) {
+    if (done) done("Not available");
+  }
 };
 
 class Browser;
@@ -135,6 +152,7 @@ class Browser : public ui::NodeObserver {
   void openRequests();
   // The Link Seerr step over the current page (back or Skip returns).
   void openLinkSeerr();
+  void openServer();
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);

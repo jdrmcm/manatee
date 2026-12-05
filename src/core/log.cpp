@@ -1,12 +1,16 @@
 #include "core/log.h"
 
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 namespace mt {
 
@@ -57,15 +61,82 @@ static LogLevel g_level = LogLevel::Info;
 
 void setLogLevel(LogLevel level) { g_level = level; }
 
+namespace {
+
+std::mutex g_mu;
+FILE* g_file = nullptr;
+long g_fileBytes = 0;
+constexpr long kFileCap = 8L << 20;
+FILE* g_frames = nullptr;
+long g_frameBytes = 0;
+constexpr long kFrameCap = 256L << 20;
+
+// name.log becomes name.1.log, name.1.log becomes name.2.log, and so on;
+// the oldest is dropped.
+void rotate(const std::string& dir, const char* name, int keep) {
+  auto path = [&](int i) { return dir + "/" + name + (i ? "." + std::to_string(i) : std::string()) + ".log"; };
+  std::remove(path(keep).c_str());
+  for (int i = keep - 1; i >= 0; --i) std::rename(path(i).c_str(), path(i + 1).c_str());
+}
+
+FILE* openIn(const std::string& dir, const char* name, int keep) {
+  for (size_t i = 1; i <= dir.size(); ++i)
+    if (i == dir.size() || dir[i] == '/') ::mkdir(dir.substr(0, i).c_str(), 0700);
+  rotate(dir, name, keep);
+  FILE* f = std::fopen((dir + "/" + name + ".log").c_str(), "w");
+  if (f) std::setvbuf(f, nullptr, _IOLBF, 0);
+  return f;
+}
+
+}  // namespace
+
+void openLogFile(const std::string& dir) {
+  std::lock_guard<std::mutex> lock(g_mu);
+  if (g_file) return;
+  g_file = openIn(dir, "matinee", 4);
+}
+
+void openFrameLog(const std::string& dir) {
+  std::lock_guard<std::mutex> lock(g_mu);
+  if (g_frames) return;
+  g_frames = openIn(dir, "frames", 1);
+  if (g_frames) std::setvbuf(g_frames, nullptr, _IOFBF, 1 << 16);
+}
+
+bool frameLogOn() { return g_frames != nullptr; }
+
+void frameLog(const char* fmt, ...) {
+  if (!g_frames) return;
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = std::vsnprintf(buf, sizeof buf - 1, fmt, ap);
+  va_end(ap);
+  if (n < 0) return;
+  n = std::min(n, int(sizeof buf - 2));
+  buf[n++] = '\n';
+  std::lock_guard<std::mutex> lock(g_mu);
+  if (g_frameBytes > kFrameCap) return;
+  g_frameBytes += n;
+  std::fwrite(buf, 1, size_t(n), g_frames);
+}
+
 void logf(LogLevel level, const char* fmt, ...) {
   if (level < g_level) return;
   static const char* tags[] = {"debug", "info", "warn", "error"};
-  std::fprintf(stderr, "[matinee %s] ", tags[int(level)]);
+  char buf[2048];
   va_list ap;
   va_start(ap, fmt);
-  std::vfprintf(stderr, fmt, ap);
+  int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
-  std::fputc('\n', stderr);
+  if (n < 0) return;
+  std::lock_guard<std::mutex> lock(g_mu);
+  std::fprintf(stderr, "[matinee %s] %s\n", tags[int(level)], buf);
+  if (g_file && g_fileBytes < kFileCap) {
+    int w = std::fprintf(g_file, "%9.3f %-5s %s\n", uptimeMs() / 1000.0, tags[int(level)], buf);
+    if (w > 0) g_fileBytes += w;
+    if (g_fileBytes >= kFileCap) std::fputs("log full\n", g_file);
+  }
 }
 
 }  // namespace mt

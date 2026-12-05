@@ -40,7 +40,13 @@ ninja -C build
 Sign-in asks for the server address, then shows a Quick Connect code to
 approve from another signed-in Jellyfin app. The next step links Seerr
 with the same Jellyfin account (no password, no second approval); it can be
-skipped and done later from the Requests tab.
+skipped and done later from the Requests tab. Under Advanced, both steps
+take an optional local address for the home network; it is used while it
+answers as the same server, and the public one otherwise. The Server tab
+on the home page changes the addresses later and shows which one is in use.
+
+The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
+are kept).
 
 Desktop controls: the mouse is the controller ray (left click selects,
 left drag scrolls the library like a finger, left drag on the picture

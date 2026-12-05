@@ -64,6 +64,7 @@
   X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                     \
   X(PFNGLINVALIDATEFRAMEBUFFERPROC, glInvalidateFramebuffer)               \
   X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                   \
+  X(PFNGLMAPBUFFERRANGEPROC, glMapBufferRange)                             \
   X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                   \
   X(PFNGLREADPIXELSPROC, glReadPixels)                                     \
   X(PFNGLSCISSORPROC, glScissor)                                           \
@@ -78,6 +79,7 @@
   X(PFNGLUNIFORM3FPROC, glUniform3f)                                       \
   X(PFNGLUNIFORM4FPROC, glUniform4f)                                       \
   X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                         \
+  X(PFNGLUNMAPBUFFERPROC, glUnmapBuffer)                                   \
   X(PFNGLUSEPROGRAMPROC, glUseProgram)                                     \
   X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)                   \
   X(PFNGLVIEWPORTPROC, glViewport)
@@ -139,6 +141,7 @@ MT_GL_FUNCS(MT_GL_DECLARE)
 #define glGetUniformLocation mt_glGetUniformLocation
 #define glInvalidateFramebuffer mt_glInvalidateFramebuffer
 #define glLinkProgram mt_glLinkProgram
+#define glMapBufferRange mt_glMapBufferRange
 #define glPixelStorei mt_glPixelStorei
 #define glReadPixels mt_glReadPixels
 #define glScissor mt_glScissor
@@ -153,6 +156,7 @@ MT_GL_FUNCS(MT_GL_DECLARE)
 #define glUniform3f mt_glUniform3f
 #define glUniform4f mt_glUniform4f
 #define glUniformMatrix4fv mt_glUniformMatrix4fv
+#define glUnmapBuffer mt_glUnmapBuffer
 #define glUseProgram mt_glUseProgram
 #define glVertexAttribPointer mt_glVertexAttribPointer
 #define glViewport mt_glViewport

@@ -217,6 +217,11 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.line(P(0, -8), P(0, 2.5f), stroke * 1.2f, col);
       p.circle(P(0, 8), 1.7f * u, col);
       break;
+    case Icon::Globe:
+      p.arc(c, 9 * u, stroke, 0, kPi, col);
+      p.stroke({c.x - 4 * u, c.y - 9 * u, 8 * u, 18 * u}, 4 * u, stroke, col);
+      p.line(P(-9, 0), P(9, 0), stroke, col);
+      break;
     case Icon::Clock:
       p.arc(c, 9 * u, stroke, 0, kPi, col);
       p.line(P(0, -5.5f), P(0, 0.5f), stroke, col);

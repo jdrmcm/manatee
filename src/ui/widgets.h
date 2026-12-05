@@ -15,7 +15,7 @@ enum class Icon {
   Curved, Flat, Recenter, Check, Minus, Plus, Up, Down, Back, Move,
   Search, Home, Grid, Erase, Space, Restart, Star, Sort, Filter, Close, Next, Right,
   Download, Trash, Card, Plane, Warning, Clock,
-  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu
+  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe
 };
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);

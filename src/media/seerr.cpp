@@ -15,6 +15,7 @@
 #include "media/jellyfin_api.h"
 #include "media/jellyfin_repository.h"
 #include "media/seerr_api.h"
+#include "media/server_address.h"
 
 namespace mt::media {
 
@@ -100,6 +101,8 @@ bool loadSeerrSession(const std::string& path, SeerrSession& out) {
   s.version = str(j, "version");
   s.imageProxy = j.value("imageProxy", false);
   s.partialRequests = j.value("partialRequests", true);
+  s.localUrl = str(j, "localUrl");
+  s.fingerprint = str(j, "fingerprint");
   if (!s.valid()) return false;
   out = s;
   return true;
@@ -114,6 +117,8 @@ bool saveSeerrSession(const std::string& path, const SeerrSession& s) {
             {"version", s.version},
             {"imageProxy", s.imageProxy},
             {"partialRequests", s.partialRequests}};
+  if (!s.localUrl.empty()) j["localUrl"] = s.localUrl;
+  if (!s.fingerprint.empty()) j["fingerprint"] = s.fingerprint;
   return writePrivate(path, j.dump(2) + "\n");
 }
 
@@ -128,6 +133,7 @@ bool loadDevSeerr(const std::string& path, SeerrSession& out) {
   if (!s.cookie.empty() && s.cookie.find('=') == std::string::npos) s.cookie = "connect.sid=" + s.cookie;
   s.apiKey = str(j, "seerr_api_key");
   s.jellyfinUserId = str(j, "user_id");
+  s.localUrl = normalizeServerUrl(str(j, "seerr_local_url"));
   if (!s.valid()) return false;
   out = s;
   return true;
@@ -181,6 +187,7 @@ SeerrServer probeSeerr(net::Transport& t, const std::string& typed) {
     info.quickConnect = pub.value("mediaServerLogin", true) && versionNumber(info.version) >= 30400;
     info.partialRequests = pub.value("partialRequestsEnabled", true);
     info.imageProxy = pub.value("cacheImages", false);
+    info.fingerprint = seerrFingerprint(pr.body);
     info.ok = true;
     info.error.clear();
     return info;
@@ -260,6 +267,7 @@ bool seerrQuickConnectFinish(net::Transport& t, const SeerrServer& server, const
   }
   SeerrSession s;
   s.url = server.url;
+  s.fingerprint = server.fingerprint;
   s.cookie = cookie;
   s.userId = user.value("id", 0);
   s.jellyfinUserId = str(user, "jellyfinUserId");
@@ -343,6 +351,7 @@ bool seerrApiKeyLink(net::Transport& t, const SeerrServer& server, const std::st
   }
   SeerrSession s;
   s.url = server.url;
+  s.fingerprint = server.fingerprint;
   s.apiKey = k;
   s.userId = userId;
   s.jellyfinUserId = jellyfinUserId;
@@ -357,7 +366,9 @@ bool seerrApiKeyLink(net::Transport& t, const SeerrServer& server, const std::st
 
 SeerrRepository::SeerrRepository(SeerrSession s, CacheStore* store, net::Transport* transport, MainQueue* main,
                                  int threads)
-    : s_(std::move(s)), store_(store), transport_(transport), main_(main), pool_(threads, "mt-seerr") {}
+    : s_(std::move(s)), store_(store), transport_(transport), main_(main), pool_(threads, "mt-seerr") {
+  base_ = std::make_shared<ServerBase>(s_.url, s_.localUrl);
+}
 
 SeerrRepository::~SeerrRepository() {
   *alive_ = false;
@@ -366,13 +377,19 @@ SeerrRepository::~SeerrRepository() {
 }
 
 SeerrSession SeerrRepository::session() const {
-  std::lock_guard<std::mutex> lock(mu_);
-  return s_;
+  SeerrSession s;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    s = s_;
+  }
+  s.url = base_->url();
+  return s;
 }
 
 net::Response SeerrRepository::send(const std::string& method, const std::string& path, const std::string& body,
                                      int timeoutMs) {
   net::Response res;
+  bool movedOn = false;
   for (int attempt = 0; attempt < 2; ++attempt) {
     SeerrSession s = session();
     net::Request r;
@@ -385,6 +402,15 @@ net::Response SeerrRepository::send(const std::string& method, const std::string
     r.timeoutMs = timeoutMs;
     r.cancel = cancel_;
     res = transport_->send(r);
+    if (res.status == 0 && !res.error.empty() && !*cancel_ && onNetError && !movedOn) {
+      // No answer: the keeper may move to the other address; try there once.
+      onNetError(s.url);
+      if (base_->url() != s.url) {
+        movedOn = true;
+        --attempt;
+        continue;
+      }
+    }
     if ((res.status != 401 && res.status != 403) || attempt == 1) return res;
     // 403 also means "not allowed" or "over quota". Only a session that
     // /auth/me refuses is gone.
@@ -402,6 +428,8 @@ net::Response SeerrRepository::send(const std::string& method, const std::string
     SeerrSession fresh = s;
     if (s.apiKey.empty() && relink && relink(fresh) && fresh.valid()) {
       LOGI("seerr: linked again");
+      fresh.url = base_->main();  // the saved session keeps both addresses
+      fresh.localUrl = base_->local();
       {
         std::lock_guard<std::mutex> l(mu_);
         s_ = fresh;

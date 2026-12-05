@@ -26,6 +26,8 @@ class Surface {
   // What the surface last showed, for debug captures. For a compositor
   // layer that is the image released last.
   virtual GLuint shownTexture() const { return sampleTexture(); }
+  // The swapchain image begin() returned, or -1 for a plain texture.
+  virtual int imageIndex() const { return -1; }
   int width = 0, height = 0;
 };
 

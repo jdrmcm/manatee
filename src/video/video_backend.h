@@ -81,6 +81,7 @@ struct VideoOptions {
   bool mute = false;          // ao=null
   bool linearOutput = true;   // target sRGB textures: mpv writes linear light
   std::string extra;          // "key=value,key=value" passed to mpv
+  bool timed = false;         // frames wait for their display frame (setDisplayTiming)
 };
 
 class VideoBackend {
@@ -118,6 +119,12 @@ class VideoBackend {
   virtual void setVolume(double percent) = 0;
   // The display's refresh rate, for frame timing (XR: the headset's).
   virtual void setDisplayFps(double hz) {}
+  // With VideoOptions::timed: when a frame drawn now reaches the display
+  // (CLOCK_MONOTONIC, ns) and the display period. frameReady() then keeps a
+  // frame back until the display frame nearest its time.
+  virtual void setDisplayTiming(int64_t displayNs, int64_t periodNs) {}
+  // How late the last frame drawn reaches the display against its time, ms.
+  virtual double lastLatenessMs() const { return 0; }
 };
 
 }  // namespace mt

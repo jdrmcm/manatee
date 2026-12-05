@@ -71,6 +71,16 @@ class App : public browse::BrowserHost {
   // Draws video and panels into their surfaces when they changed.
   // Returns true if anything was drawn.
   bool renderSurfaces();
+  // What renderSurfaces did to the video surface, for the frame log.
+  struct VideoDraw {
+    bool drawn = false;
+    int image = -1;        // swapchain image index, -1 for a plain texture
+    uint64_t seq = 0;      // the frame log's "D" line for it carries code and checksum
+    double position = 0;   // mpv time-pos when drawn
+    double late = 0;       // ms the picture reaches the display after its time
+  };
+  const VideoDraw& videoDraw() const { return videoDraw_; }
+  Surface* videoSurface() const { return screenSurface_.get(); }
   // Call after the frame reached the display.
   void presented();
 
@@ -120,6 +130,8 @@ class App : public browse::BrowserHost {
   void stopTrace();
   // The headset's refresh rate, for mpv's frame timing.
   void setDisplayRate(double hz);
+  // XR: when what is drawn now reaches the display (CLOCK_MONOTONIC, ns).
+  void setDisplayTiming(int64_t displayNs, int64_t periodNs);
   bool playing() const { return mode_ == Mode::Play; }
   // Nothing loading: no pending images, requests or transitions.
   bool idle() const;
@@ -158,6 +170,9 @@ class App : public browse::BrowserHost {
   const media::Session* jellyfinSession() const override { return session_.valid() ? &session_ : nullptr; }
   void seerrLinked(const media::SeerrSession& s) override;
   std::vector<std::string> seerrAddresses() const override;
+  Addresses addresses() const override;
+  uint64_t addressesVersion() const override { return addressesVersion_; }
+  void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) override;
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -283,6 +298,14 @@ class App : public browse::BrowserHost {
   std::unique_ptr<Surface> browserSurface_;
   bool browserSampled_ = false;
   media::Session session_;
+  uint64_t addressesVersion_ = 1;
+  // The stream playing now, to move it to the other server address.
+  std::string streamUrl_, streamBase_;
+  LoadOptions streamLoad_;
+  std::string rebaseTo_;          // set when the stream's address went away
+  double bufferingSince_ = -1;
+  void addressChanged();
+  void rebaseStream(const PlayerState& st);
   bool devSession_ = false;
   std::string sessionPath_, seerrPath_, deviceId_, cacheRoot_, dataRoot_;
   bool devSeerr_ = false;  // the Seerr session came from the development file
@@ -314,6 +337,9 @@ class App : public browse::BrowserHost {
   bool screenSampled_ = false;
   bool forceVideoRender_ = false;
   bool videoRendered_ = false;
+  VideoDraw videoDraw_;
+  uint64_t videoDraws_ = 0;
+  std::unique_ptr<struct MarkReader> marks_;
   bool videoFrameShown_ = false;  // a frame of the current file reached the screen
 
   ui::Smoothed controlsFade_{0, 0.11f};
@@ -343,6 +369,8 @@ class App : public browse::BrowserHost {
   int subPosUser_ = 100;     // where the user put subtitles
   int subPosApplied_ = -1;   // what mpv has, lifted while controls show
   double lastWorkMs_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  TaskPool work_{1, "mt-app"};  // last: stops before the members it uses go
 };
 
 }  // namespace mt

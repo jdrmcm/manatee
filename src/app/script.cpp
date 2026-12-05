@@ -146,6 +146,14 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openSearch();
     } else if (c.op == "open-requests") {
       if (app.browser()) app.browser()->openRequests();
+    } else if (c.op == "open-server") {
+      if (app.browser()) app.browser()->openServer();
+    } else if (c.op == "address") {
+      auto a = app.addresses();
+      std::printf("ADDRESS jellyfin=%s local_set=%d seerr=%s seerr_local_set=%d\n",
+                  a.jellyfinOnLocal ? "local" : "main", int(!a.jellyfinLocal.empty()),
+                  !a.seerrLinked ? "none" : a.seerrOnLocal ? "local" : "main", int(!a.seerrLocal.empty()));
+      std::fflush(stdout);
     } else if (c.op == "link-seerr") {
       if (app.browser()) app.browser()->openLinkSeerr();
     } else if (c.op == "seerr") {

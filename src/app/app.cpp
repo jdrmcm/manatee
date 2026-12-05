@@ -48,6 +48,76 @@ bool scrollAt(ui::Node& n, Vec2 px, Vec2 delta) {
 
 }  // namespace
 
+// For the frame log: the test clip's frame number (16 cells along the top,
+// bit 0 at the left) and a checksum of two rows. The rows are copied into a
+// pixel buffer when the picture is drawn and read a few frames later, so the
+// log does not stall the frame; each result goes out as a "D" line.
+struct MarkReader {
+  struct Slot {
+    GLuint pbo = 0;
+    GLsync fence = nullptr;
+    uint64_t seq = 0;
+    int w = 0, cap = 0;
+  };
+  Slot slots[8];
+  int next = 0;
+
+  ~MarkReader() {
+    for (Slot& s : slots) {
+      if (s.fence) glDeleteSync(s.fence);
+      if (s.pbo) glDeleteBuffers(1, &s.pbo);
+    }
+  }
+  void issue(const RenderTarget& t, uint64_t seq) {
+    int w = t.width(), h = t.height();
+    if (w < 16 || h < 64) return;
+    Slot& s = slots[next];
+    next = (next + 1) % 8;
+    if (s.fence) resolve(s, true);
+    if (!s.pbo) glGenBuffers(1, &s.pbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pbo);
+    if (s.cap < w * 8) {
+      glBufferData(GL_PIXEL_PACK_BUFFER, w * 8, nullptr, GL_STREAM_READ);
+      s.cap = w * 8;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo());
+    // mpv draws with FLIP_Y, so the picture's top row is the last GL row.
+    glReadPixels(0, h - 1 - h * 20 / 1080, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glReadPixels(0, h / 2, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, reinterpret_cast<void*>(intptr_t(w) * 4));
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    s.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    s.seq = seq;
+    s.w = w;
+  }
+  void poll() {
+    for (Slot& s : slots)
+      if (s.fence) resolve(s, false);
+  }
+  void resolve(Slot& s, bool wait) {
+    GLenum r = glClientWaitSync(s.fence, wait ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, wait ? 100'000'000 : 0);
+    if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) return;
+    glDeleteSync(s.fence);
+    s.fence = nullptr;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pbo);
+    auto* px = static_cast<const uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, s.w * 8, GL_MAP_READ_BIT));
+    if (px) {
+      int64_t code = 0;
+      bool clean = true;
+      for (int i = 0; i < 16; ++i) {
+        int x = (i * 120 + 60) * s.w / 1920;
+        int v = px[size_t(x) * 4 + 1];  // green: the warm tint keeps most of it
+        if (v > 40 && v < 70) clean = false;  // neither black nor white: no code strip
+        if (v >= 70) code |= int64_t(1) << i;
+      }
+      uint32_t sum = 2166136261u;
+      for (int i = 0; i < s.w * 8; ++i) sum = (sum ^ px[i]) * 16777619u;
+      frameLog("D %llu code=%lld sum=%08x", (unsigned long long)s.seq, (long long)(clean ? code : -1), sum);
+      glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  }
+};
+
 App::App() = default;
 App::~App() { shutdown(); }
 
@@ -219,7 +289,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     video_->load(media, opts.resume.valid() ? opts.resume.position : opts.start);
     if (opts.resume.valid()) {
       pauseOnLoad_ = true;
-      LOGI("resume %s at %.1f s", media.c_str(), opts.resume.position);
+      LOGI("resume at %.1f s", opts.resume.position);
     }
     if (opts.showControlsAtStart || opts.resume.valid()) showControls(true);
     focus_.setFocus(ui_->playButton());
@@ -253,7 +323,9 @@ void App::shutdown() {
   screenSurface_.reset();
   browserSurface_.reset();
   panels_.clear();
+  marks_.reset();
   video_.reset();
+  *alive_ = false;
 }
 
 void App::saveConfig() {
@@ -405,6 +477,10 @@ void App::markSurfacesDirty() {
 
 void App::setDisplayRate(double hz) {
   if (video_) video_->setDisplayFps(hz);
+}
+
+void App::setDisplayTiming(int64_t displayNs, int64_t periodNs) {
+  if (video_) video_->setDisplayTiming(displayNs, periodNs);
 }
 
 void App::setLifecycle(Lifecycle l) {
@@ -568,6 +644,7 @@ void App::openRepository(const media::Session& s, const std::string& key) {
     configDirty_ = true;
   };
   repo_->onModeChange = [this] { repositoryModeChanged(); };
+  repo_->onAddressChange = [this] { addressChanged(); };
   repo_->onSeerrSession = [this](const media::SeerrSession* fresh) {
     if (devSeerr_) return;  // the development file is never written
     if (fresh) {
@@ -594,7 +671,9 @@ void App::repositoryModeChanged() {
 
 void App::signedIn(const media::Session& s) {
   // The sign-in screen runs this from its own callback: finish next frame.
-  mainQueue_.post([this, s] {
+  mainQueue_.post([this, s0 = s] {
+    media::Session s = s0;
+    if (s.storeKey.empty()) s.storeKey = media::chooseStoreKey(s, cacheRoot_);
     if (!media::saveSession(sessionPath_, s)) LOGW("could not save the session");
     devSession_ = false;
     openRepository(s);
@@ -611,6 +690,130 @@ void App::seerrLinked(const media::SeerrSession& s) {
     LOGI("SEERR linked (%s)", s.apiKey.empty() ? "session" : "API key");
     repo_->setSeerr(&s);
     browser_->back();
+  });
+}
+
+// ---------------------------------------------------------------- addresses
+
+void App::addressChanged() {
+  ++addressesVersion_;
+  if (!repo_ || streamUrl_.empty()) return;
+  auto a = repo_->jellyfinAddresses();
+  // The stream's address went away: move it to the one in use when mpv
+  // runs short (rebaseStream). Moving home again needs nothing: the main
+  // address still works.
+  if (!a.local.empty() && streamBase_ == a.local && !a.onLocal) rebaseTo_ = a.main;
+}
+
+// Moves a stream from an address that stopped answering to the one in use,
+// at the same position, once mpv is short of data (its cache covers a
+// while). A stream from the local address that stalls tells the keeper.
+void App::rebaseStream(const PlayerState& st) {
+  if (streamUrl_.empty() || !playback_ || !repo_) return;
+  if (st.buffering) {
+    if (bufferingSince_ < 0) bufferingSince_ = time_;
+    auto a = repo_->jellyfinAddresses();
+    if (time_ - bufferingSince_ > 3 && rebaseTo_.empty() && streamBase_ == a.local)
+      repo_->streamStalled(streamBase_);
+  } else {
+    bufferingSince_ = -1;
+  }
+  if (rebaseTo_.empty() || !st.loaded) return;
+  bool short_ = st.buffering || !st.error.empty() || (st.cachedUntil > 0 && st.cachedUntil - st.position < 8);
+  if (!short_) return;
+  std::string from = streamBase_;
+  streamUrl_ = media::rebase(streamUrl_, from, rebaseTo_);
+  for (auto& sub : streamLoad_.subtitles) sub.url = media::rebase(sub.url, from, rebaseTo_);
+  streamBase_ = rebaseTo_;
+  rebaseTo_.clear();
+  bool paused = st.paused;
+  LOGI("stream moves to the other server address at %.1f s", st.position);
+  video_->load(streamUrl_, st.position, streamLoad_);
+  if (paused) pauseOnLoad_ = true;
+}
+
+browse::BrowserHost::Addresses App::addresses() const {
+  Addresses out;
+  if (!repo_) return out;
+  auto j = repo_->jellyfinAddresses();
+  out.jellyfin = j.main;
+  out.jellyfinLocal = j.local;
+  out.jellyfinOnLocal = j.onLocal;
+  auto s = repo_->seerrAddresses();
+  out.seerr = s.main;
+  out.seerrLocal = s.local;
+  out.seerrOnLocal = s.onLocal;
+  out.seerrLinked = !s.main.empty();
+  out.online = !repo_->offline();
+  out.serverId = repo_->serverId();
+  return out;
+}
+
+void App::setAddresses(const Addresses& want, std::function<void(const std::string&)> done) {
+  if (!repo_ || !session_.valid()) {
+    if (done) done("Not signed in");
+    return;
+  }
+  Addresses now = addresses();
+  Addresses a = want;
+  a.jellyfin = media::normalizeServerUrl(a.jellyfin);
+  a.jellyfinLocal = media::normalizeServerUrl(a.jellyfinLocal);
+  a.seerr = media::normalizeServerUrl(a.seerr);
+  a.seerrLocal = media::normalizeServerUrl(a.seerrLocal);
+  if (a.jellyfin.empty()) {
+    if (done) done("Enter a server address");
+    return;
+  }
+  media::SeerrSession seerr;
+  bool haveSeerr = now.seerrLinked && media::loadSeerrSession(seerrPath_, seerr);
+  std::string expected = now.serverId.empty() ? session_.serverId : now.serverId;
+  net::Transport* t = transport_.get();
+  std::weak_ptr<bool> alive = alive_;
+  // A new main address gets the token, so it must prove itself first;
+  // local ones are only used once they do (see server_address.h).
+  work_.post([this, alive, t, a, now, expected, seerr, haveSeerr, done] {
+    std::string error;
+    if (a.jellyfin != now.jellyfin) {
+      media::ServerIdentity id = media::jellyfinIdentity(*t, a.jellyfin, 4000);
+      if (!id.answered) error = "Server not reachable";
+      else if (!media::sameServer(expected, id)) error = "Not the same server";
+    }
+    std::string fingerprint = seerr.fingerprint;
+    if (error.empty() && haveSeerr && !a.seerr.empty() && a.seerr != now.seerr) {
+      if (fingerprint.empty()) fingerprint = media::seerrIdentity(*t, now.seerr, 4000).id;
+      media::ServerIdentity id = media::seerrIdentity(*t, a.seerr, 4000);
+      if (!id.answered) error = "Seerr not reachable";
+      else if (!media::sameServer(fingerprint, id)) error = "Not the same Seerr";
+    }
+    mainQueue_.post([this, alive, a, now, seerr, haveSeerr, fingerprint, error, done] {
+      if (!alive.lock()) return;
+      if (!error.empty() || !repo_) {
+        if (done) done(error.empty() ? "Not signed in" : error);
+        return;
+      }
+      media::Session s = session_;
+      s.serverUrl = a.jellyfin;
+      s.localUrl = a.jellyfinLocal;
+      if (s.storeKey.empty()) s.storeKey = s.cacheKey();  // keep the store when the address changes
+      if (!devSession_ && !media::saveSession(sessionPath_, s)) LOGW("could not save the session");
+      media::SeerrSession sr = seerr;
+      if (haveSeerr) {
+        if (!a.seerr.empty()) sr.url = a.seerr;
+        sr.localUrl = a.seerrLocal;
+        sr.fingerprint = fingerprint;
+        if (!devSeerr_ && !media::saveSeerrSession(seerrPath_, sr)) LOGW("could not save the Seerr session");
+      }
+      bool mainChanged = s.serverUrl != now.jellyfin || (haveSeerr && sr.url != now.seerr);
+      if (mainChanged) {
+        LOGI("server: main address changed");
+        openRepository(s);
+      } else {
+        session_ = s;
+        repo_->setLocalAddresses(s.localUrl, haveSeerr ? sr.localUrl : std::string());
+      }
+      ++addressesVersion_;
+      if (done) done("");
+    });
   });
 }
 
@@ -651,7 +854,7 @@ void App::scriptDownload(const std::string& id) {
     if (*finished || !r.ok) return;
     if (!r.final && !repo_->canDownload()) return;  // wait for the fresh copy
     *finished = true;
-    LOGI("script: download %s", r.value.name.c_str());
+    LOGI("script: download %s", r.value.id.c_str());
     repo_->download(r.value);
   });
 }
@@ -769,6 +972,11 @@ void App::startPlayback(media::Playable p) {
       for (const auto& s : src.streams)
         if (s.type == "Video" && !lo.videoBitDepth) lo.videoBitDepth = s.bitDepth;
   video_->load(p.url, p.startPosition, lo);
+  streamUrl_ = p.local ? std::string() : p.url;
+  streamLoad_ = lo;
+  streamBase_ = repo_ ? repo_->serverBaseUrl() : std::string();
+  rebaseTo_.clear();
+  bufferingSince_ = -1;
   LOGI("%s, %zu external subtitles (on: %d), start %.0f s", p.local ? "local file" : "direct play",
        p.subtitles.size(), p.selectSubtitle, p.startPosition);
   hasNext_ = false;
@@ -1019,6 +1227,8 @@ void App::update(const InputFrame& in) {
     video_->setPaused(true);
     pauseOnLoad_ = false;
   }
+
+  rebaseStream(st);
 
   // Starting: the browser shows until the first frame of the new file.
   if (mode_ == Mode::Starting) {
@@ -1756,6 +1966,8 @@ void App::updateFocusScopes() {
 
 bool App::renderSurfaces() {
   bool drawn = false;
+  videoDraw_ = {};
+  if (marks_) marks_->poll();
   if (screenSurface_ && (video_->frameReady() || forceVideoRender_)) {
     const RenderTarget& t = screenSurface_->begin();
     video_->render(t);
@@ -1764,6 +1976,15 @@ bool App::renderSurfaces() {
     const PlayerState& st = video_->state();
     if (st.loaded && st.videoWidth > 0) videoFrameShown_ = true;
     tintPass_.apply(t, tint());
+    if (frameLogOn()) {
+      if (!marks_) marks_ = std::make_unique<MarkReader>();
+      videoDraw_.drawn = true;
+      videoDraw_.image = screenSurface_->imageIndex();
+      videoDraw_.position = st.position;
+      videoDraw_.late = video_->lastLatenessMs();
+      videoDraw_.seq = ++videoDraws_;
+      marks_->issue(t, videoDraw_.seq);
+    }
     if (mode_ == Mode::Play && env_ == Environment::Cinema) lightFrom(t.texture());
     screenSurface_->end();
     drawn = true;

@@ -59,6 +59,7 @@ add_library(matinee_media STATIC
   src/media/library_repository.cpp
   src/media/seerr_api.cpp
   src/media/seerr.cpp
+  src/media/server_address.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
 target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -102,6 +103,7 @@ add_library(matinee_core STATIC
   src/browse/downloads_screen.cpp
   src/browse/requests_screen.cpp
   src/browse/seerr_link_screen.cpp
+  src/browse/server_screen.cpp
 )
 target_include_directories(matinee_core PUBLIC src)
 

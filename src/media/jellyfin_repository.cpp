@@ -67,8 +67,13 @@ std::string libraryTypes(const std::string& collectionType) {
 }  // namespace
 
 JellyfinRepository::JellyfinRepository(Session session, CacheStore* store, net::Transport* transport,
-                                       MainQueue* main, int threads)
-    : session_(std::move(session)), store_(store), transport_(transport), main_(main), pool_(threads, "mt-jellyfin") {
+                                       MainQueue* main, int threads, std::shared_ptr<ServerBase> base)
+    : session_(std::move(session)),
+      base_(base ? std::move(base) : std::make_shared<ServerBase>(session_.serverUrl, std::string())),
+      store_(store),
+      transport_(transport),
+      main_(main),
+      pool_(threads, "mt-jellyfin") {
   authHeader_ = jf::authHeader(kDeviceName, session_.deviceId, kVersion, session_.accessToken);
 }
 
@@ -78,14 +83,28 @@ JellyfinRepository::~JellyfinRepository() {
   *cancel_ = true;
 }
 
+net::Response JellyfinRepository::send(net::Request r, const std::string& path) {
+  std::string used = base_->url();
+  r.url = used + path;
+  net::Response res = transport_->send(r);
+  if (res.status == 0 && !res.error.empty() && !*cancel_ && onNetError) {
+    onNetError(used);
+    std::string now = base_->url();
+    if (now != used) {
+      r.url = now + path;
+      res = transport_->send(r);
+    }
+  }
+  markReachable(res);
+  return res;
+}
+
 net::Response JellyfinRepository::get(const std::string& path, int timeoutMs) {
   net::Request r;
-  r.url = session_.serverUrl + path;
   r.headers = {authHeader_, "Accept: application/json"};
   r.timeoutMs = timeoutMs;
   r.cancel = cancel_;
-  net::Response res = transport_->send(r);
-  markReachable(res);
+  net::Response res = send(r, path);
   if (!res.ok()) LOGD("GET failed (%d %s)", res.status, res.error.c_str());
   return res;
 }
@@ -93,13 +112,10 @@ net::Response JellyfinRepository::get(const std::string& path, int timeoutMs) {
 net::Response JellyfinRepository::post(const std::string& path, const std::string& body) {
   net::Request r;
   r.method = "POST";
-  r.url = session_.serverUrl + path;
   r.headers = {authHeader_, "Content-Type: application/json"};
   r.body = body;
   r.cancel = cancel_;
-  net::Response res = transport_->send(r);
-  markReachable(res);
-  return res;
+  return send(r, path);
 }
 
 void JellyfinRepository::markReachable(const net::Response& r) { reachable_ = r.error.empty() && r.status != 0; }
@@ -401,13 +417,13 @@ void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
     p.item = it;
     p.mediaSourceId = src.id;
     p.playSessionId = randomHex(32);
-    p.url = session_.serverUrl + "/Videos/" + id + "/stream?static=true&mediaSourceId=" + src.id +
+    p.url = base_->url() + "/Videos/" + id + "/stream?static=true&mediaSourceId=" + src.id +
             "&playSessionId=" + p.playSessionId + "&deviceId=" + session_.deviceId;
     p.headers = {authHeader_};
     for (auto& s : src.streams) {
       if (s.type != "Subtitle" || !s.external) continue;
       ExternalSubtitle sub;
-      sub.url = session_.serverUrl + "/Videos/" + id + "/" + src.id + "/Subtitles/" + std::to_string(s.index) +
+      sub.url = base_->url() + "/Videos/" + id + "/" + src.id + "/Subtitles/" + std::to_string(s.index) +
                 "/0/Stream." + subtitleExt(s.codec);
       sub.title = s.title;
       sub.language = s.language;
@@ -430,7 +446,7 @@ ImageRequest JellyfinRepository::image(const ImageRef& ref, int maxWidth) const 
   std::string type = imageTypeName(ref.kind);
   r.key = "img/" + ref.itemId + "/" + type + "/" + std::to_string(ref.index) + "/" + ref.tag + "/" +
           std::to_string(maxWidth);
-  r.url = session_.serverUrl + "/Items/" + ref.itemId + "/Images/" + type + "/" + std::to_string(ref.index) +
+  r.url = base_->url() + "/Items/" + ref.itemId + "/Images/" + type + "/" + std::to_string(ref.index) +
           "?tag=" + ref.tag + "&maxWidth=" + std::to_string(maxWidth) + "&quality=90";
   return r;
 }
@@ -440,7 +456,7 @@ ImageRequest JellyfinRepository::trickplayTile(const Playable& p, int tile) cons
   if (!p.trickplay.valid()) return r;
   std::string w = std::to_string(p.trickplay.width);
   r.key = "trick/" + p.item.id + "/" + p.trickplay.mediaSourceId + "/" + w + "/" + std::to_string(tile);
-  r.url = session_.serverUrl + "/Videos/" + p.item.id + "/Trickplay/" + w + "/" + std::to_string(tile) +
+  r.url = base_->url() + "/Videos/" + p.item.id + "/Trickplay/" + w + "/" + std::to_string(tile) +
           ".jpg?mediaSourceId=" + p.trickplay.mediaSourceId;
   r.headers = {authHeader_};
   return r;
@@ -480,11 +496,9 @@ void JellyfinRepository::setPlayed(const std::string& itemId, bool played, Callb
   pool_.post([this, itemId, played, cb] {
     net::Request r;
     r.method = played ? "POST" : "DELETE";
-    r.url = session_.serverUrl + "/UserPlayedItems/" + itemId + "?userId=" + session_.userId;
     r.headers = {authHeader_};
     r.cancel = cancel_;
-    net::Response res = transport_->send(r);
-    markReachable(res);
+    net::Response res = send(r, "/UserPlayedItems/" + itemId + "?userId=" + session_.userId);
     Result<UserState> out;
     if (res.ok()) {
       json j = parseJson(res.body);

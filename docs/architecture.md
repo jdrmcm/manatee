@@ -108,8 +108,46 @@ code knows about playback. `MpvBackend` uses the libmpv OpenGL render API and
 renders straight into the screen surface: in XR that is the swapchain image
 the compositor samples, so a frame is decoded, converted once by mpv and
 sampled once by the compositor. Frames render only when mpv says one is due
-(`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME=0`, `video-timing-offset=0`); when
-nothing changes the layer keeps showing the last image with no copy.
+(`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME=0`); when nothing changes the layer
+keeps showing the last image with no copy.
+
+### Presenting frames in XR
+
+- **Release a frame late.** A content image (video, browser, panel) is
+  released to the compositor at the start of the next XR frame, once a
+  fence says the GPU has finished it (`SwapchainSurface::settle` waits if
+  it has not). On the
+  Steam Frame the GPU finished a 1080p video picture about 12 ms after the
+  app had drawn it (headset idle, GPU at its lowest clocks), while the
+  compositor samples the last released image at once. An image released
+  before it was finished could be shown with its old content, a picture
+  from three frames earlier, then the right one: the picture jumping back
+  and forth. The runtime's GL to Vulkan sync is not relied on for that. Released a frame late, the GPU wait at release is 0.03 ms
+  (median) and never above 8 ms. `MATINEE_XR_RELEASE=now` releases at
+  once, to compare.
+- **Each picture on the display frame nearest its time.** The XR front
+  end tells mpv when a picture drawn now reaches the display
+  (`predictedDisplayTime`, one frame later for the late release, mapped
+  to `CLOCK_MONOTONIC` with `XR_KHR_convert_timespec_time`). mpv hands
+  pictures over 0.1 s early (`video-timing-offset=0.1`) and
+  `MpvBackend::frameReady` holds each one until the first display frame
+  where its lateness (display time minus its time,
+  `MPV_RENDER_PARAM_NEXT_FRAME_INFO`) reaches the start of a window one
+  display period wide. mpv cannot hand a picture over before the one
+  before it was due, so the window starts 3 ms above what that allows
+  (latency minus one video frame), or at minus half a period, whichever is
+  later. Near an edge of the window, timing noise would flip pictures
+  between two display frames; after a picture near an edge, that edge
+  moves 2 ms out. For 23.976 fps at 72 Hz every picture then shows for 3
+  display frames, with a single 4 every 13.6 s (where film and display
+  drift a frame apart). Before, the drift showed as half a second of 4, 2,
+  4, 2 every 13.9 s. mpv's `target_time` is in nanoseconds since mpv
+  0.37, although the API says microseconds; both are handled.
+- **The real display rate.** SteamVR on the Steam Frame reports 120 Hz
+  through `XR_FB_display_refresh_rate` and then runs the session at 72 Hz
+  without a change event. The front end follows `predictedDisplayPeriod`
+  (30 frames in a row off by more than 0.5 Hz) and tells mpv the measured
+  rate; after that it no longer asks for rates from the offered list.
 
 Hardware decode can be set with `--hwdec` or `video.hwdec` in the settings
 file, which turns the decode policy below off. Without either, the default
@@ -411,10 +449,11 @@ for any one show.
 | Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
-| Sign-in | `signin_screen.cpp` | server address with the keyboard, then a Quick Connect code and polling |
+| Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find), then a Quick Connect code and polling |
 | Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, the queue with progress, downloaded movies and shows by size; a show opens its own list by season |
 | Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
-| Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link and Skip; then working, a Quick Connect code to approve by hand, or an API key field |
+| Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
+| Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state: a check when played, a count of unplayed episodes on shows, a
@@ -524,7 +563,54 @@ works the same for both.
   random id for this install.
 
 The local store and image cache live under `<cache>/<key>/`, where `<key>`
-is a hash of server address and user (`meta.db`, `images/`).
+is the session's `storeKey` (`meta.db`, `images/`). It is fixed at
+sign-in, a hash of the server Id and the user, so it never depends on the
+address in use. Sessions saved before it existed keep the old name, a hash
+of the main address and the user, and signing in again to the same
+address and user picks that old name when its folder exists, so caches and
+downloads carry on. Downloads, artwork, track choices and the sync queue
+all live under that name.
+
+### Two addresses
+
+Jellyfin and Seerr each have a main address (often public, through a
+relay) and an optional local one on the home network
+(`media/server_address.*`). `ServerBase` holds both and which one is in
+use; every request, artwork, stream, subtitle and download URL is built
+from it when it is made, never stored whole.
+
+A local address is used only once it answers as the same server: Jellyfin's
+`/System/Info/Public` Id must match the one saved at sign-in (learnt from
+the main address for development sessions), and for Seerr a fingerprint of
+`/api/v1/settings/public` (its web push key, made per install, else title,
+address and media server name) must match the one saved when it was
+linked. These probes carry no credentials, so the token never goes to an
+address that has not proved itself. Plain http is fine for the local one.
+
+`AddressKeeper` tries the local address with a 400 ms budget at start, when
+a request to the address in use gets no answer, when the default route
+changes (looked at every 5 s), every 3 minutes while on the main address
+and every 30 s while on the local one. At start the server check runs
+against both at the same time and the first that answers decides, so a
+dead local address adds nothing to start-up or to the offline decision
+and a dead main one is not waited for when the local one works.
+
+When the local address stops answering, requests move to the main one at
+once and the failed request is sent again there. Running downloads stop
+and start again on the other address, resuming with a range request. A
+stream from the local address that stalls for 3 s tells the keeper; once
+it has moved, the stream is opened again on the main address at the same
+position as soon as mpv is short of data (buffering, an error, or less
+than 8 s cached), with the same track choice; paused stays paused.
+
+The sign-in step and the Link Seerr step have an Advanced button for the
+local address; Find on the sign-in step fills it from Jellyfin's LAN
+discovery (UDP broadcast "who is JellyfinServer?" to port 7359, 1.5 s).
+The Server tab on home (`browse/server_screen.cpp`) shows which address
+is in use (a house and "Local", or a globe and "Public") and edits all
+four; Find there takes only a server with the same Id. A new main address
+must answer as the same server before it is saved; local addresses are
+saved as typed and used once they prove themselves.
 
 ### Artwork
 
@@ -1064,7 +1150,8 @@ while held; tap it to leave passthrough on; tap again to come back.
 Brightness (30 to 100% in steps of 10) and Night (a warm tint: green x0.80,
 blue x0.58) multiply the video and every UI surface in linear light
 (`TintPass`, a blend over the finished surface in an sRGB target). It
-runs only when a surface is drawn again, not every frame. Both are
+runs once each time a surface is drawn, into the same image, before the
+image goes to the compositor. Both are
 remembered (`view.brightness`, `view.night`).
 `XR_KHR_composition_layer_color_scale_bias` could do the same in the
 compositor for free; it is not on the Frame's list, so the pass stays.
@@ -1087,7 +1174,31 @@ again without acquiring its swapchain; in the void with nothing drawn in
 the projection layer, that layer is not submitted at all. With
 `XR_FB_display_refresh_rate` the app asks for the lowest offered rate that
 is a whole multiple of the film's frame rate and at least 72 Hz (24 fps at
-72 Hz), else 90 Hz, and tells mpv the rate (`display-fps-override`).
+72 Hz), else 90 Hz, and tells mpv the rate (`display-fps-override`). The
+rate the frames actually come at wins over what the runtime reports (see
+Presenting frames in XR).
+
+## Logs
+
+Every run writes its log to `$XDG_STATE_HOME/matinee/matinee.log`
+(`~/.local/state/matinee/`; `<config-dir>/logs` with `--config-dir`), at
+info level, also when started from the Steam bar where stderr goes to the
+journal. The last four runs stay as `matinee.1.log` to `matinee.4.log`; a
+file stops at 8 MB. Lines carry seconds since start. The log names no
+media titles, tokens or addresses.
+
+`MATINEE_FRAMELOG=1`, or `debug.framelog = true` in the settings file,
+adds `frames.log` next to it (the previous run's in `frames.1.log`, up to
+256 MB): one `F` line per XR frame with the display time and period,
+shouldRender, time in `xrWaitFrame` and in the frame's own work, what was
+drawn into the video swapchain (image, draw number, mpv position,
+lateness), acquires and releases of it, the image the compositor holds,
+whether the video layer went out, the GPU wait at release and mpv's
+dropped frames. For each picture drawn, a `D` line follows a few frames
+later with a checksum of two rows and, for the test clip
+`media/frames-1080p.mkv`, the frame number coded in its top rows (read
+back through a pixel buffer, so the log does not stall the frame).
+`tools/framecheck.py` reads it (see testing.md).
 
 ## Sleep and wake
 
