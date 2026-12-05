@@ -20,7 +20,8 @@ void Key::setLabel(const std::string& l) {
   if (l == label_) return;
   label_ = l;
   shapedValid_ = false;
-  invalidate();
+  // The label is shaped in measureContent, so a new one needs a layout pass.
+  invalidateLayout();
 }
 
 Vec2 Key::measureContent(FontSystem& fonts) {
@@ -80,16 +81,14 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     top = false;
   }
   float x0 = 0;  // number row: keys with nothing of the strip above them go up too
-  // Character keys: what they type, with Shift, and on the symbols page.
+  // Character keys: what they type, plain and with Shift.
   Node* numberRow = nullptr;
-  auto chars = [&](Node* row, const char* normal, const char* shifted, const std::vector<const char*>& symbol,
-                   float units = 1) {
+  auto chars = [&](Node* row, const char* normal, const char* shifted, float units = 1) {
     size_t n = std::strlen(normal);
     for (size_t i = 0; i < n; ++i) {
       CharKey c;
       c.normal = std::string(1, normal[i]);
       c.shifted = std::string(1, shifted[i]);
-      c.symbol = i < symbol.size() ? symbol[i] : c.shifted;
       c.key = row->add<Key>(c.normal, Icon::None, width(units), h);
       size_t index = chars_.size();
       c.key->onActivate = [this, index] { type(chars_[index]); };
@@ -107,7 +106,7 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
 
   Node* r0 = newRow();
   numberRow = r0;
-  chars(r0, "1234567890-=", "!@#$%^&*()_+", {"~", "`", "|", "\\", "{", "}", "[", "]", "<", ">", "_", "+"});
+  chars(r0, "1234567890-=", "!@#$%^&*()_+");
   Key* bksp = special(r0, "", Icon::Erase, 3.0f, [this] { if (onErase) onErase(); });
   if (top || x0 >= stripEnd) topRow_.push_back(bksp);
 
@@ -117,10 +116,8 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
   Node* tabGap = r1->add<Node>();
   tabGap->width = width(1.5f);
   tabGap->height = h;
-  chars(r1, "qwertyuiop[]", "QWERTYUIOP{}",
-        {"\xE2\x82\xAC", "\xC2\xA3", "\xC2\xA5", "\xC2\xA2", "\xC2\xB0", "\xC2\xA7", "\xC2\xB6", "\xC2\xA9", "\xC2\xAE",
-         "\xE2\x84\xA2", "\xC2\xAB", "\xC2\xBB"});
-  chars(r1, "\\", "|", {"\xC2\xA6"}, 1.5f);
+  chars(r1, "qwertyuiop[]", "QWERTYUIOP{}");
+  chars(r1, "\\", "|", 1.5f);
 
   Node* r2 = newRow();
   caps_key_ = special(r2, "Caps", Icon::None, 1.75f, [this] {
@@ -128,9 +125,7 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     shift_ = false;
     relabel();
   });
-  chars(r2, "asdfghjkl;'", "ASDFGHJKL:\"",
-        {"\xC2\xBF", "\xC2\xA1", "\xE2\x80\xA6", "\xC2\xB7", "\xC2\xB1", "\xC3\x97", "\xC3\xB7", "\xE2\x80\xA2",
-         "\xC2\xB5", ":", "\""});
+  chars(r2, "asdfghjkl;'", "ASDFGHJKL:\"");
   done_ = special(r2, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); });
   static_cast<Key*>(done_)->accent = true;
 
@@ -145,14 +140,46 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     relabel();
   };
   shiftL_ = special(r3, "", Icon::Up, 2.25f, toggleShift);
-  chars(r3, "zxcvbnm,./", "ZXCVBNM<>?", {"\xC2\xBC", "\xC2\xBD", "\xC2\xBE", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3",
-                                         "\xE2\x80\xB0", ",", ".", "?"});
+  chars(r3, "zxcvbnm,./", "ZXCVBNM<>?");
   shiftR_ = special(r3, "", Icon::Up, 2.75f, toggleShift);
 
+  letterRows_ = {r0, r1, r2, r3};
+
+  // The number pad takes the place of the four key rows: big digits with
+  // the marks an address needs. It is as tall as the rows it replaces.
+  pad_ = add<Node>();
+  pad_->axis = Axis::Column;
+  pad_->gap = g;
+  const char* padRows[4][4] = {{"1", "2", "3", ""}, {"4", "5", "6", "."}, {"7", "8", "9", ":"}, {"/", "0", "-", ""}};
+  for (int r = 0; r < 4; ++r) {
+    Node* row = pad_->add<Node>();
+    row->axis = Axis::Row;
+    row->gap = g;
+    Node* lead = row->add<Node>();
+    lead->width = width(3.0f);
+    lead->height = h;
+    for (int c = 0; c < 4; ++c) {
+      std::string t = padRows[r][c];
+      Key* k;
+      if (r == 0 && c == 3) {
+        k = special(row, "", Icon::Erase, 2.25f, [this] { if (onErase) onErase(); });
+      } else if (r == 3 && c == 3) {
+        k = special(row, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); });
+        k->accent = true;
+      } else {
+        k = special(row, t, Icon::None, 2.25f, [this, t] { if (onText) onText(t); });
+      }
+      if (r == 0) padTop_.push_back(k);
+    }
+  }
+  pad_->setVisible(false);
+
   Node* r4 = newRow();
-  page_ = special(r4, "&123", Icon::None, 2.25f, [this] {
-    symbols_ = !symbols_;
-    relabel();
+  page_ = special(r4, "123", Icon::None, 2.25f, [this] {
+    pad_on_ = !pad_on_;
+    for (Node* row : letterRows_) row->setVisible(!pad_on_);
+    pad_->setVisible(pad_on_);
+    page_->setLabel(pad_on_ ? "ABC" : "123");
   });
   special(r4, "", Icon::Space, 10.5f, [this] { if (onText) onText(" "); });
   special(r4, "Clear", Icon::None, 2.25f, [this] { if (onClear) onClear(); });
@@ -161,7 +188,7 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
 
 void Keyboard::type(const CharKey& k) {
   if (!onText) return;
-  onText(symbols_ ? k.symbol : shifted() ? k.shifted : k.normal);
+  onText(shifted() ? k.shifted : k.normal);
   // Shift lasts one character; Caps stays.
   if (shift_) {
     shift_ = false;
@@ -170,18 +197,18 @@ void Keyboard::type(const CharKey& k) {
 }
 
 void Keyboard::relabel() {
-  for (auto& c : chars_) c.key->setLabel(symbols_ ? c.symbol : shifted() ? c.shifted : c.normal);
+  for (auto& c : chars_) c.key->setLabel(shifted() ? c.shifted : c.normal);
   for (Key* k : {shiftL_, shiftR_}) {
-    k->selected = shifted() && !symbols_;
+    k->selected = shifted();
     k->invalidate();
   }
   caps_key_->selected = caps_;
   caps_key_->invalidate();
-  page_->setLabel(symbols_ ? "ABC" : "&123");
 }
 
 void Keyboard::setUpTarget(Node* n) {
   for (Key* k : topRow_) k->navNext[int(Dir::Up)] = n;
+  for (Key* k : padTop_) k->navNext[int(Dir::Up)] = n;
 }
 
 TextField::TextField(std::string placeholder) : placeholder_(std::move(placeholder)) {}

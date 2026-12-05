@@ -489,9 +489,10 @@ moved on to later episodes, the episode page shows the last one played.
   the SteamOS keyboard: number row with Backspace at its right, letter
   rows staggered by the widths of Tab, Caps and Shift, Enter (Next or
   Done, in the accent colour) right of the home row, Shift on both sides
-  (one character; Caps locks), and a bottom row of the symbols page key,
-  a wide space bar and Clear. Shift turns the number row into `!@#...`;
-  the symbols page puts more symbols on the same keys. Shortcuts for the
+  (one character; Caps locks), and a bottom row of the number pad key,
+  a wide space bar and Clear. Shift turns the number row into `!@#...`.
+  The number pad key swaps the four key rows for large digits with `.`,
+  `:`, `/` and `-`, for typing addresses. Shortcuts for the
   field (`http://`, `https://`, `:8096` or `:5055`) sit in a strip above
   the number row, so no key moves. Focus moves down to the key under the
   current one's center (`findNeighbor` scores the sideways distance to

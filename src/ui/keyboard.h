@@ -29,7 +29,8 @@ class Key : public Node {
 
 // One standard QWERTY layout for every text field, as on the SteamOS
 // keyboard: number row, staggered letter rows, Backspace top right, Enter on
-// the right, Shift on both sides, Caps, a wide space bar and a symbols page.
+// the right, Shift on both sides, Caps, a wide space bar and a number pad
+// page for addresses.
 // Shortcuts for the field (http://, :8096) sit in a strip above the keys and
 // move none of them.
 class Keyboard : public Node {
@@ -47,21 +48,23 @@ class Keyboard : public Node {
   // Where Up from the top row goes (buttons above the keyboard).
   void setUpTarget(Node* n);
   bool shifted() const { return shift_ || caps_; }
-  bool symbols() const { return symbols_; }
+  bool numberPad() const { return pad_on_; }
 
  private:
   struct CharKey {
     Key* key;
-    std::string normal, shifted, symbol;
+    std::string normal, shifted;
   };
   void type(const CharKey& k);
   void relabel();
   Node* first_ = nullptr;
   Node* done_ = nullptr;
   std::vector<CharKey> chars_;
-  std::vector<Key*> topRow_;
+  std::vector<Key*> topRow_, padTop_;
+  std::vector<Node*> letterRows_;
+  Node* pad_ = nullptr;
   Key *shiftL_ = nullptr, *shiftR_ = nullptr, *caps_key_ = nullptr, *page_ = nullptr;
-  bool shift_ = false, caps_ = false, symbols_ = false;
+  bool shift_ = false, caps_ = false, pad_on_ = false;
 };
 
 // Single-line text with a caret at the end.
