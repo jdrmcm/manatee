@@ -671,7 +671,7 @@ void XrFrontend::pollEvents() {
       case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED: logInteractionProfiles(); break;
       case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
         // The runtime recentered LOCAL space; follow it.
-        if (app_) app_->recenter();
+        if (app_) app_->recenter(true);
         break;
       case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
         auto* rc = reinterpret_cast<XrEventDataDisplayRefreshRateChangedFB*>(&ev);

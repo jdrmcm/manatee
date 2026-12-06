@@ -1,6 +1,10 @@
 // Colors, sizes and spacing shared by all UI. One place to tune the look.
 #pragma once
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 #include "gfx/painter.h"
 
 namespace mt::ui {
@@ -23,7 +27,14 @@ struct Theme {
   Color hover = Color::hex(0xFFFFFF1A);
   Color press = Color::hex(0xFFFFFF2E);
   Color focus = Color::hex(0xF4F5F7FF);
-  Color accent = Color::hex(0xF2B45AFF);
+
+  // Accent, set at run time from the options below (setAccent). Use it
+  // sparingly: progress, the marked item, the confirm key, a live state.
+  Color accent = Color::hex(0x9C9CF5FF);
+  Color accentPressed = Color::hex(0x8080C9FF);  // the accent under a press
+  Color accentDim = Color::hex(0x5A5C8CFF);      // a quieter accent: waiting, queued
+  Color accentSurface = Color::hex(0x2A2D47FF);  // a fill tinted with the accent
+  Color textOnAccent = Color::hex(0x101215FF);
 
   // Scrub bar
   Color track = Color::hex(0xFFFFFF33);
@@ -40,5 +51,23 @@ struct Theme {
 };
 
 const Theme& theme();
+
+// The accent colors offered in Settings. Each is light enough to read on
+// the dark pages and to carry dark text.
+struct AccentOption {
+  const char* id;    // saved in the settings file (ui.accent)
+  const char* name;  // shown
+  uint32_t rgba;
+};
+const std::vector<AccentOption>& accentOptions();
+constexpr const char* kDefaultAccent = "iris";
+// Sets the accent and its shades. An unknown id sets the default. Panels
+// need a redraw afterwards.
+void setAccent(const std::string& id);
+const std::string& accentId();
+// The accent and its shades for one base color.
+void deriveAccent(Theme& t, Color base);
+// WCAG contrast ratio of two opaque sRGB colors (1 to 21).
+float contrast(Color a, Color b);
 
 }  // namespace mt::ui

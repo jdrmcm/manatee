@@ -11,8 +11,8 @@ constexpr float kPi = 3.14159265358979f;
 
 inline float clampf(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
-inline float radians(float deg) { return deg * kPi / 180.0f; }
-inline float degrees(float rad) { return rad * 180.0f / kPi; }
+constexpr float radians(float deg) { return deg * kPi / 180.0f; }
+constexpr float degrees(float rad) { return rad * 180.0f / kPi; }
 
 struct Vec2 {
   float x = 0, y = 0;

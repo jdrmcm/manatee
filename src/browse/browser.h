@@ -15,6 +15,8 @@
 #include "media/seerr.h"
 #include "media/session.h"
 #include "net/http.h"
+#include "scene/anchor.h"
+#include "scene/layers.h"
 #include "ui/focus.h"
 #include "ui/panel.h"
 #include "ui/widgets.h"
@@ -62,6 +64,22 @@ class BrowserHost {
   virtual media::MediaTools* mediaTools() { return nullptr; }
   // The system clipboard's text, empty when there is none (XR).
   virtual std::string clipboardText() { return {}; }
+
+  // What the Settings page shows and changes. Each is remembered.
+  struct Prefs {
+    std::string accent;
+    Placement placement = Placement::Follow;
+    bool plane = false;
+    Environment environment = Environment::Void;
+    bool passthroughAvailable = false;
+  };
+  virtual Prefs prefs() const { return {}; }
+  // Goes up when any of them change, here or on the quick bar.
+  virtual uint64_t prefsVersion() const { return 0; }
+  virtual void setAccent(const std::string& id) {}
+  virtual void setPlacement(Placement p) {}
+  virtual void setPlaneMode(bool on) {}
+  virtual void setEnvironment(Environment e) {}
 };
 
 class Browser;
@@ -160,6 +178,7 @@ class Browser : public ui::NodeObserver {
   void openServer();
   // Play or download a pasted address (from the downloads view).
   void openMediaUrl();
+  void openSettings();
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);
@@ -211,10 +230,12 @@ int bucketWidth(float px);
 }  // namespace look
 
 // Focusable rounded button with an icon and/or label, for page actions
-// (Play, filter pills, tabs). Wider than the player's buttons.
+// (Play, filter pills, tabs). Wider than the player's buttons. A Choice is
+// one option of a set (Settings): the selected one is tinted with the
+// accent.
 class ActionButton : public ui::Node {
  public:
-  enum class Kind { Primary, Secondary, Pill, Tab };
+  enum class Kind { Primary, Secondary, Pill, Tab, Choice };
   ActionButton(ui::Icon icon, std::string label, Kind kind = Kind::Secondary);
   void setLabel(const std::string& l);
   void setIcon(ui::Icon i) { icon_ = i; invalidate(); }

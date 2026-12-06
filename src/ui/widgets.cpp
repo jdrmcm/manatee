@@ -287,6 +287,19 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
     case Icon::Menu:
       for (float y : {-6.f, 0.f, 6.f}) p.line(P(-8, y), P(8, y), stroke, col);
       break;
+    case Icon::Pin:
+      // A push pin, point down: held in place.
+      p.rect({c.x - 5 * u, c.y - 10.5f * u, 10 * u, 8.5f * u}, 2.2f * u, col);
+      p.rect({c.x - 8.5f * u, c.y - 3.5f * u, 17 * u, 3.6f * u}, 1.8f * u, col);
+      p.line(P(0, 0), P(0, 10.5f), stroke, col);
+      break;
+    case Icon::Gear:
+      for (int i = 0; i < 8; ++i) {
+        float a = i * kPi / 4 + kPi / 8;
+        p.line(P(std::cos(a) * 7.5f, std::sin(a) * 7.5f), P(std::cos(a) * 9.8f, std::sin(a) * 9.8f), 3.8f * u, col);
+      }
+      p.arc(c, 6.6f * u, 3.4f * u, 0, kPi, col);
+      break;
   }
 }
 
@@ -347,7 +360,7 @@ void Label::drawSelf(Painter& p) {
     if (textAlign == Align::End) x = box.right() - t.width;
     float top = lines_.size() == 1 ? box.y + (box.h - lineH) * 0.5f : box.y + lineH * float(i);
     float baseline = top + (lineH - (t.ascender - t.descender)) * 0.5f + t.ascender;
-    p.text(t, {std::round(x), std::round(baseline)}, color);
+    p.text(t, {std::round(x), std::round(baseline)}, accentColor ? theme().accent : color);
   }
 }
 

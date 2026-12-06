@@ -21,7 +21,8 @@ src/
   ui/                   UI tree, layout, widgets, virtual lists, text layout,
                         keyboard, focus, animation, panels
   scene/                screen placement and grab math, layer description,
-                        head tracking stabiliser and plane mode follow
+                        head tracking stabiliser, the anchor (follow, lock,
+                        pinned)
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
@@ -35,9 +36,10 @@ src/
 tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
-                        stabiliser, input and playback rules, track choice,
-                        page stack, media addresses, yt-dlp and Deno
-                        handling, subprocesses
+                        stabiliser, pinned placement and mode switches,
+                        accent options, input and playback rules, track
+                        choice, page stack, media addresses, yt-dlp and
+                        Deno handling, subprocesses
 tools/                  test clip generator, fake Jellyfin and Seerr
                         servers, network shim for offline tests, CJK font
                         subset, aarch64 cross build
@@ -266,6 +268,17 @@ The UI is built to carry the later library browser, not just the player bar.
 - `ui::Node`: a tree with flex-style layout (`Axis::Row`, `Column`, `Stack`,
   padding, gap, grow, align, justify, fixed sizes). Frames are absolute panel
   pixels after `layout()`.
+- Theme (`ui/theme.*`): colors, sizes and spacing in one place. The
+  accent is one of nine options (Iris, the default, Glacier, Lagoon, Sage,
+  Honey, Coral, Rose, Orchid, Silver), soft light tones that read on the
+  near-black pages and in a dim room; none is a pure primary. Its shades
+  come from the base color (`deriveAccent`): pressed (18% darker), dim
+  (45% toward the page), a surface tint (the base 20% over the popup
+  color) and the text on it (dark or white, whichever contrasts more; dark
+  on every option, at least 4.5:1, checked by the tests). `setAccent`
+  changes it at run time; widgets read the theme when they draw, labels in
+  the accent set `accentColor`, and the app redraws every panel. Saved as
+  `ui.accent`.
 - Widgets (`ui/widgets.h`): `Box`, `Label`, `Button` (round, pill, tile),
   `ListItem`, `ScrollList` (clips, scrolls to keep focus in view),
   `ScrubBar`. Icons are drawn from shapes (`drawIcon`), no image files.
@@ -446,7 +459,7 @@ for any one show.
 
 | Screen | File | Contents |
 |---|---|---|
-| Home | `home_screen.cpp` | tab bar (search, home, libraries, requests, downloads, offline, sign out or sign in), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
+| Home | `home_screen.cpp` | tab bar (search, home, libraries, requests, downloads, offline, sign in when signed out, settings), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
 | Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
 | Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
@@ -455,8 +468,9 @@ for any one show.
 | Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season |
 | Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
-| Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find |
+| Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
 | Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
+| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). A section for the YouTube downloader goes under Playback |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state: a check when played, a count of unplayed episodes on shows, a
@@ -497,7 +511,19 @@ moved on to later episodes, the episode page shows the last one played.
   The number pad key swaps the four key rows for large digits with `.`,
   `:`, `/` and `-`, for typing addresses. Shortcuts for the
   field (`http://`, `https://`, `:8096` or `:5055`) sit in a strip above
-  the number row, so no key moves. Focus moves down to the key under the
+  the number row, so no key moves.
+
+  The keys sit on a tray a shade lighter than the page, with the page's
+  border and a radius of the keys' plus the tray's margin. A key's role
+  (`KeyRole`) sets its look: characters are opaque raised keys with
+  32 px text; actions (Shift, Caps, Backspace, the page switch, Space,
+  Clear) are darker and outlined, with dim 23 px SemiBold words, so they
+  recede; shortcuts are outlined pills; Enter is filled with the accent.
+  Shift and Caps while on take the accent's surface tint, outline and
+  icon color (Caps adds a bar under the word). Hover lightens a key and
+  brightens an outline; a press sinks it 7% and lights it; focus is solid
+  white and lifts it, as on every other button. Text fields share the
+  tray's surface. Focus moves down to the key under the
   current one's center (`findNeighbor` scores the sideways distance to
   the candidate's span). A desktop keyboard types into the field too.
 
@@ -610,7 +636,7 @@ than 8 s cached), with the same track choice; paused stays paused.
 The sign-in step and the Link Seerr step have an Advanced button for the
 local address; Find on the sign-in step fills it from Jellyfin's LAN
 discovery (UDP broadcast "who is JellyfinServer?" to port 7359, 1.5 s).
-The Server tab on home (`browse/server_screen.cpp`) shows which address
+The Server page (`browse/server_screen.cpp`, from Settings) shows which address
 is in use (a house and "Local", or a globe and "Public") and edits all
 four; Find there takes only a server with the same Id. A new main address
 must answer as the same server before it is saved; local addresses are
@@ -892,7 +918,7 @@ before that get it on the next sync pass, one lookup per show.
 | not downloaded | none | download arrow |
 | queued | faint ring | ring, "Queued" |
 | downloading | accent ring filling | ring, percent |
-| paused | ring, pause mark | pause mark, "Paused" |
+| paused | dim accent ring, pause mark | pause mark, "Paused" |
 | downloaded | arrow over a tray | "Downloaded" (a show: "N episodes") |
 | failed | warning mark | warning, the reason |
 | card out | card mark | card, "Card not found" |
@@ -1094,7 +1120,55 @@ When the runtime's position is invalid we cannot know which pose it uses;
 the stabiliser assumes the last valid one. This is the part to check first
 on the headset.
 
-### Follow and lock
+### Follow, lock and pinned
+
+`ScreenAnchor` (`scene/anchor.*`) holds the anchor the screen is placed
+from, in one of three modes:
+
+| Mode | The screen | Plane mode needed |
+|---|---|---|
+| Follow | world-placed; comes back in front after the vehicle turns (below) | yes; without it Follow acts as Lock |
+| Lock | world-placed until Recenter | no |
+| Pinned | keeps the offset from the head it had when pinned | no |
+
+Follow and Lock are remembered as `plane.follow`, Pinned apart from them
+as `screen.pinned`, so leaving Pinned returns to whichever of Follow and
+Lock was chosen before. The quick bar has one tile for all three that
+steps Follow, Lock, Pinned (Lock and Pinned outside plane mode); Settings
+shows them side by side, with Follow greyed out while plane mode is off.
+
+#### Pinned
+
+Place the screen, pick Pinned, and from then on it sits at that spot in
+view whatever the head does: walk around, lie back, turn in the seat. No
+controller needed.
+
+- Pinning stores the anchor in head space (`HeadPin::pin`). Each frame
+  the anchor is the smoothed head times that offset. Grabbing, resizing
+  and Adjust still work while pinned; they change the placement, which is
+  relative to the anchor, so the new spot is pinned at once.
+- The smoothing is an exponential chase of the head pose whose time
+  constant follows how fast the head turns: 50 ms while it is still (below
+  4 degrees/s), down to 12 ms from 60 degrees/s. Tracking noise does not
+  reach the screen (in the tests, +-0.15 degrees of noise moves it 17% as
+  far as a screen locked to the raw head), and during a 90 degree/s turn
+  it trails the head by 7 ms.
+- It uses the stabilised head, so it needs no position: with position
+  lost or in plane mode the stabiliser holds the head's position and
+  turning alone carries the screen, at the same distance.
+- The environment stays world-placed (`room()`).
+- Turning Pinned off leaves the screen world-placed where it is, which is
+  in view. Recenter (and the held stick click) also ends Pinned and brings
+  the screen in front as usual. When the runtime moves its origin, a
+  pinned screen stays pinned; only the room moves.
+- A preset picked while pinned pins again where a recenter would put it:
+  in front of the head. Bed and Pinned go together: lying down, Bed puts
+  the screen overhead and Pinned keeps it there while the head turns on
+  the pillow or the body rolls onto its side.
+- The tilt of the head when pinned is kept: a screen pinned while looking
+  down stays low in view.
+
+#### Follow
 
 In a vehicle the headset's yaw drifts whenever the vehicle turns, since the
 cabin turns with the user. `YawFollow` watches the head's yaw against the
@@ -1118,7 +1192,8 @@ cars always), and without follow every turn ends with the screen off to
 one side and a Recenter press. The dwell and the wide zone keep the motion
 rare and slow, and it never happens during deliberate head movement. Lock
 is for straight runs or for people who prefer no automatic motion at all.
-Plane mode and follow are remembered (`plane.on`, `plane.follow`).
+Plane mode, follow and pinned are remembered (`plane.on`,
+`plane.follow`, `screen.pinned`).
 
 Plane mode does not touch the network. Offline handling stays as phase 3
 built it: no route, `--offline`, or an unreachable server all open the

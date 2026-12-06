@@ -42,7 +42,7 @@ class ServerScreen : public Screen {
     seerrRow_ = lastSection_;
     seerrRow_->setVisible(a_.seerrLinked);
     status_ = root_->add<Label>("", look::kBody, FontWeight::Medium);
-    status_->color = theme().accent;
+    status_->accentColor = true;
     kb_ = root_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096", ":5055"},
                                80);
     kb_->onText = [this](const std::string& s) { typing_->insert(s); };
@@ -120,7 +120,7 @@ class ServerScreen : public Screen {
       return {s.x + 40, std::max(s.y, 32.f)};
     }
     void drawSelf(Painter& p) override {
-      drawIcon(p, icon, {frame.x + 14, frame.center().y}, 26, color);
+      drawIcon(p, icon, {frame.x + 14, frame.center().y}, 26, accentColor ? theme().accent : color);
       Rect saved = frame;
       frame.x += 40;
       frame.w -= 40;
@@ -135,10 +135,12 @@ class ServerScreen : public Screen {
       s->icon = Icon::Plane;
       s->setText("Offline");
       s->color = theme().textDim;
+      s->accentColor = false;
     } else {
       s->icon = onLocal ? Icon::Home : Icon::Globe;
       s->setText(onLocal ? "Local" : "Public");
-      s->color = onLocal ? theme().accent : theme().text;
+      s->color = theme().text;
+      s->accentColor = onLocal;
     }
     s->setVisible(linked);
     s->invalidate();

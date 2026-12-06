@@ -175,6 +175,8 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openMediaUrl();
     } else if (c.op == "open-server") {
       if (app.browser()) app.browser()->openServer();
+    } else if (c.op == "open-settings") {
+      if (app.browser()) app.browser()->openSettings();
     } else if (c.op == "address") {
       auto a = app.addresses();
       std::printf("ADDRESS jellyfin=%s local_set=%d seerr=%s seerr_local_set=%d\n",
@@ -292,6 +294,10 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.setPlaneMode(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "follow") {
       app.setFollow(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "placement" && !c.args.empty()) {
+      app.setPlacement(placementFromName(c.args[0]));
+    } else if (c.op == "accent" && !c.args.empty()) {
+      app.setAccent(c.args[0]);
     } else if (c.op == "env") {
       std::string e = c.args.empty() ? "" : c.args[0];
       app.setEnvironment(e == "cinema"        ? Environment::Cinema

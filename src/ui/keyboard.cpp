@@ -8,9 +8,20 @@ namespace mt::ui {
 
 namespace {
 constexpr float kKeyH = 68, kGap = 10;
-}
+constexpr float kKeyRadius = 16;
 
-Key::Key(std::string label, Icon icon, float w, float h) : label_(std::move(label)), icon_(icon) {
+// Opaque, so they look the same over any page.
+const Color kTray = Color::hex(0x14171CFF);
+const Color kCharKey = Color::hex(0x272B32FF);
+const Color kCharHover = Color::hex(0x3A3F49FF);
+const Color kCharPress = Color::hex(0x474D58FF);
+const Color kActionKey = Color::hex(0x1A1D23FF);
+const Color kActionHover = Color::hex(0x272B33FF);
+const Color kEdge = Color::hex(0xFFFFFF1C);
+const Color kEdgeHover = Color::hex(0xFFFFFF66);  // the ray is on it: easy to see from afar
+}  // namespace
+
+Key::Key(std::string label, Icon icon, float w, float h, KeyRole r) : role(r), label_(std::move(label)), icon_(icon) {
   focusable = true;
   width = w;
   height = h;
@@ -26,7 +37,12 @@ void Key::setLabel(const std::string& l) {
 
 Vec2 Key::measureContent(FontSystem& fonts) {
   if (!shapedValid_ && !label_.empty()) {
-    shaped_ = fonts.shape(label_, label_.size() > 2 ? 24 : 30, FontWeight::Medium);
+    // One character: large, for reading at a distance. Words on action
+    // keys: smaller and heavier, so they read as labels, not letters.
+    bool word = label_.size() > 2;
+    bool pad = width > height * 2;  // the number pad's wide keys
+    int px = !word ? (pad ? 36 : height >= kKeyH ? 32 : 30) : role == KeyRole::Confirm ? 25 : 23;
+    shaped_ = fonts.shape(label_, px, word ? FontWeight::SemiBold : FontWeight::Medium);
     shapedValid_ = true;
   }
   return {width, height};
@@ -34,24 +50,62 @@ Vec2 Key::measureContent(FontSystem& fonts) {
 
 void Key::drawSelf(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim, pr = pressAnim;
-  float scale = 1.0f + 0.08f * f - 0.06f * pr;
+  float f = focusAnim, h = hoverAnim * (1 - focusAnim), pr = pressAnim;
+  // A press sinks the key and lights it; focus lifts it, as on every
+  // other button.
+  float scale = 1.0f + 0.08f * f - 0.07f * pr;
   Vec2 c = frame.center();
   Rect r{c.x - frame.w * 0.5f * scale, c.y - frame.h * 0.5f * scale, frame.w * scale, frame.h * scale};
-  Color base = accent ? th.accent.withAlpha(0.9f) : selected ? Color::hex(0xFFFFFF3D) : Color::hex(0xFFFFFF14);
-  Color bg = mix(base, Color::hex(0xFFFFFF26), h * (1 - f));
-  p.rect(r, 14, bg);
-  if (f > 0.001f) {
-    p.shadow(r.offset(0, 4), 14, 16, th.shadow.withAlpha(f * 0.8f));
-    p.rect(r, 14, th.focus.withAlpha(f * f * f));
+  float radius = role == KeyRole::Shortcut ? r.h * 0.5f : kKeyRadius * scale;
+  Color fill, edge{0, 0, 0, 0}, fg;
+  switch (role) {
+    case KeyRole::Char:
+      fill = mix(mix(kCharKey, kCharHover, h), kCharPress, pr);
+      edge = kEdgeHover.withAlpha(h);
+      fg = th.text;
+      break;
+    case KeyRole::Action:
+    case KeyRole::Shortcut:
+      if (selected) {
+        // A toggle that is on: tinted with the accent.
+        fill = mix(th.accentSurface, mix(th.accentSurface, th.accent, 0.15f), h);
+        edge = th.accent.withAlpha(0.75f);
+        fg = th.accent;
+      } else {
+        fill = mix(mix(kActionKey, kActionHover, h), kCharHover, pr);
+        edge = mix(kEdge, kEdgeHover, h);
+        fg = mix(th.textDim, th.text, std::max(h, pr));
+      }
+      break;
+    case KeyRole::Confirm:
+      fill = mix(mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.18f), h), th.accentPressed, pr);
+      edge = Color::hex(0xFFFFFFFF).withAlpha(0.5f * h);
+      fg = th.textOnAccent;
+      break;
   }
-  Color fg = mix(accent ? th.textOnFocus : th.text, th.textOnFocus, f);
+  p.rect(r, radius, fill);
+  if (edge.a > 0.002f && f < 0.999f) p.stroke(r, radius, 2, edge.withAlpha(1 - f));
+  if (f > 0.001f) {
+    p.shadow(r.offset(0, 5), radius, 18, th.shadow.withAlpha(f * 0.85f));
+    p.rect(r, radius, th.focus.withAlpha(f * f * f));
+  }
+  fg = mix(fg, th.textOnFocus, f);
   if (icon_ != Icon::None && label_.empty()) {
-    drawIcon(p, icon_, c, 30 * scale, fg);
+    float size = (icon_ == Icon::Space ? 34 : 30) * scale;
+    drawIcon(p, icon_, c, size, fg);
   } else if (!label_.empty()) {
     float baseline = c.y + (shaped_.ascender + shaped_.descender) * 0.5f;
     p.text(shaped_, {std::round(c.x - shaped_.width * 0.5f), std::round(baseline)}, fg);
   }
+  // Caps lock: a small bar under the word while it holds.
+  if (selected && role == KeyRole::Action && label_ == "Caps")
+    p.rect({c.x - 12 * scale, r.bottom() - 13 * scale, 24 * scale, 3.5f * scale}, 1.75f * scale, fg);
+}
+
+void Keyboard::drawSelf(Painter& p) {
+  // The keys sit on a tray, a shade lighter than the page.
+  p.rect(frame, kKeyRadius + kTrayPad, kTray);
+  p.stroke(frame, kKeyRadius + kTrayPad, 1.5f, theme().panelBorder);
 }
 
 Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit) {
@@ -59,6 +113,7 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
   const float g = unit >= 80 ? kGap : 8;
   const float h = unit >= 80 ? kKeyH : 62;
   gap = g;
+  padding = Insets::all(kTrayPad);
   align = Align::Start;
   auto width = [&](float units) { return units * unit - g; };
   auto newRow = [&] {
@@ -73,7 +128,7 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     Node* strip = newRow();
     for (const std::string& t : shortcuts) {
       float w = t.size() > 5 ? 2.25f : 1.75f;
-      Key* k = strip->add<Key>(t, Icon::None, width(w), h);
+      Key* k = strip->add<Key>(t, Icon::None, width(w), h, KeyRole::Shortcut);
       k->onActivate = [this, t] { if (onText) onText(t); };
       topRow_.push_back(k);
       stripEnd += w;
@@ -98,8 +153,9 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
       if (row == numberRow) x0 += units;
     }
   };
-  auto special = [&](Node* row, const std::string& label, Icon icon, float units, std::function<void()> fn) {
-    Key* k = row->add<Key>(label, icon, width(units), h);
+  auto special = [&](Node* row, const std::string& label, Icon icon, float units, std::function<void()> fn,
+                     KeyRole role = KeyRole::Action) {
+    Key* k = row->add<Key>(label, icon, width(units), h, role);
     k->onActivate = std::move(fn);
     return k;
   };
@@ -126,8 +182,8 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
     relabel();
   });
   chars(r2, "asdfghjkl;'", "ASDFGHJKL:\"");
-  done_ = special(r2, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); });
-  static_cast<Key*>(done_)->accent = true;
+  done_ = special(r2, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); },
+                  KeyRole::Confirm);
 
   Node* r3 = newRow();
   auto toggleShift = [this] {
@@ -164,10 +220,10 @@ Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit
       if (r == 0 && c == 3) {
         k = special(row, "", Icon::Erase, 2.25f, [this] { if (onErase) onErase(); });
       } else if (r == 3 && c == 3) {
-        k = special(row, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, [this] { if (onDone) onDone(); });
-        k->accent = true;
+        auto done = [this] { if (onDone) onDone(); };
+        k = special(row, layout == Layout::Search ? "Done" : "Next", Icon::None, 2.25f, done, KeyRole::Confirm);
       } else {
-        k = special(row, t, Icon::None, 2.25f, [this, t] { if (onText) onText(t); });
+        k = special(row, t, Icon::None, 2.25f, [this, t] { if (onText) onText(t); }, KeyRole::Char);
       }
       if (r == 0) padTop_.push_back(k);
     }
@@ -255,10 +311,11 @@ bool TextField::animateSelf(float dt) {
 
 void TextField::drawSelf(Painter& p) {
   const Theme& th = theme();
-  p.rect(frame, 18, Color::hex(0xFFFFFF12));
+  // The same surface as the keyboard's tray and action keys.
+  p.rect(frame, 18, kActionKey);
   // Focusable fields (more than one on a page): focus is the solid white
   // ring, as on buttons; the field the keyboard types into is brighter.
-  Color ring = focused ? th.text : hovered ? Color::hex(0xFFFFFF66) : active ? Color::hex(0xFFFFFF40) : Color::hex(0xFFFFFF1A);
+  Color ring = focused ? th.text : hovered ? Color::hex(0xFFFFFF66) : active ? Color::hex(0xFFFFFF4D) : kEdge;
   p.stroke(frame, 18, focused ? 3 : 2, ring);
   float x = frame.x + 28;
   if (icon != Icon::None) {

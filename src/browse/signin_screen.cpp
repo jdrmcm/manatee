@@ -69,7 +69,7 @@ class SignInScreen : public Screen {
     localCol_->setVisible(false);
     local_->active = false;
     status_ = urlStep_->add<Label>("", look::kBody, FontWeight::Medium);
-    status_->color = theme().accent;
+    status_->accentColor = true;
     Node* more = urlStep_->add<Node>();
     more->axis = Axis::Row;
     more->gap = 18;

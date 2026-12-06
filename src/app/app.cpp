@@ -27,7 +27,6 @@ constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt s
 constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
 constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
 constexpr float kPlaneAimTilt = 30.0f;    // degrees the ray tilts up in plane mode
-constexpr float kFollowGlide = 2.2f;      // seconds for the screen to come back in plane mode
 
 float smoothK(float dt, float tau) { return 1.0f - std::exp(-dt / tau); }
 
@@ -137,6 +136,8 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   curve_.snap(placement_.curved ? 1.f : 0.f);
   planeMode_ = config_.getBool("plane.on", false);
   followOn_ = config_.getBool("plane.follow", true);
+  pinnedAtStart_ = config_.getBool("screen.pinned", false);
+  ui::setAccent(config_.getString("ui.accent", ui::kDefaultAccent));
   stab_.setPlaneMode(planeMode_);
   {
     std::string e = config_.getString("view.env", "void");
@@ -204,7 +205,14 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.toggleNight = [this] { setNight(!night_); };
   a.togglePeek = [this] { togglePeek(); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
-  a.toggleFollow = [this] { setFollow(!followOn_); };
+  a.togglePlacement = [this] {
+    Placement shown = placementMode();
+    if (!planeMode_ && shown == Placement::Follow) shown = Placement::Lock;
+    Placement next = nextPlacement(shown, planeMode_);
+    // Outside plane mode, leaving Pinned keeps the plane mode choice.
+    if (!planeMode_ && next == Placement::Lock) next = followOn_ ? Placement::Follow : Placement::Lock;
+    setPlacement(next);
+  };
   a.back = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Back) : handleBrowseKey(NavKey::Back); }); };
   a.menu = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Menu) : handleBrowseKey(NavKey::Menu); }); };
   ui_ = std::make_unique<PlayerUI>(std::move(a));
@@ -339,6 +347,8 @@ void App::saveConfig() {
   placement_.save(config_);
   config_.setBool("plane.on", planeMode_);
   config_.setBool("plane.follow", followOn_);
+  config_.setBool("screen.pinned", anchors_.pinned());
+  config_.set("ui.accent", ui::accentId());
   config_.set("view.env", env_ == Environment::Cinema        ? "cinema"
                           : env_ == Environment::Passthrough ? "passthrough"
                                                              : "void");
@@ -357,6 +367,8 @@ std::vector<ui::PointerRouter*> App::routers() {
 void App::applyPreset(Preset p) {
   placement_ = presetPlacement(p, placement_.curved);
   activePreset_ = int(p);
+  // Pinned: the preset lands where a recenter would put it, still pinned.
+  anchors_.repin(head_);
   configDirty_ = true;
   touchActivity();
 }
@@ -367,11 +379,14 @@ void App::toggleCurve() {
   touchActivity();
 }
 
-void App::recenter() {
-  anchorTarget_ = anchorFromHead(head_);
-  anchorTau_ = 0.12f;
-  glideT_ = -1;
-  follow_.reset();
+void App::recenter(bool fromRuntime) {
+  bool wasPinned = anchors_.pinned();
+  anchors_.recenter(head_, followOn_ ? Placement::Follow : Placement::Lock, fromRuntime);
+  if (wasPinned) {
+    LOGI("placement %s (recenter)", placementName(anchors_.mode()));
+    configDirty_ = true;
+    ++prefsVersion_;
+  }
   touchActivity();
 }
 
@@ -401,25 +416,60 @@ void App::setPlaneMode(bool on) {
   if (on == planeMode_) return;
   planeMode_ = on;
   stab_.setPlaneMode(on);
-  follow_.reset();
+  anchors_.yawFollow().reset();
   configDirty_ = true;
+  ++prefsVersion_;
   touchActivity();
   LOGI("plane mode %s", on ? "on" : "off");
 }
 
-void App::setFollow(bool on) {
-  if (on == followOn_) return;
-  followOn_ = on;
-  follow_.reset();
+void App::setFollow(bool on) { setPlacement(on ? Placement::Follow : Placement::Lock); }
+
+Placement App::placementMode() const {
+  if (anchors_.pinned()) return Placement::Pinned;
+  return followOn_ ? Placement::Follow : Placement::Lock;
+}
+
+void App::setPlacement(Placement p) {
+  if (p == placementMode()) return;
+  // Follow and Lock are remembered apart from Pinned, so leaving Pinned
+  // returns to the one chosen before.
+  if (p != Placement::Pinned) followOn_ = p == Placement::Follow;
+  anchors_.setMode(p == Placement::Pinned ? Placement::Pinned : followOn_ ? Placement::Follow : Placement::Lock, head_);
   configDirty_ = true;
+  ++prefsVersion_;
   touchActivity();
+  LOGI("placement %s", placementName(p));
 }
 
 void App::setEnvironment(Environment e) {
   if (e == Environment::Passthrough && !passthroughAvailable_) return;
+  if (e == env_) return;
   env_ = e;
   configDirty_ = true;
+  ++prefsVersion_;
   touchActivity();
+}
+
+void App::setAccent(const std::string& id) {
+  ui::setAccent(id);
+  if (ui::accentId() != id) LOGW("unknown accent, using %s", ui::accentId().c_str());
+  ui_->themeChanged();
+  markSurfacesDirty();
+  configDirty_ = true;
+  ++prefsVersion_;
+  touchActivity();
+  mainQueue_.post([] {});  // wakes an idle desktop loop to draw it
+}
+
+App::Prefs App::prefs() const {
+  Prefs p;
+  p.accent = ui::accentId();
+  p.placement = placementMode();
+  p.plane = planeMode_;
+  p.environment = env_;
+  p.passthroughAvailable = passthroughAvailable_;
+  return p;
 }
 
 void App::stepBrightness(int steps) {
@@ -525,10 +575,11 @@ ResumeState App::suspend() {
 }
 
 void App::printView() {
-  std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d follows=%d "
-              "fallback=%d trusted=%d jumps=%d peek=%d lifecycle=%d paused=%d\n",
+  std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d placement=%s "
+              "follows=%d fallback=%d trusted=%d jumps=%d peek=%d lifecycle=%d paused=%d\n",
               env_ == Environment::Cinema ? "cinema" : env_ == Environment::Passthrough ? "passthrough" : "void",
-              passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_), follows_,
+              passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_),
+              placementName(placementMode()), anchors_.follows(),
               int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(), int(peekToggle_),
               int(lifecycle_), int(video_->state().paused));
   std::fflush(stdout);
@@ -559,7 +610,7 @@ void App::writeTrace(const InputFrame& in) {
                time_, in.head.position.x, in.head.position.y, in.head.position.z, yawDeg(in.head.orientation),
                int(in.headPositionValid), int(in.headPositionTracked), head_.position.x, head_.position.y,
                head_.position.z, yawDeg(head_.orientation), offset_.x, offset_.y, offset_.z, eye.x, eye.y, eye.z,
-               yawDeg(anchor_.orientation), int(planeMode_), int(stab_.fallback()));
+               yawDeg(anchors_.anchor().orientation), int(planeMode_), int(stab_.fallback()));
 }
 
 void App::updateTracking(const InputFrame& in, float dt) {
@@ -575,20 +626,6 @@ void App::updateTracking(const InputFrame& in, float dt) {
   offset_ = stab_.offset();
   if (stab_.fallback() != fallbackWas)
     LOGI("position tracking %s at %.1f s", stab_.fallback() ? "lost: orientation only" : "back", uptimeMs() / 1000.0);
-
-  // Plane mode: bring the screen back after the vehicle turns.
-  if (planeMode_ && followOn_ && anchorValid_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed)) {
-    float headYaw = yawOf(head_.forward());
-    float anchorYaw = yawOf(anchorTarget_.forward());
-    if (std::fabs(head_.forward().y) < 0.8f && follow_.update(headYaw, anchorYaw, dt)) {
-      // An eased glide (slow start, slow end) rather than a chase.
-      glideFrom_ = anchor_;
-      anchorTarget_ = anchorFromHead(head_);
-      glideT_ = 0;
-      ++follows_;
-      LOGI("plane mode: screen follows (%.0f degrees)", degrees(follow_.offCenter()));
-    }
-  }
 }
 
 void App::adjustScreen(Vec2 stick, float dt) {
@@ -1218,31 +1255,19 @@ void App::update(const InputFrame& in) {
   const PlayerState& st = video_->state();
   bool moving = false;
 
-  if (!anchorValid_) {
-    anchor_ = anchorTarget_ = anchorFromHead(head_);
-    anchorValid_ = true;
+  if (!anchors_.valid()) {
+    anchors_.start(head_);
+    if (pinnedAtStart_) anchors_.setMode(Placement::Pinned, head_);
+    else anchors_.setMode(followOn_ ? Placement::Follow : Placement::Lock, head_);
   }
-  if (glideT_ >= 0) {
-    glideT_ = std::min(1.0f, glideT_ + dt / kFollowGlide);
-    float e = glideT_ * glideT_ * (3 - 2 * glideT_);  // smoothstep: gentle start and end
-    anchor_.position = lerp(glideFrom_.position, anchorTarget_.position, e);
-    anchor_.orientation = slerp(glideFrom_.orientation, anchorTarget_.orientation, e);
-    moving = true;
-    if (glideT_ >= 1) glideT_ = -1;
-  } else {
-    float k = smoothK(dt, anchorTau_);
-    const Quat& a = anchor_.orientation;
-    const Quat& b = anchorTarget_.orientation;
-    float qd = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
-    Vec3 dp = anchorTarget_.position - anchor_.position;
-    if (length(dp) > 1e-4f || qd < 0.999999f) {
-      anchor_.position = anchor_.position + dp * k;
-      anchor_.orientation = slerp(anchor_.orientation, anchorTarget_.orientation, k);
-      moving = true;
-    } else {
-      anchor_ = anchorTarget_;
-      anchorTau_ = 0.12f;
-    }
+  {
+    // Plane mode follow: not while grabbing, and never for the Bed preset
+    // (the screen is overhead).
+    int follows = anchors_.follows();
+    bool followAllowed = planeMode_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed);
+    moving |= anchors_.update(head_, dt, followAllowed);
+    if (anchors_.follows() != follows)
+      LOGI("plane mode: screen follows (%.0f degrees)", degrees(anchors_.offCenter()));
   }
 
   // Coming back after the session was lost: open paused where it was.
@@ -1296,7 +1321,7 @@ void App::update(const InputFrame& in) {
     }
     s.curved = placement_.curved;
   }
-  geom_ = ScreenGeometry::make(shownPlacement_, anchor_, aspect_, curve_);
+  geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
 
   if (inx.userActive && controlsShown_) touchActivity();
   layoutPanels();
@@ -1310,6 +1335,7 @@ void App::update(const InputFrame& in) {
     v.peek = peekToggle_;
     v.plane = planeMode_;
     v.follow = followOn_;
+    v.placement = placementMode();
     v.adjusting = adjusting_;
     ui_->sync(st, placement_.curved, activePreset_, v);
   }
@@ -1576,7 +1602,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       configDirty_ = true;
     } else {
       if (manip_.mode() == ScreenManipulator::Mode::Move) {
-        manip_.updateMove(placement_, anchor_, p.ray, p.stick.y, dt, p.push);
+        manip_.updateMove(placement_, anchors_.anchor(), p.ray, p.stick.y, dt, p.push);
         // Stick sideways while grabbing resizes: no arm movement needed.
         if (std::fabs(p.stick.x) > 0.2f)
           placement_.width = clampf(placement_.width * std::exp(p.stick.x * dt * 1.0f), ScreenManipulator::kMinWidth,
@@ -1584,7 +1610,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       } else
         manip_.updateResize(placement_, geom_, p.ray);
       activePreset_ = -1;
-      geom_ = ScreenGeometry::make(placement_, anchor_, aspect_, curve_);
+      geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
       shownPlacement_ = placement_;
       if (auto h = geom_.hit(p.ray, 1e6f)) {
         ctx.hasHit = true;
@@ -1630,8 +1656,8 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         // Start from the press ray so the screen does not jump by the slop.
         ctx.router.cancel();
         ctx.browserPress = false;
-        manip_.beginMove(placement_, anchor_, ctx.pressRay, ctx.pressT);
-        manip_.updateMove(placement_, anchor_, p.ray, 0, 0, 0);
+        manip_.beginMove(placement_, anchors_.anchor(), ctx.pressRay, ctx.pressT);
+        manip_.updateMove(placement_, anchors_.anchor(), p.ray, 0, 0, 0);
         manipPointer_ = p.id;
         touchActivity();
         return;
@@ -1736,7 +1762,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       return;
     }
     if (grabPress) {
-      manip_.beginMove(placement_, anchor_, p.ray, sh->t);
+      manip_.beginMove(placement_, anchors_.anchor(), p.ray, sh->t);
       manipPointer_ = p.id;
       ctx.pendingClick = false;
       touchActivity();
@@ -1750,8 +1776,8 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   if (ctx.pendingClick && beyondSlop && manipPointer_ < 0) {
     // Select held and dragged on the picture: move the screen. Start from
     // the press ray so the screen does not jump by the slop angle.
-    manip_.beginMove(placement_, anchor_, ctx.pressRay, ctx.pressT);
-    manip_.updateMove(placement_, anchor_, p.ray, 0, 0, 0);
+    manip_.beginMove(placement_, anchors_.anchor(), ctx.pressRay, ctx.pressT);
+    manip_.updateMove(placement_, anchors_.anchor(), p.ray, 0, 0, 0);
     manipPointer_ = p.id;
     ctx.pendingClick = false;
     touchActivity();
@@ -2074,7 +2100,7 @@ void App::buildScene() {
   if (env_ == Environment::Passthrough && !passthroughAvailable_) scene_.environment = Environment::Void;
   scene_.ambient = ambient_.value;
   scene_.passthrough = passthrough_.value;
-  scene_.room = anchor_;
+  scene_.room = anchors_.room();
   scene_.screenCenter = geom_.pose.position;
   scene_.screenHalfX = geom_.pose.orientation.rotate({geom_.width * 0.5f, 0, 0});
   scene_.screenHalfY = geom_.pose.orientation.rotate({0, geom_.height * 0.5f, 0});

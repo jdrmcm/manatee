@@ -218,7 +218,7 @@ void Card::drawSelf(Painter& p) {
       Vec2 bc{r.right() - 24 * s, r.y + 24 * s};
       p.shadow({bc.x - 15 * s, bc.y - 15 * s, 30 * s, 30 * s}, 15 * s, 10, Color::hex(0x00000080));
       p.circle(bc, 17 * s, th.accent);
-      drawIcon(p, Icon::Check, bc, 22 * s, th.textOnFocus);
+      drawIcon(p, Icon::Check, bc, 22 * s, th.textOnAccent);
     } else if ((item_.kind == ItemKind::Series || item_.kind == ItemKind::Season) && u.unplayedCount > 0) {
       std::string n = u.unplayedCount > 99 ? "99+" : std::to_string(u.unplayedCount);
       ShapedText t = p.fonts().shape(n, 20, FontWeight::SemiBold);
@@ -226,7 +226,7 @@ void Card::drawSelf(Painter& p) {
       Rect b{r.right() - 10 * s - w, r.y + 10 * s, w, hh};
       p.shadow(b, hh * 0.5f, 10, Color::hex(0x00000080));
       p.rect(b, hh * 0.5f, th.accent);
-      p.text(t, {std::round(b.center().x - t.width * 0.5f), std::round(b.center().y + 7)}, th.textOnFocus);
+      p.text(t, {std::round(b.center().x - t.width * 0.5f), std::round(b.center().y + 7)}, th.textOnAccent);
     }
     double frac = u.playedPercent > 0 ? u.playedPercent / 100.0
                   : (item_.runtime > 0 ? u.position / item_.runtime : 0);
@@ -315,7 +315,7 @@ void drawDownloadBadge(Painter& p, Vec2 c, float r, const media::DownloadInfo& d
     case DownloadState::Paused: {
       bool active = d.state == DownloadState::Downloading;
       p.arc(c, ring, w, 0, kPi, white.withAlpha(0.22f));
-      if (k > 0.004f) p.arc(c, ring, w, -kPi * 0.5f + k * kPi, k * kPi, active ? th.accent : th.textDim);
+      if (k > 0.004f) p.arc(c, ring, w, -kPi * 0.5f + k * kPi, k * kPi, active ? th.accent : th.accentDim);
       drawIcon(p, d.state == DownloadState::Paused ? Icon::Pause : Icon::Download, c, r * 0.8f,
                active ? white : th.textDim);
       break;

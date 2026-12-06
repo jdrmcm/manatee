@@ -15,7 +15,7 @@ enum class Icon {
   Curved, Flat, Recenter, Check, Minus, Plus, Up, Down, Back, Move,
   Search, Home, Grid, Erase, Space, Restart, Star, Sort, Filter, Close, Next, Right,
   Download, Trash, Card, Plane, Warning, Clock,
-  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe
+  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe, Pin, Gear
 };
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);
@@ -41,6 +41,8 @@ class Label : public Node {
   void setSize(int px) { if (px != px_) { px_ = px; shaped_ = false; invalidateLayout(); } }
   void setWrap(float maxWidth, int maxLines);
   Color color = theme().text;
+  // Draw in the accent instead of `color` (follows a change of accent).
+  bool accentColor = false;
   Align textAlign = Align::Start;
   float lineSpacing = 1.3f;  // line height as a multiple of the pixel size
   Vec2 measureContent(FontSystem& fonts) override;

@@ -4,9 +4,9 @@
 // virtual list scrolling, the store migration, volume listing, the download
 // queue (range resume, pause, restart, no space), the sync rule, Seerr
 // JSON mapping, request states and the merged search, the head stabiliser
-// and plane mode follow, small input and playback rules, and videos by
-// address (URLs, yt-dlp and Deno handling, subprocesses). No network,
-// no GPU.
+// and plane mode follow, the pinned placement and mode switches, the accent
+// options, small input and playback rules, and videos by address (URLs,
+// yt-dlp and Deno handling, subprocesses). No network, no GPU.
 #include <sqlite3.h>
 #include <zlib.h>
 #include <sys/stat.h>
@@ -44,6 +44,7 @@
 #include "net/http.h"
 #include "media/volumes.h"
 #include "scene/screen.h"
+#include "scene/anchor.h"
 #include "scene/tracking.h"
 #include "input/gestures.h"
 #include "video/decode_policy.h"
@@ -51,6 +52,7 @@
 #include "app/player_ui.h"
 #include "ui/collections.h"
 #include "ui/focus.h"
+#include "ui/theme.h"
 
 using namespace mt;
 
@@ -1468,10 +1470,201 @@ static void testDirectDownload() {
   std::filesystem::remove_all(dir);
 }
 
+// Pinned placement: the anchor keeps its offset from the head with little
+// lag, hides tracking noise, needs no position, and the modes switch
+// without moving the screen out of view.
+static void testPinned() {
+  constexpr float dt = 1.0f / 90;
+  auto yawHead = [](float deg) { return Pose{{0, 1.6f, 0}, Quat::axisAngle({0, 1, 0}, radians(deg))}; };
+  auto angle = [](const Quat& a, const Quat& b) {
+    float d = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+    return degrees(2.0f * std::acos(clampf(d, 0, 1)));
+  };
+  // Where the screen sits in the head's frame.
+  auto inHead = [](const Pose& head, const Pose& anchor) {
+    return head.inverseTransform(anchor.transform({0, 0, -2.4f}));
+  };
+
+  // Names and the quick bar's steps.
+  CHECK(placementFromName("pinned") == Placement::Pinned && placementFromName("lock") == Placement::Lock);
+  CHECK(placementFromName("nonsense") == Placement::Follow);
+  CHECK(std::string(placementName(Placement::Pinned)) == "pinned");
+  CHECK(nextPlacement(Placement::Follow, true) == Placement::Lock);
+  CHECK(nextPlacement(Placement::Lock, true) == Placement::Pinned);
+  CHECK(nextPlacement(Placement::Pinned, true) == Placement::Follow);
+  CHECK(nextPlacement(Placement::Lock, false) == Placement::Pinned);
+  CHECK(nextPlacement(Placement::Pinned, false) == Placement::Lock);
+
+  // A steady turn at 90 degrees/s: the pinned screen trails the head by
+  // well under 100 ms, and settles exactly where it was pinned.
+  {
+    HeadPin pin;
+    Pose head = yawHead(0);
+    Pose target{{0.3f, 1.4f, -0.2f}, Quat::axisAngle({0, 1, 0}, radians(10))};
+    pin.pin(head, target);
+    Vec3 start = inHead(head, target);
+    float worstLag = 0;
+    for (int i = 1; i <= 90; ++i) {
+      head = yawHead(90.0f * i * dt);
+      Pose a = pin.update(head, dt);
+      if (i > 20) worstLag = std::max(worstLag, angle(pin.smoothedHead().orientation, head.orientation) / 90.0f);
+      (void)a;
+    }
+    CHECK(worstLag < 0.05f);  // seconds behind
+    for (int i = 0; i < 60; ++i) pin.update(head, dt);
+    CHECK(near(inHead(head, pin.update(head, dt)), start, 1e-3f));
+  }
+
+  // Tracking noise while still: the screen moves less than a screen locked
+  // straight to the noisy head would.
+  {
+    HeadPin pin;
+    pin.pin(yawHead(0), anchorFromHead(yawHead(0)));
+    uint32_t seed = 7;
+    auto noise = [&] {
+      seed = seed * 1664525u + 1013904223u;
+      return (float(seed >> 8) / float(1 << 24) - 0.5f) * 0.3f;  // +-0.15 degrees
+    };
+    Vec3 lastRaw, lastPinned;
+    float rawMove = 0, pinnedMove = 0;
+    for (int i = 0; i < 300; ++i) {
+      Pose h{{0, 1.6f, 0}, Quat::yawPitch(radians(noise()), radians(noise()))};
+      Vec3 raw = h.transform({0, 0, -2.4f});
+      Vec3 pinned = pin.update(h, dt).transform({0, 0, -2.4f});
+      if (i > 0) {
+        rawMove += length(raw - lastRaw);
+        pinnedMove += length(pinned - lastPinned);
+      }
+      lastRaw = raw;
+      lastPinned = pinned;
+    }
+    CHECK(pinnedMove < rawMove * 0.5f);
+  }
+
+  // Position lost: the stabiliser holds the head's position, and turning
+  // alone carries the pinned screen, at the same distance and in front.
+  {
+    HeadStabilizer stab;
+    ScreenAnchor anchors;
+    TrackedPose tp;
+    tp.pose = yawHead(0);
+    stab.update(tp, dt);
+    anchors.start(stab.head());
+    anchors.setMode(Placement::Pinned, stab.head());
+    bool ok = true;
+    for (int i = 1; i <= 360; ++i) {
+      tp.pose = yawHead(-60.0f * i * dt);
+      tp.pose.position = {std::sin(i * 0.7f) * 40, 1e6f, -9e5f};  // garbage
+      tp.positionValid = tp.positionTracked = false;
+      stab.update(tp, dt);
+      anchors.update(stab.head(), dt, false);
+      Vec3 s = inHead(stab.head(), anchors.anchor());
+      // Same distance, in front; the light smoothing trails a little.
+      if (i > 30) ok &= near(length(s), 2.4f, 0.01f) && s.z < -2.35f;
+    }
+    CHECK(ok);
+    CHECK(stab.orientationOnly());
+  }
+
+  // Mode switches.
+  {
+    ScreenAnchor a;
+    Pose head = yawHead(0);
+    a.start(head);
+    Pose room0 = a.room();
+    a.setMode(Placement::Pinned, head);
+    CHECK(a.pinned());
+    // Turn away: the screen comes along; the room stays.
+    for (int i = 1; i <= 90; ++i) a.update(head = yawHead(-i), dt, true);
+    for (int i = 0; i < 60; ++i) a.update(head, dt, true);
+    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 1e-3f));
+    CHECK(near(a.room().position, room0.position) && angle(a.room().orientation, room0.orientation) < 0.01f);
+    // Unpinned: world-placed right where it was, in view.
+    Pose before = a.anchor();
+    a.setMode(Placement::Lock, head);
+    CHECK(!a.pinned());
+    for (int i = 0; i < 30; ++i) a.update(head, dt, true);
+    CHECK(near(a.anchor().position, before.position) && angle(a.anchor().orientation, before.orientation) < 0.01f);
+    // ... and it stays there when the head turns back.
+    for (int i = 0; i < 90; ++i) a.update(head = yawHead(-90.0f + i), dt, true);
+    CHECK(angle(a.anchor().orientation, before.orientation) < 0.01f);
+    // The room catches up with the screen.
+    for (int i = 0; i < 300; ++i) a.update(head, dt, true);
+    CHECK(angle(a.room().orientation, anchorFromHead(before).orientation) < 0.05f);
+
+    // Recenter ends Pinned and puts the screen in front, world-placed.
+    a.setMode(Placement::Pinned, head);
+    head = yawHead(40);
+    a.recenter(head, Placement::Follow);
+    CHECK(a.mode() == Placement::Follow);
+    for (int i = 0; i < 200; ++i) a.update(head, dt, true);
+    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 1e-3f));
+    // A runtime recenter keeps Pinned.
+    a.setMode(Placement::Pinned, head);
+    a.recenter(yawHead(80), Placement::Follow, true);
+    CHECK(a.pinned());
+  }
+
+  // Plane mode follow runs only in Follow; Pinned already follows the head.
+  for (Placement m : {Placement::Follow, Placement::Lock, Placement::Pinned}) {
+    ScreenAnchor a;
+    Pose head = yawHead(0);
+    a.start(head);
+    a.setMode(m, head);
+    // A slow 40 degree vehicle turn, then sitting still.
+    for (int i = 1; i <= 400; ++i) a.update(head = yawHead(40.0f * std::min(1.0f, i / 360.0f)), dt, true);
+    for (int i = 0; i < 900; ++i) a.update(head, dt, true);
+    float off = std::fabs(degrees(wrapAngle(yawOf(head.forward()) - yawOf(a.anchor().forward()))));
+    if (m == Placement::Lock) CHECK(a.follows() == 0 && off > 35);
+    if (m == Placement::Follow) CHECK(a.follows() == 1 && off < 1);
+    if (m == Placement::Pinned) CHECK(a.follows() == 0 && off < 0.5f);
+  }
+
+  // A preset picked while pinned: pinned again, in front of the head.
+  {
+    ScreenAnchor a;
+    Pose head = yawHead(0);
+    a.start(head);
+    a.setMode(Placement::Pinned, head);
+    for (int i = 1; i <= 60; ++i) a.update(head = yawHead(i * 0.5f), dt, false);
+    Pose look{{0, 1.6f, 0}, Quat::yawPitch(radians(30), radians(25))};
+    a.repin(look);
+    for (int i = 0; i < 200; ++i) a.update(look, dt, false);
+    CHECK(a.pinned());
+    CHECK(near(a.anchor().position, anchorFromHead(look).position, 1e-3f));
+    CHECK(angle(a.anchor().orientation, anchorFromHead(look).orientation) < 0.05f);
+  }
+}
+
+// Every accent carries readable text and has its own shades.
+static void testAccents() {
+  CHECK(ui::accentOptions().size() >= 8 && ui::accentOptions().size() <= 10);
+  CHECK(std::string(ui::accentOptions().front().id) == ui::kDefaultAccent);
+  Color bg = Color::hex(0x0D0F13FF);
+  for (auto& o : ui::accentOptions()) {
+    ui::Theme t;
+    ui::deriveAccent(t, Color::hex(o.rgba));
+    CHECK(ui::contrast(t.accent, t.textOnAccent) >= 4.5f);
+    CHECK(ui::contrast(t.accentPressed, t.textOnAccent) >= 4.5f);
+    CHECK(ui::contrast(t.accent, bg) >= 4.5f);  // accent text on the page
+    CHECK(ui::contrast(t.accentDim, bg) < ui::contrast(t.accent, bg));
+    // Not a pure primary: no channel pinned at 0 or 255 with the others far off.
+    float hi = std::max({t.accent.r, t.accent.g, t.accent.b}), lo = std::min({t.accent.r, t.accent.g, t.accent.b});
+    CHECK(hi - lo < 0.75f);
+  }
+  ui::setAccent("lagoon");
+  CHECK(ui::accentId() == "lagoon");
+  CHECK(near(ui::theme().accent.g, ((0x4FC7B6FF >> 16) & 255) / 255.f));
+  ui::setAccent("no-such-accent");
+  CHECK(ui::accentId() == ui::kDefaultAccent);
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
   testStabilizer();
+  testPinned();
+  testAccents();
   testFacing();
   testMove();
   testResize();

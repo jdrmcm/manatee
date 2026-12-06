@@ -4,11 +4,6 @@
 
 namespace mt::ui {
 
-const Theme& theme() {
-  static Theme t;
-  return t;
-}
-
 namespace {
 std::vector<NodeObserver*>& observers() {
   static std::vector<NodeObserver*> v;

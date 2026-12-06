@@ -83,6 +83,7 @@ add_library(matinee_core STATIC
   src/gfx/png_writer.cpp
   src/gfx/texture_cache.cpp
   src/ui/node.cpp
+  src/ui/theme.cpp
   src/ui/text.cpp
   src/ui/widgets.cpp
   src/ui/collections.cpp
@@ -93,6 +94,7 @@ add_library(matinee_core STATIC
   src/scene/screen.cpp
   src/scene/overlay_cards.cpp
   src/scene/tracking.cpp
+  src/scene/anchor.cpp
   src/input/gestures.cpp
   src/input/tracking_sim.cpp
   src/app/app.cpp
@@ -103,6 +105,8 @@ add_library(matinee_core STATIC
   src/browse/cards.cpp
   src/browse/home_screen.cpp
   src/browse/library_screen.cpp
+  src/browse/settings_screen.cpp
+  src/browse/track_choice.cpp
   src/browse/detail_screen.cpp
   src/browse/search_screen.cpp
   src/browse/signin_screen.cpp

@@ -215,6 +215,7 @@ void Browser::openLinkSeerr() { push(makeLinkSeerrScreen(*this)); }
 void Browser::openMediaUrl() { push(makeMediaUrlScreen(*this)); }
 
 void Browser::openServer() { push(makeServerScreen(*this)); }
+void Browser::openSettings() { push(makeSettingsScreen(*this)); }
 
 Node* Browser::focusRoot() const {
   Screen* t = top();
@@ -335,7 +336,7 @@ void ActionButton::setLabel(const std::string& l) {
 }
 
 Vec2 ActionButton::measureContent(FontSystem& fonts) {
-  bool small = kind_ == Kind::Pill || kind_ == Kind::Tab;
+  bool small = kind_ == Kind::Pill || kind_ == Kind::Tab || kind_ == Kind::Choice;
   int px = small ? 24 : 27;
   if (!shapedValid_) {
     shaped_ = fonts.shape(label_, px, kind_ == Kind::Tab ? FontWeight::SemiBold : FontWeight::Medium);
@@ -367,8 +368,11 @@ void ActionButton::drawButton(Painter& p) {
                : kind_ == Kind::Tab   ? Color::hex(0xFFFFFF00)
                                       : Color::hex(0xFFFFFF17);
   if (selected_ && kind_ == Kind::Tab) rest = Color::hex(0xFFFFFF1F);
-  Color bg = mix(rest, Color::hex(0xFFFFFF33), h * (1 - f));
+  bool chosen = selected_ && kind_ == Kind::Choice;
+  if (chosen) rest = th.accentSurface;
+  Color bg = mix(rest, chosen ? mix(th.accentSurface, th.accent, 0.12f) : Color::hex(0xFFFFFF33), h * (1 - f));
   if (bg.a > 0) p.rect(r, radius, bg);
+  if (chosen && f < 0.999f) p.stroke(r, radius, 2, th.accent.withAlpha(0.7f * (1 - f)));
   if (f > 0.001f) {
     p.shadow(r.offset(0, 6), radius, 22, th.shadow.withAlpha(f * 0.9f));
     p.rect(r, radius, th.focus.withAlpha(f * f * f));
@@ -387,7 +391,7 @@ void ActionButton::drawButton(Painter& p) {
     if (k > 0.004f) p.arc(ic, rr, 3.4f * scale, -kPi * 0.5f + k * kPi, std::max(k * kPi, 0.12f), mix(th.accent, fg, f));
     drawIcon(p, icon_, ic, 20 * scale, fg);
   } else if (icon_ != Icon::None) {
-    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 30 * scale, fg);
+    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 30 * scale, chosen ? mix(th.accent, fg, f) : fg);
   }
   if (hasText) {
     float tx = x + (iconW > 0 ? iconW + 14 * scale : 0);

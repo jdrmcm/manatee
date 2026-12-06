@@ -42,8 +42,10 @@ approve from another signed-in Jellyfin app. The next step links Seerr
 with the same Jellyfin account (no password, no second approval); it can be
 skipped and done later from the Requests tab. Under Advanced, both steps
 take an optional local address for the home network; it is used while it
-answers as the same server, and the public one otherwise. The Server tab
-on the home page changes the addresses later and shows which one is in use.
+answers as the same server, and the public one otherwise. Settings (the
+gear on the home page) changes the addresses later and shows which one is
+in use; it also holds the accent color, screen placement and each
+library's default languages.
 
 Paste media URL on the Downloads tab plays or downloads a video by its address.
 

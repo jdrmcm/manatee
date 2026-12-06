@@ -9,6 +9,7 @@
 
 #include "browse/cards.h"
 #include "browse/screens.h"
+#include "browse/track_choice.h"
 #include "media/tracks.h"
 #include "ui/collections.h"
 
@@ -141,24 +142,10 @@ class LibraryScreen : public Screen {
     genreBtn_->setSelected(!query_.genre.empty());
     yearBtn_->setLabel(query_.decade ? std::to_string(query_.decade) + "s" : "Year");
     watchBtn_->setLabel(kWatchNames[int(query_.watched)]);
-    audioBtn_->setLabel(tracks_.audio.empty() ? "Auto" : media::langName(tracks_.audio));
+    audioBtn_->setLabel(audioLabel(tracks_));
     audioBtn_->setSelected(!tracks_.audio.empty());
-    subsBtn_->setLabel(tracks_.subtitles.empty()   ? "Auto"
-                       : tracks_.subtitles == "off" ? "Off"
-                                                    : media::langName(tracks_.subtitles));
+    subsBtn_->setLabel(subtitleLabel(tracks_));
     subsBtn_->setSelected(!tracks_.subtitles.empty());
-  }
-
-  // Languages to offer: those found in the library that have a name, else
-  // common ones; the current choice is always there.
-  std::vector<std::string> offered(const std::vector<std::string>& found, const std::string& current) {
-    std::vector<std::string> v;
-    for (auto& l : found)
-      if (media::langName(l) != l) v.push_back(l);  // codes with no name are left out
-    if (v.empty()) v = media::commonLanguages();
-    if (!current.empty() && current != "off" && std::find(v.begin(), v.end(), current) == v.end())
-      v.insert(v.begin(), current);
-    return v;
   }
 
   void saveTracks() {
@@ -168,32 +155,20 @@ class LibraryScreen : public Screen {
 
   void openAudio() {
     popupAnchor_ = audioBtn_;
-    std::vector<std::string> langs = offered(langs_.audio, tracks_.audio);
-    std::vector<std::string> opts = {"Auto"}, details = {"File default"};
-    int sel = 0;
-    for (size_t i = 0; i < langs.size(); ++i) {
-      opts.push_back(media::langName(langs[i]));
-      if (langs[i] == tracks_.audio) sel = int(i) + 1;
-    }
-    openPopup("Audio", opts, sel, audioBtn_, [this, langs](int i) {
-      tracks_.audio = i == 0 ? "" : langs[i - 1];
+    LanguageChoice c = audioChoice(langs_, tracks_);
+    openPopup("Audio", c.options, c.selected, audioBtn_, [this, c](int i) {
+      tracks_.audio = c.codes[i];
       saveTracks();
-    }, details);
+    }, c.details);
   }
 
   void openSubtitles() {
     popupAnchor_ = subsBtn_;
-    std::vector<std::string> langs = offered(langs_.subtitles, tracks_.subtitles);
-    std::vector<std::string> opts = {"Auto", "Off"}, details = {"On for foreign audio", ""};
-    int sel = tracks_.subtitles == "off" ? 1 : 0;
-    for (size_t i = 0; i < langs.size(); ++i) {
-      opts.push_back(media::langName(langs[i]));
-      if (langs[i] == tracks_.subtitles) sel = int(i) + 2;
-    }
-    openPopup("Subtitles", opts, sel, subsBtn_, [this, langs](int i) {
-      tracks_.subtitles = i == 0 ? "" : i == 1 ? "off" : langs[i - 2];
+    LanguageChoice c = subtitleChoice(langs_, tracks_);
+    openPopup("Subtitles", c.options, c.selected, subsBtn_, [this, c](int i) {
+      tracks_.subtitles = c.codes[i];
       saveTracks();
-    }, details);
+    }, c.details);
   }
 
   void reload() {

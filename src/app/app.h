@@ -25,6 +25,7 @@
 #include "media/library_repository.h"
 #include "media/volumes.h"
 #include "media/playback_session.h"
+#include "scene/anchor.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
 #include "scene/tracking.h"
@@ -97,7 +98,9 @@ class App : public browse::BrowserHost {
   const ScreenPlacement& placement() const { return placement_; }
   void applyPreset(Preset p);
   void toggleCurve();
-  void recenter();
+  // Brings the screen back in front and ends Pinned. `fromRuntime`: the
+  // runtime moved its origin; a pinned screen stays pinned.
+  void recenter(bool fromRuntime = false);
   void saveConfig();
 
   // True while a text field wants typed characters (desktop keyboard).
@@ -112,10 +115,14 @@ class App : public browse::BrowserHost {
   ResumeState suspend();
 
   // Plane mode, environment and comfort. Each is remembered.
-  void setPlaneMode(bool on);
+  void setPlaneMode(bool on) override;
   bool planeMode() const { return planeMode_; }
   void setFollow(bool on);
-  void setEnvironment(Environment e);
+  // Follow, Lock or Pinned. Follow and Lock are remembered apart from
+  // Pinned (plane.follow, screen.pinned).
+  Placement placementMode() const;
+  void setPlacement(Placement p) override;
+  void setEnvironment(Environment e) override;
   void stepBrightness(int steps);
   void setNight(bool on);
   void togglePeek();
@@ -179,6 +186,10 @@ class App : public browse::BrowserHost {
   void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) override;
   media::MediaTools* mediaTools() override { return tools_.get(); }
   std::string clipboardText() override { return opts_.clipboard ? opts_.clipboard() : std::string(); }
+  Prefs prefs() const override;
+  uint64_t prefsVersion() const override { return prefsVersion_; }
+  // Sets the accent everywhere at once and remembers it (ui.accent).
+  void setAccent(const std::string& id) override;
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -260,12 +271,10 @@ class App : public browse::BrowserHost {
 
   // Tracking and plane mode
   HeadStabilizer stab_;
-  YawFollow follow_;
+  ScreenAnchor anchors_;
   bool planeMode_ = false, followOn_ = true;
-  int follows_ = 0;
-  float anchorTau_ = 0.12f;  // how fast a recenter catches up
-  Pose glideFrom_;           // plane mode follow: an eased glide
-  float glideT_ = -1;
+  bool pinnedAtStart_ = false;
+  uint64_t prefsVersion_ = 1;
   Vec3 offset_;              // app world to runtime space
   RayFilter rayFilters_[3];
   std::FILE* trace_ = nullptr;
@@ -334,8 +343,6 @@ class App : public browse::BrowserHost {
   ScreenManipulator manip_;
   int manipPointer_ = -1;
   int activePreset_ = -1;
-  Pose anchor_, anchorTarget_;
-  bool anchorValid_ = false;
   ui::Smoothed curve_{0, 0.12f};
   ScreenGeometry geom_;
   float aspect_ = 16.f / 9.f;

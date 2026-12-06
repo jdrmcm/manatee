@@ -1,0 +1,566 @@
+// Settings: the accent, the screen (placement, plane mode, environment),
+// the server (addresses, Seerr, sign out) and playback (each library's
+// default audio and subtitles). Two columns, so it all fits on one page.
+// Everything here is also reachable where it is used (the quick bar, a
+// library's page); this is the place to find it all at once.
+#include <cmath>
+
+#include "browse/screens.h"
+#include "browse/track_choice.h"
+#include "media/media_tools.h"
+#include "media/tracks.h"
+
+namespace mt::browse {
+
+using namespace ui;
+
+namespace {
+
+constexpr float kColumn = 820;   // width of each column
+constexpr float kLabelW = 220;   // the label in front of a row's controls
+constexpr float kRowGap = 18;
+
+// Dims the page and holds a popup at a position.
+class Scrim : public Node {
+ public:
+  void drawSelf(Painter& p) override { p.rect(frame, 0, Color::hex(0x00000099)); }
+};
+
+// One accent option: a filled circle. The current one carries a check;
+// focus lifts it and rings it in white, hover rings it faintly.
+class Swatch : public Node {
+ public:
+  explicit Swatch(Color c) : color_(c) {
+    focusable = true;
+    width = height = 76;
+  }
+  void setSelected(bool s) {
+    if (s != selected_) {
+      selected_ = s;
+      invalidate();
+    }
+  }
+  void drawSelf(Painter& p) override {
+    const Theme& th = theme();
+    float f = focusAnim, h = hoverAnim, pr = pressAnim;
+    float scale = 1.0f + 0.1f * f - 0.06f * pr;
+    Vec2 c = frame.center();
+    float r = 27 * scale;
+    if (f > 0.001f) p.shadow({c.x - r, c.y - r + 5, 2 * r, 2 * r}, r, 16, th.shadow.withAlpha(f * 0.8f));
+    float ring = std::max(f * f, h * 0.4f * (1 - f));
+    if (ring > 0.002f) p.arc(c, r + 7 * scale, 3.5f, 0, kPi, th.focus.withAlpha(ring));
+    p.circle(c, r, color_);
+    if (selected_) {
+      Color dark = Color::hex(0x101215FF), light = Color::hex(0xFFFFFFFF);
+      drawIcon(p, Icon::Check, c, 30 * scale, contrast(color_, dark) >= contrast(color_, light) ? dark : light);
+    }
+  }
+
+ private:
+  Color color_;
+  bool selected_ = false;
+};
+
+// The address in use: an icon and one word, in the accent when local.
+class StateLine : public Label {
+ public:
+  StateLine() : Label("", look::kBody, FontWeight::Medium) {}
+  Icon icon = Icon::None;
+  Vec2 measureContent(FontSystem& f) override {
+    Vec2 s = Label::measureContent(f);
+    return {s.x + (icon != Icon::None ? 40 : 0), std::max(s.y, 32.f)};
+  }
+  void drawSelf(Painter& p) override {
+    if (icon == Icon::None) return Label::drawSelf(p);
+    drawIcon(p, icon, {frame.x + 14, frame.center().y}, 26, accentColor ? theme().accent : color);
+    Rect saved = frame;
+    frame.x += 40;
+    frame.w -= 40;
+    Label::drawSelf(p);
+    frame = saved;
+  }
+};
+
+const char* placementNote(Placement p, bool plane) {
+  switch (p) {
+    case Placement::Follow:
+      return plane ? "Stays where you put it, and comes back in front after the vehicle turns."
+                   : "Stays where you put it. In plane mode it also comes back after the vehicle turns.";
+    case Placement::Lock: return "Stays where you put it until you recenter.";
+    case Placement::Pinned: return "Moves with your head, at the spot you placed it. Recenter lets it go.";
+  }
+  return "";
+}
+
+class SettingsScreen : public Screen {
+ public:
+  explicit SettingsScreen(Browser& b) : Screen(b) {}
+
+  void build() override {
+    root_->axis = Axis::Stack;
+    Node* page = root_->add<Node>();
+    page->axis = Axis::Column;
+    page->width = 1920;
+    page->height = 1080;
+    page->padding = Insets{look::kSide, 52, look::kSide, 0};
+    page->gap = 26;
+    page->add<Label>("Settings", look::kTitle, FontWeight::SemiBold);
+
+    Node* columns = page->add<Node>();
+    columns->axis = Axis::Row;
+    columns->gap = 1920 - 2 * look::kSide - 2 * kColumn;
+    auto column = [&] {
+      Node* c = columns->add<Node>();
+      c->axis = Axis::Column;
+      c->width = kColumn;
+      c->gap = kRowGap;
+      c->align = Align::Stretch;
+      return c;
+    };
+    Node* left = column();
+    Node* right = column();
+    buildAppearance(left);
+    buildScreen(left);
+    buildServer(right);
+    buildPlayback(right);
+    buildYoutube(right);
+
+    prefsShown_ = b_.host().prefsVersion();
+    addressesShown_ = b_.host().addressesVersion();
+    syncPrefs();
+    syncServer();
+  }
+
+  Node* initialFocus() override {
+    if (popupScrim_) return popup_ ? popup_->selectedNode() : nullptr;
+    for (auto& s : swatches_)
+      if (s.id == b_.host().prefs().accent) return s.node;
+    return swatches_.empty() ? nullptr : swatches_.front().node;
+  }
+
+  Node* focusRoot() override { return popupScrim_ ? popupScrim_ : root_; }
+
+  bool back() override {
+    if (popupScrim_) {
+      closePopup();
+      return true;
+    }
+    return false;
+  }
+
+  void resumed() override {
+    syncServer();
+    loadLibraries();
+  }
+
+  void update(float dt) override {
+    if (uint64_t v = b_.host().prefsVersion(); v != prefsShown_) {
+      prefsShown_ = v;
+      syncPrefs();
+    }
+    if (uint64_t v = b_.host().addressesVersion(); v != addressesShown_) {
+      addressesShown_ = v;
+      syncServer();
+    }
+    if (auto* t = b_.host().mediaTools(); t && t->version() != toolsShown_) syncTools();
+    if (confirmOut_ > 0) {
+      confirmOut_ -= dt;
+      if (confirmOut_ <= 0 || !signOut_->focused) {
+        confirmOut_ = 0;
+        syncServer();
+      }
+    }
+    // Seerr linked or signed in elsewhere (the link step returns here).
+    if (media::Repository* r = repo()) {
+      bool linked = r->requestsLinked(), in = r->signedIn();
+      if (linked != linkedShown_ || in != signedInShown_) syncServer();
+    }
+  }
+
+ private:
+  // ---------------------------------------------------------------- layout
+
+  // A section's title; the first in a column sits at the top.
+  Label* heading(Node* col, const char* text) {
+    auto* l = col->add<Label>(text, look::kRowTitle, FontWeight::SemiBold);
+    l->padding = Insets{0, col->children.size() > 1 ? 30.f : 0.f, 0, 2};
+    return l;
+  }
+
+  // A row: the label, then whatever the caller adds.
+  Node* row(Node* col, const std::string& label) {
+    Node* r = col->add<Node>();
+    r->axis = Axis::Row;
+    r->align = Align::Center;
+    r->gap = 12;
+    auto* l = r->add<Label>(label, look::kBody, FontWeight::Medium);
+    l->width = kLabelW;
+    return r;
+  }
+
+  // A dim line under a row, lined up with its controls.
+  Label* note(Node* col, const std::string& text) {
+    auto* l = col->add<Label>(text, look::kSmall);
+    l->color = theme().textDim;
+    l->padding = Insets{kLabelW + 12, -8, 0, 0};
+    l->setWrap(kColumn - kLabelW - 12, 2);
+    return l;
+  }
+
+  ActionButton* choice(Node* r, Icon icon, const char* label, std::function<void()> fn) {
+    auto* b = r->add<ActionButton>(icon, label, ActionButton::Kind::Choice);
+    b->onActivate = std::move(fn);
+    return b;
+  }
+
+  // ---------------------------------------------------------------- sections
+
+  void buildAppearance(Node* col) {
+    heading(col, "Appearance");
+    Node* r = row(col, "Accent");
+    accentName_ = r->add<Label>("", look::kBody);
+    accentName_->color = theme().textDim;
+    Node* grid = col->add<Node>();
+    grid->axis = Axis::Row;
+    grid->gap = 14;
+    grid->padding = Insets{-6, 0, 0, 6};  // the circles line up with the text, not their focus room
+    for (auto& o : accentOptions()) {
+      auto* s = grid->add<Swatch>(Color::hex(o.rgba));
+      std::string id = o.id;
+      s->onActivate = [this, id] { b_.host().setAccent(id); };
+      swatches_.push_back({id, o.name, s});
+    }
+  }
+
+  void buildScreen(Node* col) {
+    heading(col, "Screen");
+    Node* r = row(col, "Placement");
+    follow_ = choice(r, Icon::Follow, "Follow", [this] { b_.host().setPlacement(Placement::Follow); });
+    lock_ = choice(r, Icon::Lock, "Lock", [this] { b_.host().setPlacement(Placement::Lock); });
+    pinned_ = choice(r, Icon::Pin, "Pinned", [this] { b_.host().setPlacement(Placement::Pinned); });
+    placementNote_ = note(col, "");
+
+    r = row(col, "Plane mode");
+    planeOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setPlaneMode(false); });
+    planeOn_ = choice(r, Icon::Plane, "On", [this] { b_.host().setPlaneMode(true); });
+    note(col, "Keeps the screen steady when tracking drifts in a car, train or plane.");
+
+    r = row(col, "Environment");
+    envs_[0] = choice(r, Icon::None, "Void", [this] { b_.host().setEnvironment(Environment::Void); });
+    envs_[1] = choice(r, Icon::None, "Theater", [this] { b_.host().setEnvironment(Environment::Cinema); });
+    envs_[2] = choice(r, Icon::None, "Passthrough", [this] { b_.host().setEnvironment(Environment::Passthrough); });
+  }
+
+  void buildServer(Node* col) {
+    heading(col, "Server");
+    auto server = [&](const char* name, StateLine*& state, Label*& address, ActionButton*& button,
+                      const char* buttonLabel, Icon icon) {
+      Node* r = row(col, name);
+      Node* text = r->add<Node>();
+      text->axis = Axis::Column;
+      text->grow = 1;
+      text->gap = 2;
+      state = text->add<StateLine>();
+      address = text->add<Label>("", look::kSmall);
+      address->color = theme().textDim;
+      address->setWrap(kColumn - kLabelW - 260, 1);
+      button = r->add<ActionButton>(icon, buttonLabel, ActionButton::Kind::Pill);
+    };
+    server("Jellyfin", jfState_, jfAddress_, addresses_, "Addresses", Icon::Globe);
+    addresses_->onActivate = [this] { b_.openServer(); };
+    server("Seerr", seerrState_, seerrAddress_, link_, "Link", Icon::None);
+    link_->onActivate = [this] { b_.openLinkSeerr(); };
+
+    Node* r = row(col, "Account");
+    account_ = r->add<Label>("", look::kBody);
+    account_->color = theme().textDim;
+    account_->grow = 1;
+    account_->setWrap(kColumn - kLabelW - 260, 1);
+    // Signing out takes two presses: the first asks.
+    signOut_ = r->add<ActionButton>(Icon::None, "Sign out", ActionButton::Kind::Pill);
+    signOut_->onActivate = [this] {
+      media::Repository* rp = repo();
+      if (!rp || !rp->signedIn()) {
+        b_.host().signIn();
+        return;
+      }
+      if (confirmOut_ > 0) {
+        b_.host().signOut();
+      } else {
+        confirmOut_ = 4;
+        signOut_->setLabel("Sign out?");
+      }
+    };
+  }
+
+  void buildPlayback(Node* col) {
+    heading(col, "Playback");
+    auto* n = col->add<Label>("Default audio and subtitles for each library. A track picked in the player "
+                              "is kept for that show or movie.",
+                              look::kSmall);
+    n->color = theme().textDim;
+    n->setWrap(kColumn, 2);
+    n->padding = Insets{0, -6, 0, 0};
+    libRows_ = col->add<ScrollList>();
+    libRows_->align = Align::Stretch;
+    libRows_->gap = 10;
+    libRows_->maxHeight = 300;
+    loadLibraries();
+  }
+
+  // yt-dlp and Deno: their versions and the Update button.
+  void buildYoutube(Node* col) {
+    heading(col, "YouTube");
+    Node* r = row(col, "yt-dlp");
+    toolsText_ = r->add<Label>("", look::kSmall);
+    toolsText_->color = theme().textDim;
+    toolsText_->grow = 1;
+    toolsText_->setWrap(kColumn - kLabelW - 260, 2);
+    toolsUpdate_ = r->add<ActionButton>(Icon::Download, "Update", ActionButton::Kind::Pill);
+    toolsUpdate_->onActivate = [this] {
+      if (auto* t = b_.host().mediaTools()) t->update();
+    };
+    syncTools();
+  }
+
+  void syncTools() {
+    media::MediaTools* t = b_.host().mediaTools();
+    if (!t) {
+      toolsText_->setText("Not available in this build");
+      toolsUpdate_->setVisible(false);
+      return;
+    }
+    toolsShown_ = t->version();
+    media::ToolsStatus st = t->status();
+    std::string s;
+    if (st.updating || st.checking) {
+      s = st.message.empty() ? "Checking\xE2\x80\xA6" : st.message;
+    } else {
+      s = st.ytdlp.found() ? st.ytdlp.version : "Not installed";
+      s += st.denoUsable ? "  \xC2\xB7  Deno " + st.deno.version : "  \xC2\xB7  no Deno (YouTube needs it)";
+      if (!st.message.empty()) s += "  \xC2\xB7  " + st.message;
+    }
+    toolsText_->setText(s);
+    toolsUpdate_->setLabel(st.ytdlp.found() ? "Update" : "Get yt-dlp");
+    toolsUpdate_->setVisible(t->networkAllowed() && !st.updating);
+  }
+
+  // ---------------------------------------------------------------- state
+
+  void syncPrefs() {
+    BrowserHost::Prefs p = b_.host().prefs();
+    for (auto& s : swatches_) {
+      s.node->setSelected(s.id == p.accent);
+      if (s.id == p.accent) accentName_->setText(s.name);
+    }
+    // Outside plane mode Follow does nothing: the screen is locked.
+    Placement shown = p.placement == Placement::Follow && !p.plane ? Placement::Lock : p.placement;
+    follow_->setSelected(shown == Placement::Follow);
+    lock_->setSelected(shown == Placement::Lock);
+    pinned_->setSelected(shown == Placement::Pinned);
+    if (follow_->enabled != p.plane) {
+      follow_->enabled = p.plane;
+      follow_->invalidate();
+    }
+    placementNote_->setText(placementNote(p.placement, p.plane));
+    // Down from any circle lands on the placement in use, and Up from the
+    // placement row on the current accent: the rows do not line up.
+    ActionButton* current = shown == Placement::Follow ? follow_ : shown == Placement::Lock ? lock_ : pinned_;
+    Swatch* chosen = nullptr;
+    for (auto& s : swatches_) {
+      s.node->navNext[int(Dir::Down)] = current;
+      if (s.id == p.accent) chosen = s.node;
+    }
+    for (ActionButton* b : {follow_, lock_, pinned_}) b->navNext[int(Dir::Up)] = chosen;
+    planeOff_->setSelected(!p.plane);
+    planeOn_->setSelected(p.plane);
+    Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
+    for (int i = 0; i < 3; ++i) envs_[i]->setSelected(p.environment == envs[i]);
+    if (envs_[2]->enabled != p.passthroughAvailable) {
+      envs_[2]->enabled = p.passthroughAvailable;
+      envs_[2]->invalidate();
+    }
+  }
+
+  void setState(StateLine* s, Label* address, bool linked, bool onLocal, bool online, const std::string& main,
+                const std::string& local) {
+    s->accentColor = false;
+    s->color = theme().text;
+    if (!linked) {
+      s->icon = Icon::None;
+      s->setText("Not linked");
+      s->color = theme().textDim;
+      address->setText("");
+    } else if (!online) {
+      s->icon = Icon::Plane;
+      s->setText("Offline");
+      s->color = theme().textDim;
+      address->setText(main);
+    } else {
+      s->icon = onLocal ? Icon::Home : Icon::Globe;
+      s->setText(onLocal ? "Local" : "Public");
+      s->accentColor = onLocal;
+      address->setText(onLocal ? local : main);
+    }
+    address->setVisible(!address->text().empty());
+    s->invalidateLayout();
+  }
+
+  void syncServer() {
+    media::Repository* r = repo();
+    BrowserHost::Addresses a = b_.host().addresses();
+    bool in = r && r->signedIn();
+    linkedShown_ = r && r->requestsLinked();
+    signedInShown_ = in;
+    setState(jfState_, jfAddress_, in, a.jellyfinOnLocal, a.online, a.jellyfin, a.jellyfinLocal);
+    if (!in) jfState_->setText("Not signed in");
+    addresses_->setVisible(in);
+    setState(seerrState_, seerrAddress_, a.seerrLinked, a.seerrOnLocal, a.online, a.seerr, a.seerrLocal);
+    // Linking needs a Jellyfin session and the network.
+    link_->setVisible(in && !a.seerrLinked && r && !r->offline());
+    const media::Session* s = b_.host().jellyfinSession();
+    account_->setText(in && s && !s->userName.empty() ? s->userName : in ? "Signed in" : "Downloads only");
+    if (confirmOut_ <= 0) signOut_->setLabel(in ? "Sign out" : "Sign in");
+  }
+
+  void loadLibraries() {
+    media::Repository* r = repo();
+    if (!r) return;
+    std::weak_ptr<bool> alive = alive_;
+    r->home([this, alive](const media::Result<media::Home>& res) {
+      if (alive.expired() || !res.ok) return;
+      std::vector<media::Item> libs;
+      for (auto& l : res.value.libraries)
+        if (l.id.rfind("offline:", 0) != 0) libs.push_back(l);
+      std::string key;
+      for (auto& l : libs) key += l.id + l.name + "|";
+      if (key == libKey_) return;
+      libKey_ = key;
+      buildLibraryRows(libs);
+    });
+  }
+
+  void buildLibraryRows(const std::vector<media::Item>& libs) {
+    b_.focus().forgetWithin(libRows_);
+    libRows_->clearChildren();
+    libs_.clear();
+    libs_.reserve(libs.size());
+    for (auto& lib : libs) {
+      LibRow lr;
+      lr.id = lib.id;
+      lr.tracks = repo()->trackPrefs(media::libraryScope(lib.id));
+      Node* r = row(libRows_, lib.name);
+      lr.audio = r->add<ActionButton>(Icon::Audio, "", ActionButton::Kind::Pill);
+      lr.subs = r->add<ActionButton>(Icon::Subtitles, "", ActionButton::Kind::Pill);
+      libs_.push_back(lr);
+    }
+    if (libs.empty()) {
+      auto* l = libRows_->add<Label>(repo() && repo()->offline() ? "Libraries show here when online."
+                                                                 : "No libraries yet.",
+                                     look::kBody);
+      l->color = theme().textDim;
+    }
+    for (size_t i = 0; i < libs_.size(); ++i) {
+      libs_[i].audio->onActivate = [this, i] { openLanguages(i, true); };
+      libs_[i].subs->onActivate = [this, i] { openLanguages(i, false); };
+      syncLibrary(i);
+      std::weak_ptr<bool> alive = alive_;
+      repo()->languages(libs_[i].id, [this, alive, i](const media::Result<media::LibraryLanguages>& r) {
+        if (!alive.expired() && r.ok && i < libs_.size()) libs_[i].langs = r.value;
+      });
+    }
+  }
+
+  void syncLibrary(size_t i) {
+    LibRow& lr = libs_[i];
+    lr.audio->setLabel("Audio: " + audioLabel(lr.tracks));
+    lr.subs->setLabel("Subtitles: " + subtitleLabel(lr.tracks));
+  }
+
+  void openLanguages(size_t i, bool audio) {
+    if (i >= libs_.size()) return;
+    LibRow& lr = libs_[i];
+    ActionButton* anchor = audio ? lr.audio : lr.subs;
+    LanguageChoice c = audio ? audioChoice(lr.langs, lr.tracks) : subtitleChoice(lr.langs, lr.tracks);
+    openPopup(audio ? "Audio" : "Subtitles", c, anchor, [this, i, audio, c](int pick) {
+      if (i >= libs_.size()) return;
+      LibRow& l = libs_[i];
+      (audio ? l.tracks.audio : l.tracks.subtitles) = c.codes[pick];
+      if (media::Repository* r = repo()) r->setTrackPrefs(media::libraryScope(l.id), l.tracks);
+      syncLibrary(i);
+    });
+  }
+
+  void openPopup(const std::string& title, const LanguageChoice& c, Node* anchor, std::function<void(int)> onPick) {
+    closePopup();
+    popupAnchor_ = anchor;
+    auto* scrim = root_->add<Scrim>();
+    scrim->width = 1920;
+    scrim->height = 1080;
+    scrim->axis = Axis::Stack;
+    float x = anchor->frame.x, y = anchor->frame.bottom() + 14;
+    // Low on the page: open upward far enough to show the list.
+    if (y > 1080 - 520) y = std::max(60.f, anchor->frame.y - 14 - 520);
+    scrim->padding = Insets{std::min(x, 1920.f - 580), y, 0, 0};
+    // Picking destroys the popup that runs the callback: finish next frame.
+    popup_ = scrim->add<Popup>(title, c.options, c.selected, [this, onPick](int i) {
+      std::weak_ptr<bool> alive = alive_;
+      b_.host().mainQueue().post([this, alive, onPick, i] {
+        if (alive.expired()) return;
+        closePopup();
+        onPick(i);
+      });
+    }, c.details);
+    popupScrim_ = scrim;
+    root_->invalidateLayout();
+    b_.focus().setFocus(popup_->selectedNode());
+  }
+
+  void closePopup() {
+    if (!popupScrim_) return;
+    Node* back = popupAnchor_;
+    b_.focus().forgetWithin(popupScrim_);
+    root_->removeChild(popupScrim_);
+    popupScrim_ = nullptr;
+    popup_ = nullptr;
+    if (back) b_.focus().setFocus(back);
+  }
+
+  struct SwatchRef {
+    std::string id, name;
+    Swatch* node;
+  };
+  struct LibRow {
+    std::string id;
+    media::TrackPrefs tracks;
+    media::LibraryLanguages langs;
+    ActionButton *audio = nullptr, *subs = nullptr;
+  };
+
+  std::vector<SwatchRef> swatches_;
+  Label* accentName_ = nullptr;
+  ActionButton *follow_ = nullptr, *lock_ = nullptr, *pinned_ = nullptr;
+  ActionButton *planeOff_ = nullptr, *planeOn_ = nullptr;
+  ActionButton* envs_[3] = {};
+  Label* placementNote_ = nullptr;
+  StateLine *jfState_ = nullptr, *seerrState_ = nullptr;
+  Label *jfAddress_ = nullptr, *seerrAddress_ = nullptr, *account_ = nullptr;
+  ActionButton *addresses_ = nullptr, *link_ = nullptr, *signOut_ = nullptr;
+  ScrollList* libRows_ = nullptr;
+  std::vector<LibRow> libs_;
+  std::string libKey_;
+  Node *popupScrim_ = nullptr, *popupAnchor_ = nullptr;
+  Popup* popup_ = nullptr;
+  uint64_t prefsShown_ = 0, addressesShown_ = 0;
+  uint64_t toolsShown_ = 0;
+  Label* toolsText_ = nullptr;
+  ActionButton* toolsUpdate_ = nullptr;
+  bool linkedShown_ = false, signedInShown_ = false;
+  float confirmOut_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<Screen> makeSettingsScreen(Browser& b) { return std::make_unique<SettingsScreen>(b); }
+
+}  // namespace mt::browse

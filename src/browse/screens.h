@@ -25,5 +25,7 @@ std::unique_ptr<Screen> makeLinkSeerrScreen(Browser& b);
 std::unique_ptr<Screen> makeServerScreen(Browser& b);
 // A pasted or typed media address: Play or Download; the yt-dlp version.
 std::unique_ptr<Screen> makeMediaUrlScreen(Browser& b);
+// Appearance, screen placement, server and playback settings.
+std::unique_ptr<Screen> makeSettingsScreen(Browser& b);
 
 }  // namespace mt::browse

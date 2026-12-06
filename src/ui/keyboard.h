@@ -10,15 +10,20 @@
 
 namespace mt::ui {
 
+// What a key does decides how it looks: characters are the brightest
+// keys, actions (Shift, Backspace, Caps, the page switch, Space, Clear)
+// sit back, shortcuts are pills, and Enter carries the accent.
+enum class KeyRole { Char, Action, Shortcut, Confirm };
+
 class Key : public Node {
  public:
-  Key(std::string label, Icon icon, float w, float h);
+  Key(std::string label, Icon icon, float w, float h, KeyRole role = KeyRole::Char);
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
   void setLabel(const std::string& l);
   const std::string& label() const { return label_; }
-  bool accent = false;  // the Done key
-  bool selected = false;  // a toggle that is on (shift)
+  KeyRole role;
+  bool selected = false;  // a toggle that is on (Shift, Caps)
 
  private:
   std::string label_;
@@ -35,6 +40,7 @@ class Key : public Node {
 // move none of them.
 class Keyboard : public Node {
  public:
+  static constexpr float kTrayPad = 14;  // the tray's margin around the keys
   // Only the Enter label differs: Next for addresses and keys, Done for
   // search.
   enum class Layout { Url, Search, Key };
@@ -49,6 +55,7 @@ class Keyboard : public Node {
   void setUpTarget(Node* n);
   bool shifted() const { return shift_ || caps_; }
   bool numberPad() const { return pad_on_; }
+  void drawSelf(Painter& p) override;
 
  private:
   struct CharKey {

@@ -7,7 +7,10 @@ ninja -C build && ./build/matinee_tests
 ```
 
 They cover screen math (facing, move, push, resize, curved hit test,
-recenter), the settings round trip, focus navigation (staggered keyboard
+recenter), the pinned placement (lag during a turn, tracking noise,
+position lost, and switching between Follow, Lock and Pinned, recenter,
+presets), the accent options (text contrast, shades), the settings round
+trip, focus navigation (staggered keyboard
 rows too), finger scrolling, Jellyfin JSON to
 model mapping and library query paths, the repository's store-then-server
 answers (with a fake transport, including the server going away), session
@@ -92,6 +95,8 @@ Commands, separated by `;` or new lines:
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
 | `tools-update`, `tools-refresh` | fetch the latest yt-dlp and Deno; look for them again |
 | `wait-tools [S]` | wait until no tools check or update runs (give up after S, default 600) |
+| `open-settings` | open Settings |
+| `accent ID` | set the accent (`iris`, `glacier`, `lagoon`, `sage`, `honey`, `coral`, `rose`, `orchid`, `silver`) |
 | `address` | print an `ADDRESS` line: Jellyfin and Seerr on the local or main address, whether a local one is set |
 | `seerr` | print a `SEERR` line: linked, can request |
 | `offline on\|off` | downloads only by choice, or back online |
@@ -111,8 +116,9 @@ Commands, separated by `;` or new lines:
 | `night on\|off` | warm tint |
 | `peek on\|off\|tap` | peek button held, released, or tapped (toggle) |
 | `plane on\|off`, `follow on\|off` | plane mode, follow or lock |
+| `placement follow\|lock\|pinned` | screen placement mode |
 | `adjust` | stick and arrows change size and distance until Back |
-| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, tracking |
+| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, placement, tracking |
 | `fault drift X Y Z S` | head position slides by X Y Z m over S s, flagged not tracked |
 | `fault jump X Y Z` | position jumps at once, still flagged tracked |
 | `fault lost S` | position invalid for S s (garbage values) |

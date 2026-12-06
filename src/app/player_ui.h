@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 
+#include "scene/anchor.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
 #include "ui/focus.h"
@@ -35,7 +36,7 @@ struct PlayerActions {
   std::function<void()> toggleNight;
   std::function<void()> togglePeek;
   std::function<void()> togglePlane;
-  std::function<void()> toggleFollow;
+  std::function<void()> togglePlacement;  // Follow, Lock, Pinned
   std::function<void()> back;  // hand dock
   std::function<void()> menu;  // hand dock
 };
@@ -49,6 +50,7 @@ struct ViewState {
   bool peek = false;
   bool plane = false;
   bool follow = true;
+  Placement placement = Placement::Follow;
   bool adjusting = false;
 };
 
@@ -71,6 +73,8 @@ class PlayerUI {
   ui::Panel picker{560, 640};
   ui::Panel upNext{760, 252};
 
+  // The accent changed: colors kept outside the draw calls follow.
+  void themeChanged();
   // Pulls state from the player into the widgets.
   void sync(const PlayerState& s, bool curved, int activePreset, const ViewState& v);
   void openPicker(Picker p, const PlayerState& s, ui::FocusManager& focus,
@@ -130,6 +134,7 @@ class PlayerUI {
   ui::Button* follow_ = nullptr;
   ui::Box* dockBox_ = nullptr;
   ui::Button* badgeButton_ = nullptr;
+  ui::Box* badgeBox_ = nullptr;
   ui::Label* subScaleValue_ = nullptr;
   ui::Box* upNextBox_ = nullptr;
   ui::Button* upNextPlay_ = nullptr;

@@ -111,7 +111,7 @@ void PlayerUI::buildUpNext() {
   col->grow = 1;
   col->align = Align::Stretch;
   auto* heading = col->add<Label>("Up Next", th.textSmall, FontWeight::SemiBold);
-  heading->color = th.accent;
+  heading->accentColor = true;
   upNextTitle_ = col->add<Label>("", th.textBody, FontWeight::SemiBold);
   upNextTitle_->setWrap(370, 1);
   upNextDetail_ = col->add<Label>("", th.textSmall);
@@ -258,7 +258,8 @@ void PlayerUI::buildQuickBar() {
   adjust_ = tile(screen, Icon::Adjust, "Adjust", [this] { if (act_.adjust) act_.adjust(); });
   sep(screen);
   plane_ = tile(screen, Icon::Plane, "Plane", [this] { if (act_.togglePlane) act_.togglePlane(); });
-  follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.toggleFollow) act_.toggleFollow(); });
+  // Follow, Lock or Pinned: one tile that steps through them.
+  follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
 
   // The view: environment, peek, brightness, night.
   Node* view = row();
@@ -309,6 +310,7 @@ void PlayerUI::buildDock() {
   auto* box = b.add<Box>();
   box->fill = th.panel;
   box->border = th.accent.withAlpha(0.55f);
+  badgeBox_ = box;
   box->radius = 42;
   box->shadowBlur = 12;
   box->padding = Insets::all(th.space2);
@@ -319,6 +321,8 @@ void PlayerUI::buildDock() {
   badgeButton_->setSelected(true);
   badgeButton_->onActivate = [this] { if (act_.togglePlane) act_.togglePlane(); };
 }
+
+void PlayerUI::themeChanged() { badgeBox_->border = theme().accent.withAlpha(0.55f); }
 
 double upNextLead(const std::vector<Chapter>& chapters, double duration, double fallback) {
   if (!(duration > 0)) return fallback;
@@ -377,12 +381,11 @@ void PlayerUI::sync(const PlayerState& s, bool curved, int activePreset, const V
   level_->setLabel(pct);
   night_->setSelected(v.night);
   plane_->setSelected(v.plane);
-  follow_->setIcon(v.follow ? Icon::Follow : Icon::Lock);
-  follow_->setLabel(v.follow ? "Follow" : "Lock");
-  if (follow_->enabled != v.plane) {
-    follow_->enabled = v.plane;
-    follow_->invalidate();
-  }
+  // Outside plane mode Follow does nothing: the screen is locked.
+  Placement mode = v.placement == Placement::Follow && !v.plane ? Placement::Lock : v.placement;
+  follow_->setIcon(mode == Placement::Follow ? Icon::Follow : mode == Placement::Lock ? Icon::Lock : Icon::Pin);
+  follow_->setLabel(mode == Placement::Follow ? "Follow" : mode == Placement::Lock ? "Lock" : "Pinned");
+  follow_->setSelected(mode == Placement::Pinned);
   if (subScaleValue_) {
     char buf[16];
     std::snprintf(buf, sizeof buf, "%d%%", int(s.subScale * 100 + 0.5));

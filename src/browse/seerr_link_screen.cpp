@@ -83,7 +83,7 @@ class LinkSeerrScreen : public Screen {
     localCol_->setVisible(false);
     typing_ = field_;
     status_ = formStep_->add<Label>("", look::kBody, FontWeight::Medium);
-    status_->color = theme().accent;
+    status_->accentColor = true;
     Node* buttons = formStep_->add<Node>();
     buttons->axis = Axis::Row;
     buttons->gap = 18;
@@ -122,7 +122,7 @@ class LinkSeerrScreen : public Screen {
     codeStep_->gap = 26;
     codeStep_->padding = Insets{0, 40, 0, 0};
     codeNote_ = codeStep_->add<Label>("", look::kBody, FontWeight::Medium);
-    codeNote_->color = theme().accent;
+    codeNote_->accentColor = true;
     code_ = codeStep_->add<Label>("", 132, FontWeight::SemiBold);
     auto* how = codeStep_->add<Label>(
         "On a device that is signed in, open Jellyfin, go to Settings, then Quick\xC2\xA0"

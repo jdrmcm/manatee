@@ -1,5 +1,5 @@
 // Home: a hero banner over a featured backdrop, a tab bar (search, home,
-// libraries, requests, downloads, offline, sign out), then rows: Continue
+// libraries, requests, downloads, offline, settings), then rows: Continue
 // Watching, Next Up, Recently Added and one row per library ending in a
 // "see all" card. With Seerr linked, discovery rows (Trending, Popular
 // Movies, Popular Shows, Upcoming) follow; they load after the library rows
@@ -98,23 +98,13 @@ class HomeScreen : public Screen {
     offlineTab_->onActivate = [this] {
       if (media::Repository* r = repo()) r->setOffline(!r->offline());
     };
-    // Addresses of Jellyfin and Seerr; the icon shows which one is in use.
-    serverTab_ = tabs_->add<ActionButton>(Icon::Globe, "Server", ActionButton::Kind::Tab);
-    serverTab_->onActivate = [this] { b_.openServer(); };
-    // Signing out takes two presses: the first asks.
-    signOut_ = tabs_->add<ActionButton>(Icon::None, "Sign out", ActionButton::Kind::Tab);
-    signOut_->onActivate = [this] {
-      if (repo() && !repo()->signedIn()) {
-        b_.host().signIn();
-        return;
-      }
-      if (confirmOut_ > 0) {
-        b_.host().signOut();
-      } else {
-        confirmOut_ = 4;
-        signOut_->setLabel("Sign out?");
-      }
-    };
+    // Downloads with no session (signed out, or the session expired).
+    signIn_ = tabs_->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Tab);
+    signIn_->onActivate = [this] { b_.host().signIn(); };
+    signIn_->setVisible(false);
+    // Appearance, the screen, the server (sign out is there) and playback.
+    settingsTab_ = tabs_->add<ActionButton>(Icon::Gear, "Settings", ActionButton::Kind::Tab);
+    settingsTab_->onActivate = [this] { b_.openSettings(); };
 
     // Hero text.
     heroInfo_ = header->add<Node>();
@@ -203,25 +193,11 @@ class HomeScreen : public Screen {
       fade_->amount = fade;
       fade_->invalidate();
     }
-    if (confirmOut_ > 0) {
-      confirmOut_ -= dt;
-      if (confirmOut_ <= 0 || !signOut_->focused) {
-        confirmOut_ = 0;
-        signOut_->setLabel("Sign out");
-      }
-    }
     if (media::Repository* r = repo()) {
       requestsTab_->setVisible(r->signedIn() && !r->offline());
       offlineTab_->setSelected(r->offline());
       offlineTab_->setVisible(r->signedIn() || r->offline());
-      serverTab_->setVisible(r->signedIn());
-      uint64_t av = b_.host().addressesVersion();
-      if (av != addressesShown_) {
-        addressesShown_ = av;
-        serverTab_->setIcon(b_.host().addresses().jellyfinOnLocal ? Icon::Home : Icon::Globe);
-      }
-      if (!r->signedIn()) signOut_->setLabel("Sign in");
-      else if (confirmOut_ <= 0) signOut_->setLabel("Sign out");
+      signIn_->setVisible(!r->signedIn());
     }
     // Cycle featured items while focus is elsewhere.
     heroClock_ += dt;
@@ -462,14 +438,12 @@ class HomeScreen : public Screen {
 
   Backdrop* hero_ = nullptr;
   TopFade* fade_ = nullptr;
-  ActionButton* serverTab_ = nullptr;
-  uint64_t addressesShown_ = 0;
-  ActionButton *signOut_ = nullptr, *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr;
+  ActionButton *signIn_ = nullptr, *settingsTab_ = nullptr;
+  ActionButton *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr;
   std::vector<media::Row> discover_;
   bool discoverAsked_ = false, discoverLogged_ = false, pendingDiscoverReady_ = false;
   double discoverAt_ = 0;
   std::string discoverSource_;
-  float confirmOut_ = 0;
   ScrollList* page_ = nullptr;
   Node *tabs_ = nullptr, *libTabs_ = nullptr, *heroInfo_ = nullptr, *rowsBox_ = nullptr, *status_ = nullptr;
   ActionButton *search_ = nullptr, *homeTab_ = nullptr, *heroPlay_ = nullptr, *heroMore_ = nullptr,
