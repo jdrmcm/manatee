@@ -18,7 +18,7 @@ controller.
 ## Build
 
 Needs CMake, Ninja, a C++20 compiler and the development files for mpv,
-FreeType, HarfBuzz, libpng, libjpeg-turbo, libwebp, libcurl, SQLite,
+FreeType, HarfBuzz, libpng, libjpeg-turbo, libwebp, zlib, libcurl, SQLite,
 nlohmann-json, EGL, SDL3 and the OpenXR loader.
 
 ```sh
@@ -45,6 +45,8 @@ take an optional local address for the home network; it is used while it
 answers as the same server, and the public one otherwise. The Server tab
 on the home page changes the addresses later and shows which one is in use.
 
+Paste media URL on the Downloads tab plays or downloads a video by its address.
+
 The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
 are kept).
 
@@ -65,6 +67,7 @@ room. The quick bar holds plane mode, the environments and brightness.
 - [docs/testing.md](docs/testing.md): scripted runs, screenshots, measurements
 - [docs/steam-frame-target.md](docs/steam-frame-target.md): what the headset offers
 - [docs/steam-frame-deploy.md](docs/steam-frame-deploy.md): building for the headset and what to check on it
+- [docs/youtube.md](docs/youtube.md): YouTube and media URLs through yt-dlp
 - [docs/roadmap.md](docs/roadmap.md): what is planned and what is still unproven
 
 ## Licence

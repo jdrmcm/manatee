@@ -26,11 +26,13 @@ pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
 
-# Network, JSON, storage and image decoding for the library browser.
+# Network, JSON, storage and image decoding for the library browser; zlib
+# unpacks the Deno release (media/media_tools.cpp).
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
 pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
+pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 find_package(nlohmann_json 3 REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -41,6 +43,7 @@ add_library(matinee_media STATIC
   src/core/config.cpp
   src/core/log.cpp
   src/core/paths.cpp
+  src/core/process.cpp
   src/core/tasks.cpp
   src/net/http.cpp
   src/media/model.cpp
@@ -60,11 +63,14 @@ add_library(matinee_media STATIC
   src/media/seerr_api.cpp
   src/media/seerr.cpp
   src/media/server_address.cpp
+  src/media/media_url.cpp
+  src/media/media_tools.cpp
+  src/media/ytdlp.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
 target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(matinee_media PUBLIC
-  PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG
+  PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG PkgConfig::ZLIB
   nlohmann_json::nlohmann_json Threads::Threads)
 
 add_library(matinee_core STATIC
@@ -104,6 +110,7 @@ add_library(matinee_core STATIC
   src/browse/requests_screen.cpp
   src/browse/seerr_link_screen.cpp
   src/browse/server_screen.cpp
+  src/browse/media_url_screen.cpp
 )
 target_include_directories(matinee_core PUBLIC src)
 

@@ -113,6 +113,9 @@ struct Item {
   std::string tmdbId, tvdbId;
   RequestInfo request;
   std::string libraryId;  // the server library it is in, when known
+  // Items from other sites (media/media_url.h): the page address, and the
+  // channel or uploader.
+  std::string webUrl, channel, channelId;
 };
 
 // Titles from the request service that are not in the library have ids
@@ -231,6 +234,9 @@ struct Playable {
   std::string subtitleTrack;
   bool subtitleSigns = false;
   bool local = false;  // plays a downloaded file
+  // Sound from a separate stream or file (YouTube), added as an external
+  // audio track. Empty: `url` has the sound.
+  std::string audioUrl;
 };
 
 // Picks subtitles for `p` (fills selectSubtitle, subtitleLanguage and

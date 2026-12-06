@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <ctime>
 
+#include "media/media_url.h"
+
 namespace mt::media {
 
 SyncPlan planSync(const LocalState& l, const ServerUserData& s) {
@@ -65,7 +67,8 @@ void LocalStates::save(const std::string& id, double position, bool played) {
   l.itemId = id;
   l.position = position;
   l.played = played;
-  l.dirty = true;
+  // Web videos have no server to send their progress to.
+  l.dirty = !isWebId(id);
   {
     std::lock_guard<std::mutex> lock(mu_);
     // Strictly later than the last save, so markSynced can tell them apart.

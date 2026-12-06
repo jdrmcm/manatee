@@ -14,6 +14,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -29,6 +30,23 @@
 #include "net/http.h"
 
 namespace mt::media {
+
+// Downloads that come from a page address rather than the Jellyfin server
+// go through this (yt-dlp, media/ytdlp.h). Called on download threads.
+class WebSource {
+ public:
+  enum class Result { Done, Retry, Failed, Stopped, NoSpace };
+  struct Job {
+    DownloadRow* row = nullptr;  // fills in item metadata, file names, sizes
+    std::string dir;             // the download's own folder, made already
+    std::shared_ptr<std::atomic<bool>> cancel;
+    std::function<void(int64_t done, int64_t total, double rate)> progress;
+    // False when the volume lacks room for `bytes` more (plus the margin).
+    std::function<bool(int64_t bytes)> roomFor;
+  };
+  virtual ~WebSource() = default;
+  virtual Result fetch(Job& job, std::string& error) = 0;
+};
 
 class DownloadManager {
  public:
@@ -51,6 +69,11 @@ class DownloadManager {
   void setServer(const Server& s);
   // Worker thread: a transfer from this address lost its connection.
   std::function<void(const std::string&)> onNetError;
+  // Downloads by address (media/media_url.h ids): may they use the
+  // network, and what runs yt-dlp for them. Direct file addresses need no
+  // source. These do not wait for the Jellyfin server.
+  void setWebAllowed(bool allowed);
+  void setWebSource(WebSource* s);
   // Volume for new downloads.
   void setVolume(const std::string& id);
   std::string volume() const;
@@ -60,7 +83,8 @@ class DownloadManager {
   double retryDelay = 5.0;
 
   // Movie or episode: that one. Season or show: asks the server for its
-  // episodes, then queues each.
+  // episodes, then queues each. An item with a web id (and `webUrl`) comes
+  // from its address instead.
   void add(const Item& item);
   void pause(const Item& item, bool pause);
   void remove(const Item& item);
@@ -117,8 +141,11 @@ class DownloadManager {
   bool fetchFile(const std::string& url, const std::string& path, const Server& srv, Job& job,
                  int64_t* bytes = nullptr);
   enum class Transfer { Done, Retry, Failed, Stopped, DiskFull, NoSpace };
-  Transfer fetchMedia(DownloadRow& row, Job& job, const Server& srv, const std::string& folderPath, bool fat,
-                      std::string& error);
+  Transfer fetchMedia(DownloadRow& row, Job& job, const std::string& url, const std::vector<std::string>& headers,
+                      const std::string& folderPath, bool fat, std::string& error);
+  Transfer fetchWeb(DownloadRow& row, Job& job, const std::string& folderPath, bool fat, std::string& error);
+  // A queued job may start now (its server or the web is there).
+  bool canRun(const Job& j) const;
   DownloadEntry entryOf(const Job& j) const;
   DownloadState shownState(const Job& j) const;
 
@@ -134,6 +161,8 @@ class DownloadManager {
   std::map<std::string, Item> meta_;
   std::map<std::string, Volume> mounted_;
   Server server_;
+  bool webAllowed_ = false;
+  WebSource* web_ = nullptr;
   std::string volume_ = VolumeList::kInternal;
   int64_t nextOrder_ = 1;
   int running_ = 0;

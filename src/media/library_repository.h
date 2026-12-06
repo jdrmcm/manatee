@@ -24,11 +24,13 @@
 
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
+#include "media/media_tools.h"
 #include "media/offline_repository.h"
 #include "media/seerr.h"
 #include "media/server_address.h"
 #include "media/sync.h"
 #include "media/volumes.h"
+#include "media/ytdlp.h"
 
 namespace mt::media {
 
@@ -42,6 +44,7 @@ class LibraryRepository : public Repository {
     std::string volume;           // where new downloads go
     SubtitlePrefs prefs;          // last known; the server's replace them
     SeerrSession seerr;           // may be invalid: Seerr not linked
+    MediaTools* tools = nullptr;  // yt-dlp for videos by address; may be null
   };
 
   // `store`, `transport`, `main` and `volumes` must outlive it.
@@ -98,6 +101,7 @@ class LibraryRepository : public Repository {
   void genres(const std::string& libraryId, Callback<std::vector<std::string>> cb) override;
   void search(const std::string& text, Callback<std::vector<SearchResult>> cb) override;
   void playable(const Item& item, Callback<Playable> cb) override;
+  void lookupUrl(const std::string& text, Callback<Item> cb) override;
   ImageRequest image(const ImageRef& ref, int maxWidth) const override;
   ImageRequest trickplayTile(const Playable& p, int tile) const override;
   void reportStart(const Playable& p, double position, bool paused) override;
@@ -157,6 +161,10 @@ class LibraryRepository : public Repository {
   Callback<T> guard(Callback<T> cb, std::function<void(T&)> fix = nullptr);
   void overlay(Item& it) const { states_->apply(it, true); }
   void finishPlayable(Playable& p, bool fromServer);
+  void webPlayable(const Item& item, Callback<Playable> cb);
+  // A video yt-dlp resolved in the last few minutes, so Play after a
+  // lookup does not ask again.
+  bool cachedWeb(const std::string& id, WebVideo& out);
   template <class T>
   void fail(const Callback<T>& cb, const std::string& error);
 
@@ -172,6 +180,9 @@ class LibraryRepository : public Repository {
   std::unique_ptr<OfflineRepository> offlineRepo_;
   std::unique_ptr<JellyfinRepository> online_;
   std::unique_ptr<SeerrRepository> seerr_;
+  std::unique_ptr<YtdlpSource> ytdlp_;
+  std::mutex webMu_;
+  std::map<std::string, std::pair<int64_t, WebVideo>> webCache_;  // id -> (steady ms, video)
   std::shared_ptr<ServerBase> jfBase_;
   // Shared so callbacks on worker threads can hold them weakly.
   std::shared_ptr<AddressKeeper> jfKeeper_, seerrKeeper_;

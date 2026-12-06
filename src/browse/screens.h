@@ -23,5 +23,7 @@ std::unique_ptr<Screen> makeRequestsScreen(Browser& b);
 std::unique_ptr<Screen> makeLinkSeerrScreen(Browser& b);
 // Main and local addresses of Jellyfin and Seerr.
 std::unique_ptr<Screen> makeServerScreen(Browser& b);
+// A pasted or typed media address: Play or Download; the yt-dlp version.
+std::unique_ptr<Screen> makeMediaUrlScreen(Browser& b);
 
 }  // namespace mt::browse

@@ -19,6 +19,7 @@
 
 #include "core/log.h"
 #include "media/jellyfin_api.h"
+#include "media/media_url.h"
 
 namespace fs = std::filesystem;
 
@@ -140,7 +141,10 @@ struct DownloadManager::Job {
 };
 
 std::string DownloadManager::artName(const ImageRef& r) {
-  return safe(r.itemId) + "-" + imageType(r.kind) + "-" + std::to_string(r.index) + "-" + safe(r.tag) + ".img";
+  // Web artwork has its address as the tag: long ones become a hash, so
+  // the name stays within file name limits.
+  std::string tag = r.tag.size() > 96 ? directItemId(r.tag).substr(8) : r.tag;
+  return safe(r.itemId) + "-" + imageType(r.kind) + "-" + std::to_string(r.index) + "-" + safe(tag) + ".img";
 }
 
 DownloadManager::DownloadManager(CacheStore* store, net::Transport* transport, MainQueue* main, VolumeList* volumes,
@@ -204,6 +208,23 @@ void DownloadManager::setServer(const Server& s) {
       }
     }
   pump();
+}
+
+void DownloadManager::setWebAllowed(bool allowed) {
+  std::lock_guard<std::mutex> lock(mu_);
+  webAllowed_ = allowed;
+  pump();
+}
+
+void DownloadManager::setWebSource(WebSource* s) {
+  std::lock_guard<std::mutex> lock(mu_);
+  web_ = s;
+  pump();
+}
+
+bool DownloadManager::canRun(const Job& j) const {
+  if (j.row.source.empty()) return server_.valid();
+  return webAllowed_ && (j.row.source == "direct" || web_);
 }
 
 void DownloadManager::setVolume(const std::string& id) {
@@ -275,7 +296,7 @@ void DownloadManager::control() {
       if (stopping_) break;
       double now = steadyNow(), next = 0;
       for (auto& [id, j] : jobs_)
-        if (j->row.state == DownloadState::Queued && !j->running && j->retryAt > now && server_.valid())
+        if (j->row.state == DownloadState::Queued && !j->running && j->retryAt > now && canRun(*j))
           next = next == 0 ? j->retryAt : std::min(next, j->retryAt);
       if (next > 0) timeoutMs = int(std::ceil((next - now) * 1000)) + 5;
     }
@@ -300,7 +321,7 @@ void DownloadManager::control() {
 }
 
 void DownloadManager::pump() {
-  if (stopping_ || !server_.valid()) return;
+  if (stopping_) return;
   double now = steadyNow();
   std::vector<std::shared_ptr<Job>> order;
   for (auto& [id, j] : jobs_) order.push_back(j);
@@ -308,7 +329,7 @@ void DownloadManager::pump() {
   bool retryLater = false;
   for (auto& j : order) {
     if (running_ >= concurrency_) break;
-    if (j->running || j->row.state != DownloadState::Queued) continue;
+    if (j->running || j->row.state != DownloadState::Queued || !canRun(*j)) continue;
     if (j->retryAt > now) {
       retryLater = true;
       continue;
@@ -333,7 +354,7 @@ void DownloadManager::add(const Item& item) {
     io_.post([this, copy] { addGroup(copy); });
     return;
   }
-  if (!isPlayable(item)) return;
+  if (!isPlayable(item) && !isWebId(item.id)) return;
   addOne(item);
 }
 
@@ -369,6 +390,10 @@ void DownloadManager::addOne(const Item& item) {
       r.folder = prefix_.empty() ? name : prefix_ + "/" + name;
       r.item = item;
       if (!item.sources.empty()) r.total = item.sources[0].size;
+      if (isWebId(item.id)) {
+        r.source = item.id.rfind("web:url:", 0) == 0 ? "direct" : "ytdlp";
+        r.sourceUrl = item.webUrl;
+      }
       jobs_[item.id] = j;
       save(r);
       pump();
@@ -693,6 +718,7 @@ bool DownloadManager::localPlayable(const std::string& itemId, Playable& out, st
     out.subtitles.push_back(std::move(e));
   }
   out.trickplay = r.files.trickplayDir.empty() ? TrickplayInfo{} : r.item.trickplay;
+  out.audioUrl = r.files.audioFile.empty() ? std::string() : dir + "/" + r.files.audioFile;
   return true;
 }
 
@@ -716,9 +742,9 @@ bool DownloadManager::idle() const {
   std::lock_guard<std::mutex> lock(mu_);
   if (running_ > 0) return false;
   double now = steadyNow();
-  if (server_.valid())
-    for (auto& [id, j] : jobs_)
-      if (j->row.state == DownloadState::Queued && j->retryAt <= now && mounted_.count(j->row.volume)) return false;
+  for (auto& [id, j] : jobs_)
+    if (j->row.state == DownloadState::Queued && j->retryAt <= now && mounted_.count(j->row.volume) && canRun(*j))
+      return false;
   return pool_.idle() && io_.idle();
 }
 
@@ -737,7 +763,7 @@ bool DownloadManager::fetchFile(const std::string& url, const std::string& path,
                                 int64_t* bytes) {
   net::Request r;
   r.url = url;
-  r.headers = {srv.authHeader};
+  if (!srv.authHeader.empty()) r.headers = {srv.authHeader};
   r.timeoutMs = 60000;
   r.cancel = job.cancel;
   net::Response res = transport_->send(r);
@@ -848,7 +874,8 @@ bool DownloadManager::fetchExtras(DownloadRow& row, Job& job, const Server& srv,
   return true;
 }
 
-DownloadManager::Transfer DownloadManager::fetchMedia(DownloadRow& row, Job& job, const Server& srv,
+DownloadManager::Transfer DownloadManager::fetchMedia(DownloadRow& row, Job& job, const std::string& url,
+                                                      const std::vector<std::string>& headers,
                                                       const std::string& dir, bool fat, std::string& error) {
   const Item& it = row.item;
   if (it.sources.empty()) {
@@ -903,8 +930,8 @@ DownloadManager::Transfer DownloadManager::fetchMedia(DownloadRow& row, Job& job
   }
 
   net::Request r;
-  r.url = srv.url + "/Videos/" + it.id + "/stream?static=true&mediaSourceId=" + src.id + "&deviceId=" + srv.deviceId;
-  r.headers = {srv.authHeader};
+  r.url = url;
+  r.headers = headers;
   if (offset > 0) r.headers.push_back("Range: bytes=" + std::to_string(offset) + "-");
   r.connectTimeoutMs = 10000;
   r.timeoutMs = 0;
@@ -1015,6 +1042,74 @@ DownloadManager::Transfer DownloadManager::fetchMedia(DownloadRow& row, Job& job
   return Transfer::Done;
 }
 
+DownloadManager::Transfer DownloadManager::fetchWeb(DownloadRow& row, Job& job, const std::string& dir, bool fat,
+                                                    std::string& error) {
+  if (row.source == "direct") {
+    // A media file by its address: the same resumable transfer as a
+    // library file.
+    if (row.item.sources.empty()) {
+      MediaSource src;
+      src.id = row.itemId;
+      MediaUrl u = classifyUrl(row.sourceUrl);
+      src.container = u.ext.empty() ? "mkv" : u.ext;
+      row.item.sources.push_back(src);
+    }
+    row.files.extrasDone = true;
+    Transfer t = fetchMedia(row, job, row.sourceUrl, {"User-Agent: matinee"}, dir, fat, error);
+    if (t == Transfer::Done) writeFileAtomic(dir + "/item.json", serialize(row.item));
+    return t;
+  }
+  WebSource* web;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    web = web_;
+  }
+  if (!web) {
+    error = "yt-dlp is not installed";
+    return Transfer::Failed;
+  }
+  WebSource::Job wj;
+  wj.row = &row;
+  wj.dir = dir;
+  wj.cancel = job.cancel;
+  double rateT = 0;
+  wj.progress = [&](int64_t done, int64_t total, double rate) {
+    job.live = done;
+    job.rate = rate;
+    if (total > 0) row.total = total;
+    double now = steadyNow();
+    if (now - rateT > 5) {
+      rateT = now;
+      offline_store::saveProgress(*store_, row.itemId, done, 0);
+    }
+    bump(true);
+  };
+  wj.roomFor = [&](int64_t bytes) {
+    if (fat && bytes > 0xFFFFFFFFll) return false;
+    int64_t total = 0, freeBytes = 0;
+    return !volumes_->space(dir, total, freeBytes) || freeBytes >= bytes + reserveBytes;
+  };
+  WebSource::Result r = web->fetch(wj, error);
+  switch (r) {
+    case WebSource::Result::Done: break;
+    case WebSource::Result::Retry: return Transfer::Retry;
+    case WebSource::Result::Failed: return Transfer::Failed;
+    case WebSource::Result::Stopped: return Transfer::Stopped;
+    case WebSource::Result::NoSpace: return Transfer::NoSpace;
+  }
+  // The thumbnail, for the downloads view and offline pages.
+  Server none;
+  for (auto& [ref, person] : artRefs(row.item)) {
+    std::string path = artDir_ + "/" + artName(ref);
+    if (::access(path.c_str(), R_OK) != 0 && ref.tag.rfind("https://", 0) == 0) fetchFile(ref.tag, path, none, job);
+  }
+  row.files.extrasDone = true;
+  row.done = row.total;
+  writeFileAtomic(dir + "/item.json", serialize(row.item));
+  syncDir(dir);
+  return Transfer::Done;
+}
+
 void DownloadManager::run(std::shared_ptr<Job> jp) {
   Job& job = *jp;
   Server srv;
@@ -1033,9 +1128,25 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
   Transfer result = Transfer::Retry;
   std::string error;
   std::string dir;
-  if (!srv.valid() || vol.path.empty() || !volumes_->prepare(vol)) {
+  bool web = !row.source.empty();
+  if ((!web && !srv.valid()) || vol.path.empty() || !volumes_->prepare(vol)) {
     error = vol.path.empty() ? "Storage not found" : "Can't write";
     result = vol.path.empty() ? Transfer::Retry : Transfer::Failed;
+  } else if (web) {
+    dir = vol.path + "/" + row.folder;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    DownloadRow work = row;
+    result = fetchWeb(work, job, dir, vol.fat, error);
+    job.rate = 0;
+    std::lock_guard<std::mutex> lock(mu_);
+    job.row.item = work.item;
+    job.row.files = work.files;
+    job.row.file = work.file;
+    job.row.total = work.total;
+    job.row.done = work.done;
+    job.row.synced = work.synced;
+    if (*job.cancel && result != Transfer::Done) result = Transfer::Stopped;
   } else {
     dir = vol.path + "/" + row.folder;
     std::error_code ec;
@@ -1074,7 +1185,10 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
       }
     }
     if (work.files.extrasDone && result == Transfer::Retry && error.empty()) {
-      result = fetchMedia(work, job, srv, dir, vol.fat, error);
+      const MediaSource* src = work.item.sources.empty() ? nullptr : &work.item.sources[0];
+      std::string url = srv.url + "/Videos/" + work.itemId + "/stream?static=true&mediaSourceId=" +
+                        (src ? src->id : std::string()) + "&deviceId=" + srv.deviceId;
+      result = fetchMedia(work, job, url, {srv.authHeader}, dir, vol.fat, error);
       job.rate = 0;
       std::lock_guard<std::mutex> lock(mu_);
       job.row.file = work.file;
@@ -1122,7 +1236,7 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
                                        : std::min(300.0, retryDelay * std::pow(2.0, std::min(job.attempts - 1, 6)));
       job.retryAt = steadyNow() + delay;
       LOGW("download interrupted (%s), retry in %.0f s", error.c_str(), job.retryAt - steadyNow());
-      if (error == "Connection lost" && onNetError) netError = srv.url;
+      if (error == "Connection lost" && onNetError && !web) netError = srv.url;
     } else {
       r.state = DownloadState::Failed;
       r.error = error;

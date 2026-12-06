@@ -24,7 +24,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Item, id, kind, name, overview, 
                                                 runtime, genres, people, seriesId, seriesName, seasonId, seasonName,
                                                 index, parentIndex, primary, backdrop, thumb, logo, seriesPrimary,
                                                 primaryAspect, user, childCount, collectionType, sources, trickplay,
-                                                tmdbId, tvdbId, request, originalTitle, libraryId)
+                                                tmdbId, tvdbId, request, originalTitle, libraryId, webUrl,
+                                                channel, channelId)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Row, id, title, kind, libraryId, items)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Home, featured, rows, libraries)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ItemPage, items, start, total)

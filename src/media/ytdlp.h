@@ -1,0 +1,76 @@
+// yt-dlp as a subprocess: resolving a page address to streams for the
+// player, and downloading them into the download store.
+//
+// Resolve runs `yt-dlp -J` with a format choice and reads the JSON: the
+// title, channel, length and thumbnail, and one or two stream URLs (YouTube
+// sends picture and sound separately above 360p). The player opens the
+// picture URL and adds the sound as an external audio track, so nothing has
+// to be merged.
+//
+// A download resolves again (stream URLs expire after a few hours), saves
+// the JSON next to the files and runs yt-dlp once per stream with
+// --load-info-json, so it never asks YouTube twice for the same thing.
+// yt-dlp keeps ".part" files and resumes them. The folder ends up with
+// media.<ext> and, for separate sound, audio.<ext>; see docs/youtube.md for
+// why they are not merged into one file.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "media/downloads.h"
+#include "media/media_tools.h"
+#include "media/model.h"
+
+namespace mt::media {
+
+// What yt-dlp says about one video, with the streams it chose.
+struct WebVideo {
+  Item item;  // id (yt:..., web:...), title, channel, length, thumbnail, page
+  std::string videoUrl, audioUrl;  // audioUrl empty: one stream has both
+  std::string videoFormat, audioFormat;  // format ids
+  std::string videoExt, audioExt;
+  std::vector<std::string> headers;  // "Name: value", for both streams
+  int64_t size = 0;  // bytes of both streams, 0 when unknown
+  bool live = false;
+};
+
+namespace ytdlp {
+
+// Picture no taller than `maxHeight`, H.264 and AAC first (the Steam
+// Frame's decoder takes H.264 and HEVC; AV1 and VP9 fall back to the CPU),
+// direct HTTP before HLS, then whatever is best.
+std::string formatSpec(int maxHeight);
+// `base` is MediaTools::ytdlpCommand().
+std::vector<std::string> resolveArgs(const std::vector<std::string>& base, const std::string& url, int maxHeight);
+std::vector<std::string> downloadArgs(const std::vector<std::string>& base, const std::string& infoJson,
+                                      const std::string& format, const std::string& outPath);
+// Reads `yt-dlp -J` output. False if it is not a single video.
+bool parseInfo(const std::string& json, WebVideo& out);
+// A progress line from downloadArgs ("MTP <done> <total> <estimate>
+// <speed>", NA for unknown).
+bool parseProgress(const std::string& line, int64_t& done, int64_t& total, double& rate);
+// From yt-dlp's error output: a short message for the UI and whether
+// trying again later can help.
+bool retryable(const std::string& err, std::string& message);
+
+}  // namespace ytdlp
+
+// Runs yt-dlp for resolves and downloads. Worker threads only.
+class YtdlpSource : public WebSource {
+ public:
+  explicit YtdlpSource(MediaTools* tools) : tools_(tools) {}
+  int maxHeight = 1080;
+  // Resolves a page address. `error` is a short message on failure.
+  bool resolve(const std::string& url, WebVideo& out, std::string& error,
+               const std::shared_ptr<std::atomic<bool>>& cancel = nullptr);
+  Result fetch(Job& job, std::string& error) override;
+
+ private:
+  MediaTools* tools_;
+};
+
+}  // namespace mt::media

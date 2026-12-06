@@ -12,6 +12,7 @@
 
 #include "browse/cards.h"
 #include "browse/screens.h"
+#include "media/media_url.h"
 
 namespace mt::browse {
 
@@ -217,6 +218,9 @@ class DownloadsScreen : public Screen {
       };
       removeWatched_ = actions->add<ActionButton>(Icon::Trash, "Remove watched", ActionButton::Kind::Pill);
       removeWatched_->onActivate = [this] { removeWatchedPressed(); };
+      // Rarely used: the last pill in the row.
+      pasteUrl_ = actions->add<ActionButton>(Icon::Globe, "Paste media URL", ActionButton::Kind::Pill);
+      pasteUrl_->onActivate = [this] { b_.openMediaUrl(); };
     }
     list_ = page_->add<Node>();
     list_->axis = Axis::Column;
@@ -459,7 +463,7 @@ class DownloadsScreen : public Screen {
           bool mounted = false;
           for (auto& v : storage_.volumes) mounted |= v.id == e.volumeId && v.available;
           if (!mounted && !storage_.volumes.empty()) status = "Waiting for the card";
-          else if (r && !r->canDownload()) status = "Waiting for the server";
+          else if (r && !r->canDownload() && !media::isWebId(it.id)) status = "Waiting for the server";
           break;
         }
         case DownloadState::Paused: status = "Paused  \xC2\xB7  " + std::to_string(int(k * 100)) + "%"; break;
@@ -502,6 +506,10 @@ class DownloadsScreen : public Screen {
       if (it.kind == ItemKind::Episode) {
         title = media::episodeCode(it) + "  " + it.name;
         detail = join({media::runtimeText(it.runtime), e.watched ? "Watched" : "", out ? "Card not found" : ""});
+      } else if (media::isWebId(it.id)) {
+        title = it.name;
+        detail = join({it.channel, media::runtimeText(it.runtime), e.watched ? "Watched" : "",
+                       out ? "Card not found" : ""});
       } else {
         title = it.name;
         detail = join({it.year ? std::to_string(it.year) : "", media::runtimeText(it.runtime),
@@ -568,6 +576,8 @@ class DownloadsScreen : public Screen {
     row->onActivate = [this, item, kind] {
       if (kind == Line::Kind::Show) {
         b_.openDownloads(&item);
+      } else if (kind == Line::Kind::Item && media::isWebId(item.id)) {
+        b_.host().play(item, false);  // no page of its own yet
       } else if (kind == Line::Kind::Item) {
         b_.openItem(item);
       }
@@ -661,7 +671,7 @@ class DownloadsScreen : public Screen {
   ScrollList* page_ = nullptr;
   Label *count_ = nullptr, *storageText_ = nullptr, *empty_ = nullptr;
   StorageBar* bar_ = nullptr;
-  ActionButton *location_ = nullptr, *pauseAll_ = nullptr, *removeWatched_ = nullptr;
+  ActionButton *location_ = nullptr, *pauseAll_ = nullptr, *removeWatched_ = nullptr, *pasteUrl_ = nullptr;
   Node* list_ = nullptr;
   Node* scrim_ = nullptr;
   Popup* popup_ = nullptr;

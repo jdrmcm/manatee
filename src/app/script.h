@@ -64,6 +64,8 @@ class ScriptRunner {
   double idleSince_ = -1, idleDeadline_ = 0;
   bool waitingIdle_ = false;
   bool waitingDownloads_ = false;
+  bool waitingTools_ = false;
+  double toolsDeadline_ = 0;
   double downloadsDeadline_ = 0;
   // Animated pointer move
   bool moving_ = false;

@@ -29,8 +29,12 @@ only inferred, a 0.9 m jump while tracked, a dropout with garbage and
 NaNs, return 10 cm away, leaning in plane mode, a slow vehicle turn, a
 deliberate glance) and must keep the screen within 3 mm per frame and
 15 cm overall; plus tap and hold, the ray filter, the refresh rate choice
-and the Up Next lead from chapters. They run in about 0.1 s and need no
-GPU or network.
+and the Up Next lead from chapters. Videos by address: address
+classification, item ids, yt-dlp and Deno versions, sums files, SHA-256,
+the zip reader, yt-dlp command lines and JSON, progress lines, the
+subprocess runner, the store migration to version 4, and a direct file
+download with no server. They run in about 0.5 s and need no GPU or
+network.
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -83,6 +87,11 @@ Commands, separated by `;` or new lines:
 | `open-requests` | open the Seerr requests view |
 | `link-seerr` | open the Link Seerr step |
 | `open-server` | open the Server page |
+| `open-media-url` | open the Media URL page |
+| `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
+| `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
+| `tools-update`, `tools-refresh` | fetch the latest yt-dlp and Deno; look for them again |
+| `wait-tools [S]` | wait until no tools check or update runs (give up after S, default 600) |
 | `address` | print an `ADDRESS` line: Jellyfin and Seerr on the local or main address, whether a local one is set |
 | `seerr` | print a `SEERR` line: linked, can request |
 | `offline on\|off` | downloads only by choice, or back online |
@@ -119,6 +128,9 @@ Commands, separated by `;` or new lines:
 | `focus` | print a `FOCUS` line: the focused node's frame and, for a key, its label |
 | `rss` | print the process's resident memory |
 | `quit` | exit |
+
+With `--headless` there is no clipboard; `MATINEE_CLIPBOARD=TEXT` stands in
+for it, so the Media URL page opens with that address filled in.
 
 In XR mode scripts also drive a simulated right controller: `point`,
 `move`, `down`, `up`, `click`, `stick`, `pstick` and `jitter` take over

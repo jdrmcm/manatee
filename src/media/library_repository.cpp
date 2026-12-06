@@ -13,6 +13,7 @@
 
 #include "core/log.h"
 #include "media/jellyfin_api.h"
+#include "media/media_url.h"
 #include "media/offline_store.h"
 #include "media/seerr_api.h"
 #include "media/tracks.h"
@@ -101,6 +102,11 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
                                                  opts_.folderPrefix);
   if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
   offlineRepo_ = std::make_unique<OfflineRepository>(downloads_.get(), states_.get(), main_);
+  if (opts_.tools) {
+    ytdlp_ = std::make_unique<YtdlpSource>(opts_.tools);
+    downloads_->setWebSource(ytdlp_.get());
+  }
+  downloads_->setWebAllowed(opts_.networkAllowed);
   if (opts_.session.valid()) {
     jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
     online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
@@ -129,6 +135,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
 }
 
 LibraryRepository::~LibraryRepository() {
+  downloads_->setWebSource(nullptr);
   seerrKeeper_.reset();
   jfKeeper_.reset();
   seerr_.reset();
@@ -440,13 +447,14 @@ void LibraryRepository::syncPass() {
   // the server's state next time.
   std::vector<DownloadEntry> entries = downloads_->entries();
   std::vector<std::string> ids;
-  for (auto& e : entries) ids.push_back(e.item.id);
+  for (auto& e : entries)
+    if (!isWebId(e.item.id)) ids.push_back(e.item.id);
   for (auto& m : downloads_->meta())
     if (m.kind == ItemKind::Series) ids.push_back(m.id);
   // Downloads from before library ids were kept: look them up once.
   std::set<std::string> missing;
   for (auto& e : entries)
-    if (e.item.libraryId.empty()) missing.insert(jf::libraryKey(e.item));
+    if (e.item.libraryId.empty() && !isWebId(e.item.id)) missing.insert(jf::libraryKey(e.item));
   for (const std::string& key : missing) {
     if (!reached) break;
     std::string lib;
@@ -571,6 +579,22 @@ void LibraryRepository::fail(const Callback<T>& cb, const std::string& error) {
 }
 
 void LibraryRepository::item(const std::string& id, Callback<Item> cb) {
+  if (isWebId(id)) {
+    // Only downloaded web videos are known by id.
+    for (auto& e : downloads_->entries())
+      if (e.item.id == id) {
+        Result<Item> r;
+        r.ok = true;
+        r.value = e.item;
+        states_->apply(r.value, false);
+        std::weak_ptr<bool> alive = alive_;
+        main_->post([alive, cb, r] {
+          if (auto a = alive.lock(); a && *a) cb(r);
+        });
+        return;
+      }
+    return fail(cb, "not downloaded");
+  }
   ItemKind kind;
   std::string tmdbId;
   if (parseRequestId(id, kind, tmdbId)) {
@@ -748,11 +772,116 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
     });
     return;
   }
+  if (isWebId(item.id)) return webPlayable(item, cb);
   if (offline_ || !online_) return offlineRepo_->playable(item, cb);
   online_->playable(item, guard<Playable>(cb, [this](Playable& p) { finishPlayable(p, true); }));
 }
 
+bool LibraryRepository::cachedWeb(const std::string& id, WebVideo& out) {
+  std::lock_guard<std::mutex> lock(webMu_);
+  auto it = webCache_.find(id);
+  // Stream addresses last hours; a few minutes leaves a wide margin.
+  if (it == webCache_.end() || steadyMs() - it->second.first > 10 * 60 * 1000) return false;
+  out = it->second.second;
+  return true;
+}
+
+void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
+  if (!opts_.networkAllowed) return fail(cb, "Network is off");
+  bool direct = item.id.rfind("web:url:", 0) == 0;
+  if (!direct && !ytdlp_) return fail(cb, "yt-dlp is not installed");
+  std::weak_ptr<bool> alive = alive_;
+  bg_.post([this, alive, item, direct, cb] {
+    Result<Playable> r;
+    Playable& p = r.value;
+    p.item = item;
+    if (direct) {
+      p.url = item.webUrl;
+      r.ok = !p.url.empty();
+    } else {
+      WebVideo v;
+      std::string error;
+      if (cachedWeb(item.id, v) || ytdlp_->resolve(item.webUrl, v, error, cancel_)) {
+        p.url = v.videoUrl;
+        p.audioUrl = v.audioUrl;
+        p.headers = v.headers;
+        std::string id = item.id;
+        p.item = v.item;
+        p.item.id = id;
+        r.ok = true;
+      } else {
+        r.error = error;
+      }
+    }
+    p.playSessionId = randomHex(32);
+    main_->post([this, alive, cb, r]() mutable {
+      auto a = alive.lock();
+      if (!a || !*a) return;
+      if (r.ok) {
+        // Resume from this device's own progress.
+        Item& it = r.value.item;
+        states_->apply(it, false);
+        if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+          r.value.startPosition = it.user.position;
+      }
+      cb(r);
+    });
+  });
+}
+
+void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
+  MediaUrl u = classifyUrl(text);
+  if (!u.valid()) return fail(cb, "Not a web address");
+  if (u.kind == UrlKind::File || u.kind == UrlKind::Manifest) {
+    Result<Item> r;
+    r.ok = true;
+    Item& it = r.value;
+    it.id = directItemId(u.url);
+    it.kind = ItemKind::Video;
+    it.webUrl = u.url;
+    std::string path = u.url.substr(0, u.url.find_first_of("?#"));
+    it.name = path.substr(path.rfind('/') + 1);
+    MediaSource src;
+    src.id = it.id;
+    src.container = u.ext;
+    it.sources = {src};
+    std::weak_ptr<bool> alive = alive_;
+    main_->post([alive, cb, r] {
+      if (auto a = alive.lock(); a && *a) cb(r);
+    });
+    return;
+  }
+  if (!opts_.networkAllowed) return fail(cb, "Network is off");
+  if (!ytdlp_ || !opts_.tools->ready()) return fail(cb, "yt-dlp is not installed");
+  std::weak_ptr<bool> alive = alive_;
+  std::string url = u.url;
+  bg_.post([this, alive, url, cb] {
+    Result<Item> r;
+    WebVideo v;
+    if (ytdlp_->resolve(url, v, r.error, cancel_)) {
+      r.ok = true;
+      r.value = v.item;
+      std::lock_guard<std::mutex> lock(webMu_);
+      webCache_[v.item.id] = {steadyMs(), v};
+    }
+    main_->post([this, alive, cb, r]() mutable {
+      auto a = alive.lock();
+      if (!a || !*a) return;
+      if (r.ok) states_->apply(r.value, false);
+      cb(r);
+    });
+  });
+}
+
 ImageRequest LibraryRepository::image(const ImageRef& ref, int maxWidth) const {
+  if (ref.itemId == "web") {
+    // Web thumbnails: the stored copy of a download, else the address.
+    ImageRequest r = offlineRepo_->image(ref, maxWidth);
+    if (r.valid() || !opts_.networkAllowed) return r;
+    r.key = "web/" + ref.tag;
+    r.url = ref.tag;
+    return r;
+  }
   if (ref.itemId == "tmdb") {
     if (seerr_) return seerr_->image(ref, maxWidth);
     return {};
@@ -766,17 +895,17 @@ ImageRequest LibraryRepository::trickplayTile(const Playable& p, int tile) const
 }
 
 void LibraryRepository::reportStart(const Playable& p, double position, bool paused) {
-  if (!offline_ && online_) online_->reportStart(p, position, paused);
+  if (!offline_ && online_ && !isWebId(p.item.id)) online_->reportStart(p, position, paused);
 }
 
 void LibraryRepository::reportProgress(const Playable& p, double position, bool paused) {
   savePosition(p, position);
-  if (!offline_ && online_) online_->reportProgress(p, position, paused);
+  if (!offline_ && online_ && !isWebId(p.item.id)) online_->reportProgress(p, position, paused);
 }
 
 void LibraryRepository::reportStop(const Playable& p, double position) {
   savePosition(p, position);
-  if (!offline_ && online_) {
+  if (!offline_ && online_ && !isWebId(p.item.id)) {
     online_->reportStop(p, position);
     scheduleSync(3000);
   }
@@ -791,7 +920,7 @@ void LibraryRepository::savePosition(const Playable& p, double position) {
 
 void LibraryRepository::setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) {
   states_->save(itemId, 0, played);
-  if (!offline_ && online_) {
+  if (!offline_ && online_ && !isWebId(itemId)) {
     online_->setPlayed(itemId, played, cb);
     scheduleSync(3000);
   } else {
@@ -831,6 +960,10 @@ bool LibraryRepository::canDownload() const {
 }
 
 void LibraryRepository::download(const Item& item) {
+  if (isWebId(item.id)) {
+    if (opts_.networkAllowed) downloads_->add(item);
+    return;
+  }
   if (canDownload()) downloads_->add(item);
 }
 

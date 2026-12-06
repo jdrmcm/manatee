@@ -34,7 +34,7 @@ bool ScriptRunner::parse(const std::string& text) {
 double ScriptRunner::timeout(double now) const {
   if (!active()) return 1e9;
   if (moving_ || waitingLoad_ || sampling_ || waitingIdle_) return 0.01;
-  if (waitingDownloads_) return 0.25;
+  if (waitingDownloads_ || waitingTools_) return 0.25;
   return std::max(0.0, waitUntil_ - now);
 }
 
@@ -97,7 +97,18 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
-  while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_) {
+  if (waitingTools_) {
+    media::MediaTools* t = app.mediaTools();
+    media::ToolsStatus st = t ? t->status() : media::ToolsStatus{};
+    if ((!st.checking && !st.updating) || now >= toolsDeadline_) {
+      if (now >= toolsDeadline_) LOGW("script: wait-tools timed out");
+      waitingTools_ = false;
+    } else {
+      return;
+    }
+  }
+  while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_ &&
+         !waitingTools_) {
     const Cmd& c = cmds_[pc_++];
     auto f = [&](size_t i, float def = 0) { return i < c.args.size() ? std::stof(c.args[i]) : def; };
     if (c.op == "wait") {
@@ -146,6 +157,22 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openSearch();
     } else if (c.op == "open-requests") {
       if (app.browser()) app.browser()->openRequests();
+    } else if (c.op == "tools") {
+      media::ToolsStatus st = app.mediaTools() ? app.mediaTools()->status() : media::ToolsStatus{};
+      std::printf("TOOLS ytdlp=%s ytdlp_own=%d deno=%s deno_own=%d deno_ok=%d message=%s\n",
+                  st.ytdlp.found() ? st.ytdlp.version.c_str() : "-", int(st.ytdlp.managed),
+                  st.deno.found() ? st.deno.version.c_str() : "-", int(st.deno.managed), int(st.denoUsable),
+                  st.message.empty() ? "-" : st.message.c_str());
+      std::fflush(stdout);
+    } else if (c.op == "tools-update" || c.op == "tools-refresh") {
+      if (auto* t = app.mediaTools()) c.op == "tools-update" ? t->update() : t->refresh();
+    } else if (c.op == "wait-tools") {
+      waitingTools_ = true;
+      toolsDeadline_ = now + f(0, 600);
+    } else if (c.op == "play-url" || c.op == "download-url") {
+      if (!c.args.empty()) app.scriptUrl(c.args[0], c.op == "download-url");
+    } else if (c.op == "open-media-url") {
+      if (app.browser()) app.browser()->openMediaUrl();
     } else if (c.op == "open-server") {
       if (app.browser()) app.browser()->openServer();
     } else if (c.op == "address") {

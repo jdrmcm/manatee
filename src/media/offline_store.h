@@ -1,7 +1,8 @@
-// Typed access to the offline tables in the local store (schema version 3):
+// Typed access to the offline tables in the local store (schema version 4):
 //
-//   downloads      one row per movie or episode asked for: state, where the
-//                  files are, byte counts, the item as downloaded
+//   downloads      one row per movie, episode or web video asked for:
+//                  state, where the files are, byte counts, the item as
+//                  downloaded, and its source (Jellyfin, a URL, yt-dlp)
 //   offline_items  show and season metadata for the offline pages
 //   user_state     playback position and played state made on this device,
 //                  `dirty` until the server has it
@@ -26,6 +27,7 @@ struct DownloadFiles {
   std::vector<Subtitle> subtitles;
   std::string trickplayDir;  // empty: none
   bool extrasDone = false;   // artwork, subtitles and trickplay fetched
+  std::string audioFile;     // sound in a file of its own (yt-dlp), else empty
 };
 
 struct DownloadRow {
@@ -44,6 +46,10 @@ struct DownloadRow {
   int64_t order = 0;   // queue order (row id)
   Item item;
   DownloadFiles files;
+  // Where it comes from: empty for the Jellyfin server, "direct" for a
+  // media file address, "ytdlp" for a page yt-dlp reads.
+  std::string source;
+  std::string sourceUrl;
 };
 
 // Position and played state saved on this device. `updated` in Unix

@@ -11,6 +11,8 @@ These exist but have not been proven on real hardware or servers.
 - Downloads to a real microSD card.
 - Battery drain per hour of playback.
 - Plane mode on a real trip.
+- yt-dlp and Deno on the Frame: their aarch64 builds, an update from the
+  Media URL page, and a YouTube video streamed and downloaded there.
 
 ## Travel
 
@@ -34,6 +36,46 @@ These exist but have not been proven on real hardware or servers.
   and quiet parts.
 - 3D and 180/360 video.
 - Show the active audio and subtitle choice on episode and movie pages.
+- Cast from the phone. matinee shows up as a Jellyfin remote-control
+  session, so the Jellyfin phone app's "Play on" list includes it: pick a
+  film on the phone, and it plays in the headset. The phone then works as a
+  remote (pause, seek, audio and subtitle tracks, volume). It goes the
+  other way too: stop in the headset and resume on the phone, since both
+  report progress to the same server. YouTube casting is phase 5 below.
+- AirPlay from an iPhone: screen mirroring first, then sending video from
+  apps such as Infuse. The phone's screen shows on matinee's screen, with
+  the same placement, curve, environments and Pinned mode as any video.
+  - UxPlay is an open AirPlay receiver that mirrors well. It is GPL-3 and
+    matinee is MIT, so it runs as a separate program that hands decoded
+    frames and sound to matinee, not as code built into it.
+  - Mirroring sends H.264 (H.265 on newer phones) and AAC, which the Frame
+    decodes in hardware. Expect some delay: fine for video, poor for games.
+  - Sending a video from an app (the phone passes a URL and steps aside)
+    is less well supported in open receivers than mirroring. The phone can
+    sleep during it and the picture is the original file, not a capture of
+    a screen.
+  - Apps with DRM (Netflix, Disney+, Apple TV) show black when mirrored.
+  - The phone and the Frame must be on the same network, and the Frame must
+    announce itself over Bonjour (Avahi on SteamOS).
+  - A portrait phone screen needs its own screen shape, or pillarboxing.
+
+## YouTube
+
+The design and the reasons are in [youtube.md](youtube.md). Phase 1
+(yt-dlp and Deno as an updatable part, Paste media URL) exists; the
+rest does not.
+
+- Phase 2: search, video and channel pages, related videos, online
+  playback; open the stream again when its URL expires during a long
+  pause.
+- Phase 3: a download button on video pages with a quality choice,
+  YouTube downloads one at a time, offline pages by channel and date
+  added, search over downloads.
+- Phase 4: sign-in with a TV code (yt.be/activate on the phone); home
+  feed, subscriptions, Watch Later, playlists, history. Cookies from
+  Firefox on the Frame for videos that need an account.
+- Phase 5: Link with TV code, so the phone's YouTube app can send videos.
+- A daily check for a new yt-dlp while online.
 
 ## Browsing
 
@@ -56,5 +98,45 @@ These exist but have not been proven on real hardware or servers.
 - VP9 in hardware, once the decoder firmware is stable with it.
 - A quality setting for the Theater environment.
 - Send FFmpeg patch 0009 (`hevc_mp4toannexb` parameter sets) upstream.
-- Ports: Linux and Windows PC VR are close; Android headsets need
-  packaging and lifecycle work.
+
+## Maybe
+
+Ideas that may never happen.
+
+### Ports
+
+Linux and Windows PC VR are close; Android headsets need packaging and
+lifecycle work. An iPhone port is not planned: the UI is built for a
+pointer in VR and would need rewriting for touch, and yt-dlp rules out the
+App Store.
+
+### Pocket server
+
+A small box (a Raspberry Pi 5 or similar, on a USB-C battery, with a
+microSD card or USB SSD) that holds downloads for the headset and the phone
+at once. Stop a film in the headset and finish it on the phone.
+
+- It is a copy of the home Jellyfin server, not a second server. It answers
+  a small part of the Jellyfin API with the home server's ID, user and item
+  IDs, lists only what it holds, and records progress keyed by home item
+  IDs. Back on the home network it sends that progress home, as matinee's
+  offline sync does now. Running a real Jellyfin on it would mean two
+  libraries, two sets of IDs and two watch histories to match up.
+- It downloads by itself while at home, by the same rules as matinee's
+  downloads (seasons, next unwatched, storage budget), and runs yt-dlp for
+  YouTube. Downloaded YouTube videos show as their own library.
+- It never transcodes. Clients play files as they are.
+- It acts as a travel router: it joins hotel Wi-Fi, so devices on it keep
+  internet access.
+- matinee treats it as a second address for the home server and prefers it
+  when it can reach it.
+- The phone client is Infuse, which plays MKV, HEVC, DTS, TrueHD and image
+  subtitles itself. The Jellyfin iPhone app leans on the server to convert
+  many files and would fail without transcoding.
+- Check first: whether Infuse can treat the box and the home server as one
+  server with two addresses, or adds the box as a separate share (progress
+  still lands on the right items either way).
+- Risks: Wi-Fi speed for high bitrate files (a Pi Zero is too slow),
+  progress changed on both sides while apart (newest wins), and a
+  forgotten or flat box leaves nothing to play, so the headset should keep
+  its own downloads as an option.

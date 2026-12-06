@@ -88,6 +88,17 @@ bool CacheStore::open(const std::string& path) {
          "PRAGMA user_version=3;"
          "COMMIT;");
   }
+  if (version < 4) {
+    // Version 4: downloads from other places than the Jellyfin server (a
+    // media file address, a page yt-dlp reads). Empty source: Jellyfin.
+    if (!exec(db_,
+              "BEGIN;"
+              "ALTER TABLE downloads ADD COLUMN source TEXT NOT NULL DEFAULT '';"
+              "ALTER TABLE downloads ADD COLUMN source_url TEXT NOT NULL DEFAULT '';"
+              "PRAGMA user_version=4;"
+              "COMMIT;"))
+      exec(db_, "ROLLBACK;");
+  }
   return true;
 }
 

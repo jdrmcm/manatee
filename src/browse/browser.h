@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/tasks.h"
+#include "media/media_tools.h"
 #include "media/repository.h"
 #include "media/seerr.h"
 #include "media/session.h"
@@ -57,6 +58,10 @@ class BrowserHost {
   virtual void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) {
     if (done) done("Not available");
   }
+  // yt-dlp and Deno (version, update), null if the app has none.
+  virtual media::MediaTools* mediaTools() { return nullptr; }
+  // The system clipboard's text, empty when there is none (XR).
+  virtual std::string clipboardText() { return {}; }
 };
 
 class Browser;
@@ -153,6 +158,8 @@ class Browser : public ui::NodeObserver {
   // The Link Seerr step over the current page (back or Skip returns).
   void openLinkSeerr();
   void openServer();
+  // Play or download a pasted address (from the downloads view).
+  void openMediaUrl();
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);

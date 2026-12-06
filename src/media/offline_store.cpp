@@ -12,7 +12,7 @@ namespace mt::media {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DownloadFiles::Subtitle, file, title, language, codec, isDefault,
                                                 forced)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DownloadFiles, subtitles, trickplayDir, extrasDone)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DownloadFiles, subtitles, trickplayDir, extrasDone, audioFile)
 
 namespace offline_store {
 
@@ -60,7 +60,7 @@ std::vector<DownloadRow> loadDownloads(CacheStore& s) {
   s.with([&](sqlite3* db) {
     Stmt st(db,
             "SELECT item_id, kind, series_id, season_id, state, error, volume, folder, file, bytes_total, "
-            "bytes_done, bytes_synced, extra_bytes, added, completed, item, files, rowid FROM downloads "
+            "bytes_done, bytes_synced, extra_bytes, added, completed, item, files, rowid, source, source_url FROM downloads "
             "ORDER BY rowid");
     while (st.step()) {
       DownloadRow r;
@@ -82,6 +82,8 @@ std::vector<DownloadRow> loadDownloads(CacheStore& s) {
       if (!media::deserialize(st.col(15), r.item)) r.item.id = r.itemId;
       deserialize(st.col(16), r.files);
       r.order = st.coli(17);
+      r.source = st.col(18);
+      r.sourceUrl = st.col(19);
       out.push_back(std::move(r));
     }
   });
@@ -93,11 +95,11 @@ void saveDownload(CacheStore& s, const DownloadRow& r) {
     // Upsert keeps the row id, which is the queue order.
     Stmt st(db,
             "INSERT INTO downloads(item_id, kind, series_id, season_id, state, error, volume, folder, file, "
-            "bytes_total, bytes_done, bytes_synced, extra_bytes, added, completed, item, files) "
-            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) "
+            "bytes_total, bytes_done, bytes_synced, extra_bytes, added, completed, item, files, source, source_url) "
+            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) "
             "ON CONFLICT(item_id) DO UPDATE SET kind=?2, series_id=?3, season_id=?4, state=?5, error=?6, "
             "volume=?7, folder=?8, file=?9, bytes_total=?10, bytes_done=?11, bytes_synced=?12, extra_bytes=?13, "
-            "added=?14, completed=?15, item=?16, files=?17");
+            "added=?14, completed=?15, item=?16, files=?17, source=?18, source_url=?19");
     st.text(1, r.itemId);
     st.i64(2, int64_t(r.kind));
     st.text(3, r.seriesId);
@@ -115,6 +117,8 @@ void saveDownload(CacheStore& s, const DownloadRow& r) {
     st.i64(15, r.completed);
     st.text(16, media::serialize(r.item));
     st.text(17, serialize(r.files));
+    st.text(18, r.source);
+    st.text(19, r.sourceUrl);
     st.run();
   });
 }

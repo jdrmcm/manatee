@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 #include "browse/cards.h"
 #include "browse/screens.h"
@@ -255,6 +256,11 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   dataRoot_ = !opts.configDir.empty() ? opts.configDir + "/data" : dataDir();
   volumeSource_ = std::make_unique<media::SystemVolumes>();
   volumes_ = std::make_unique<media::VolumeList>(volumeSource_.get(), dataRoot_ + "/downloads");
+  // yt-dlp and Deno live beside the downloads, outside the app bundle, so
+  // they can be updated on their own.
+  tools_ = std::make_unique<media::MediaTools>(dataRoot_ + "/tools", transport_.get(), !opts.offline);
+  tools_->onChange = [this] { mainQueue_.post([] {}); };
+  tools_->refresh();
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -313,6 +319,7 @@ void App::shutdown() {
   saveConfig();
   browser_.reset();
   repo_.reset();
+  tools_.reset();
   if (blocked_) LOGI("OFFLINE network requests refused: %d", blocked_->refused());
   textures_.reset();
   images_.reset();
@@ -614,6 +621,7 @@ void App::openRepository(const media::Session& s, const std::string& key) {
   media::LibraryRepository::Options o;
   o.session = s;
   o.networkAllowed = !opts_.offline;
+  o.tools = tools_.get();
   o.artDir = dir + "/offline-art";
   o.folderPrefix = k;
   o.volume = config_.getString("downloads.volume", media::VolumeList::kInternal);
@@ -866,6 +874,20 @@ bool App::downloadsIdle() const {
   return true;
 }
 
+void App::scriptUrl(const std::string& url, bool download) {
+  if (!repo_) return;
+  repo_->lookupUrl(url, [this, download](const media::Result<media::Item>& r) {
+    std::printf("URL ok=%d id=%s title=%s error=%s\n", int(r.ok), r.ok ? r.value.id.c_str() : "-",
+                r.ok ? r.value.name.c_str() : "-", r.error.empty() ? "-" : r.error.c_str());
+    std::fflush(stdout);
+    if (!r.ok || !repo_) return;
+    if (download)
+      repo_->download(r.value);
+    else
+      play(r.value, false);
+  });
+}
+
 void App::play(const media::Item& item, bool fromStart) {
   if (!repo_ || mode_ != Mode::Browse || !media::isPlayable(item)) return;
   pendingPlay_ = item.id;
@@ -949,6 +971,7 @@ void App::startPlayback(media::Playable p) {
     const auto& s = p.subtitles[i];
     lo.subtitles.push_back({s.url, s.title.empty() ? s.language : s.title, s.language, int(i) == p.selectSubtitle});
   }
+  lo.audioFile = p.audioUrl;
   lo.subtitleLanguage = p.subtitleLanguage;
   lo.subtitlesOff = p.subtitlesOff;
   if (!p.audioLanguage.empty() || !p.subtitleTrack.empty()) {

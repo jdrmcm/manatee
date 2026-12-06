@@ -4,15 +4,18 @@
 // virtual list scrolling, the store migration, volume listing, the download
 // queue (range resume, pause, restart, no space), the sync rule, Seerr
 // JSON mapping, request states and the merged search, the head stabiliser
-// and plane mode follow, and small input and playback rules. No network,
+// and plane mode follow, small input and playback rules, and videos by
+// address (URLs, yt-dlp and Deno handling, subprocesses). No network,
 // no GPU.
 #include <sqlite3.h>
+#include <zlib.h>
 #include <sys/stat.h>
 
 #include <condition_variable>
 #include <fstream>
 #include <sstream>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -24,7 +27,11 @@
 
 #include "core/config.h"
 #include "core/tasks.h"
+#include "core/process.h"
 #include "media/jellyfin_api.h"
+#include "media/media_tools.h"
+#include "media/media_url.h"
+#include "media/ytdlp.h"
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
 #include "media/offline_store.h"
@@ -1211,6 +1218,256 @@ static void testServerAddresses() {
   CHECK(chooseStoreKey(again, root) == again.idKey());
 }
 
+// ---------------------------------------------------------------- web media
+
+// A one-file zip, deflated, for the Deno unpacker.
+static std::string makeZip(const std::string& name, const std::string& data) {
+  std::string comp(compressBound(uLong(data.size())) + 64, '\0');
+  z_stream zs{};
+  deflateInit2(&zs, 9, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+  zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+  zs.avail_in = uInt(data.size());
+  zs.next_out = reinterpret_cast<Bytef*>(comp.data());
+  zs.avail_out = uInt(comp.size());
+  deflate(&zs, Z_FINISH);
+  comp.resize(zs.total_out);
+  deflateEnd(&zs);
+  uint32_t crc = uint32_t(crc32(0, reinterpret_cast<const Bytef*>(data.data()), uInt(data.size())));
+  auto u16 = [](std::string& o, uint32_t v) { o += char(v & 255), o += char((v >> 8) & 255); };
+  auto u32 = [&](std::string& o, uint32_t v) { u16(o, v & 0xFFFF), u16(o, v >> 16); };
+  std::string z;
+  u32(z, 0x04034b50), u16(z, 20), u16(z, 0), u16(z, 8), u16(z, 0), u16(z, 0);
+  u32(z, crc), u32(z, uint32_t(comp.size())), u32(z, uint32_t(data.size())), u16(z, uint16_t(name.size())), u16(z, 0);
+  z += name + comp;
+  uint32_t cd = uint32_t(z.size());
+  u32(z, 0x02014b50), u16(z, 20), u16(z, 20), u16(z, 0), u16(z, 8), u16(z, 0), u16(z, 0);
+  u32(z, crc), u32(z, uint32_t(comp.size())), u32(z, uint32_t(data.size())), u16(z, uint16_t(name.size()));
+  u16(z, 0), u16(z, 0), u16(z, 0), u16(z, 0), u32(z, 0), u32(z, 0);
+  z += name;
+  uint32_t cdSize = uint32_t(z.size()) - cd;
+  u32(z, 0x06054b50), u16(z, 0), u16(z, 0), u16(z, 1), u16(z, 1), u32(z, cdSize), u32(z, cd), u16(z, 0);
+  return z;
+}
+
+static void testWebMedia() {
+  using namespace media;
+  // Addresses.
+  MediaUrl u = classifyUrl("  https://www.youtube.com/watch?v=jNQXAC9IVRw&t=10s ");
+  CHECK(u.kind == UrlKind::Page && u.youtubeId == "jNQXAC9IVRw" && u.url.find(' ') == std::string::npos);
+  CHECK(classifyUrl("youtu.be/jNQXAC9IVRw?si=abc").youtubeId == "jNQXAC9IVRw");
+  CHECK(classifyUrl("youtu.be/jNQXAC9IVRw").url == "https://youtu.be/jNQXAC9IVRw");
+  CHECK(classifyUrl("https://m.youtube.com/shorts/aaaaaaaaaaa").youtubeId == "aaaaaaaaaaa");
+  CHECK(classifyUrl("https://music.youtube.com/watch?list=x&v=bbbbbbbbbbb").youtubeId == "bbbbbbbbbbb");
+  CHECK(classifyUrl("https://www.youtube.com/@somechannel").youtubeId.empty());
+  CHECK(classifyUrl("https://www.youtube.com/watch?v=short").youtubeId.empty());
+  MediaUrl f = classifyUrl("http://192.168.1.5:8000/films/Clip.MKV?token=1");
+  CHECK(f.kind == UrlKind::File && f.ext == "mkv");
+  CHECK(classifyUrl("https://cdn.example.com/live/index.m3u8").kind == UrlKind::Manifest);
+  CHECK(classifyUrl("https://vimeo.com/76979871").kind == UrlKind::Page);
+  CHECK(!classifyUrl("").valid() && !classifyUrl("hello").valid() && !classifyUrl("ftp://x.org/a.mp4").valid());
+  CHECK(!classifyUrl("https://exa mple.com/a").valid() && !classifyUrl("file:///etc/passwd").valid());
+  // Ids.
+  CHECK(webItemId("Youtube", "jNQXAC9IVRw") == "yt:jNQXAC9IVRw" && webItemId("Vimeo", "7") == "web:vimeo:7");
+  std::string d1 = directItemId("https://a.example/x.mp4");
+  CHECK(d1 == directItemId("https://a.example/x.mp4") && d1 != directItemId("https://a.example/y.mp4"));
+  CHECK(d1.rfind("web:url:", 0) == 0 && d1.size() == 24);
+  CHECK(isWebId("yt:x") && isWebId(d1) && !isWebId("0a1b2c") && !isWebId("tmdb:movie:1"));
+
+  // Versions and sums.
+  CHECK(tools::parseYtdlpVersion("2026.12.06\n") == "2026.12.06");
+  CHECK(tools::parseYtdlpVersion("Traceback (most recent call last):").empty());
+  CHECK(tools::parseDenoVersion("deno 2.9.8 (stable, release, aarch64-unknown-linux-gnu)\nv8 15.0\n") == "2.9.8");
+  CHECK(tools::parseDenoVersion("bash: deno: not found").empty());
+  CHECK(tools::versionAtLeast("2.10.0", "2.3.0") && tools::versionAtLeast("2.3", "2.3.0"));
+  CHECK(!tools::versionAtLeast("2.2.12", "2.3.0") && !tools::versionAtLeast("1.46.3", "2.3.0"));
+  CHECK(tools::ytdlpAsset("aarch64") == "yt-dlp_linux_aarch64" && tools::ytdlpAsset("x86_64") == "yt-dlp_linux");
+  CHECK(tools::denoAsset("aarch64") == "deno-aarch64-unknown-linux-gnu.zip");
+  std::string h(64, 'a');
+  std::string sums = "1111111111111111111111111111111111111111111111111111111111111111  yt-dlp\n" + h +
+                     "  yt-dlp_linux_aarch64\n" + std::string(64, 'B') + " *deno\n";
+  CHECK(tools::sumFor(sums, "yt-dlp_linux_aarch64") == h && tools::sumFor(sums, "yt-dlp_linux").empty());
+  CHECK(tools::sumFor(sums, "deno") == std::string(64, 'b'));
+  CHECK(tools::sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  CHECK(tools::sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  std::string big(1000003, 'x');
+  tools::Sha256 inPieces;
+  inPieces.add(big.data(), 70);
+  inPieces.add(big.data() + 70, big.size() - 70);
+  CHECK(inPieces.hex() == tools::sha256(big));
+  std::string payload;
+  for (int i = 0; i < 200000; ++i) payload += char('a' + i % 23);
+  std::string zip = makeZip("deno", payload), out;
+  CHECK(tools::unzipFile(zip, "deno", out) && out == payload);
+  CHECK(!tools::unzipFile(zip, "other", out) && !tools::unzipFile("not a zip", "deno", out));
+  {
+    std::string dir = tempDir("matinee-test-path");
+    std::string bin = dir + "/b/yt-dlp";
+    std::filesystem::create_directories(dir + "/b");
+    std::ofstream(bin) << "#!/bin/sh\n";
+    ::chmod(bin.c_str(), 0755);
+    std::ofstream(dir + "/yt-dlp") << "not executable";
+    CHECK(tools::findOnPath("yt-dlp", dir + ":" + dir + "/b") == bin);
+    CHECK(tools::findOnPath("yt-dlp", dir).empty());
+    std::filesystem::remove_all(dir);
+  }
+
+  // yt-dlp command lines: argument vectors, the address after "--".
+  std::vector<std::string> base = {"/data/tools/yt-dlp", "--ignore-config"};
+  auto args = ytdlp::resolveArgs(base, "https://youtu.be/jNQXAC9IVRw", 720);
+  CHECK(args.size() >= 5 && args[0] == "/data/tools/yt-dlp" && args[args.size() - 2] == "--" &&
+        args.back() == "https://youtu.be/jNQXAC9IVRw");
+  CHECK(std::find(args.begin(), args.end(), "-J") != args.end() &&
+        std::find(args.begin(), args.end(), "--no-playlist") != args.end());
+  std::string spec = ytdlp::formatSpec(720);
+  CHECK(spec.rfind("bv[height<=720][vcodec^=avc1]", 0) == 0 && spec.find("+ba[acodec^=mp4a]") != std::string::npos);
+  CHECK(spec.size() > 2 && spec.substr(spec.size() - 2) == "/b");
+  auto dl = ytdlp::downloadArgs(base, "/v/x/info.json", "137", "/v/x/media.mp4");
+  auto after = [&](const char* opt) {
+    auto it = std::find(dl.begin(), dl.end(), opt);
+    return it != dl.end() && it + 1 != dl.end() ? *(it + 1) : std::string();
+  };
+  CHECK(after("--load-info-json") == "/v/x/info.json" && after("-f") == "137" && after("-o") == "/v/x/media.mp4");
+  CHECK(after("--progress-template").rfind("download:MTP ", 0) == 0);
+
+  // yt-dlp's JSON.
+  std::string info = R"({"_type":"video","id":"jNQXAC9IVRw","extractor_key":"Youtube","title":"Me at the zoo",
+    "channel":"jawed","channel_id":"UC4QobU6STFB0P71PMvOGN5A","duration":19,"upload_date":"20050424",
+    "webpage_url":"https://www.youtube.com/watch?v=jNQXAC9IVRw","description":"elephants",
+    "thumbnail":"https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg?sqp=x",
+    "requested_formats":[
+      {"format_id":"133","vcodec":"avc1.4D400C","acodec":"none","ext":"mp4","url":"https://v/1","filesize":433081,
+       "http_headers":{"User-Agent":"UA","Accept":"*/*"}},
+      {"format_id":"140","vcodec":"none","acodec":"mp4a.40.2","ext":"m4a","url":"https://a/1","filesize_approx":309288}]})";
+  WebVideo v;
+  CHECK(ytdlp::parseInfo(info, v));
+  CHECK(v.item.id == "yt:jNQXAC9IVRw" && v.item.kind == ItemKind::Video && v.item.name == "Me at the zoo");
+  CHECK(v.item.channel == "jawed" && v.item.runtime == 19 && v.item.year == 2005 && v.item.premiereDate == "2005-04-24");
+  CHECK(v.item.thumb.itemId == "web" && v.item.thumb.tag == "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg");
+  CHECK(v.videoUrl == "https://v/1" && v.audioUrl == "https://a/1" && v.videoFormat == "133" && v.audioExt == "m4a");
+  CHECK(v.size == 433081 + 309288 && v.headers.size() == 2 && isPlayable(v.item));
+  WebVideo one;
+  CHECK(ytdlp::parseInfo(R"({"id":"7","extractor_key":"Vimeo","title":"T","url":"https://cdn/7.mp4",
+    "format_id":"hls-1080","ext":"mp4"})", one));
+  CHECK(one.item.id == "web:vimeo:7" && one.videoUrl == "https://cdn/7.mp4" && one.audioUrl.empty());
+  CHECK(!ytdlp::parseInfo(R"({"_type":"playlist","id":"PL1","entries":[]})", one));
+  CHECK(!ytdlp::parseInfo("not json", one));
+  int64_t done = 0, total = 0;
+  double rate = 0;
+  CHECK(ytdlp::parseProgress("MTP 1024 4096 NA 512.5", done, total, rate) && done == 1024 && total == 4096 &&
+        rate == 512.5);
+  CHECK(ytdlp::parseProgress("MTP 10 NA 900.0 NA", done, total, rate) && total == 900 && rate == 0);
+  CHECK(!ytdlp::parseProgress("[download] 50%", done, total, rate));
+  std::string msg;
+  CHECK(!ytdlp::retryable("ERROR: [youtube] x: Private video. Sign in if you've been granted access", msg));
+  CHECK(!ytdlp::retryable("ERROR: [youtube] x: Sign in to confirm your age.", msg));
+  CHECK(ytdlp::retryable("ERROR: [youtube] x: Sign in to confirm you're not a bot.", msg));
+  CHECK(ytdlp::retryable("ERROR: unable to download video data: <urlopen error timed out>", msg));
+
+  // The subprocess runner: arguments are not run through a shell.
+  ProcessResult pr = runProcess({"/bin/sh", "-c", "echo \"$0\"; echo oops >&2; exit 3", "a b;$(x)"});
+  CHECK(pr.started && pr.exitCode == 3 && pr.out == "a b;$(x)\n" && pr.err == "oops\n" && !pr.ok());
+  std::vector<std::string> lines;
+  ProcessOptions po;
+  po.onLine = [&](const std::string& l) { lines.push_back(l); };
+  CHECK(runProcess({"/bin/sh", "-c", "printf 'one\\ntwo\\rthree'"}, po).ok() && lines.size() == 3 &&
+        lines[2] == "three");
+  ProcessOptions slow;
+  slow.timeoutMs = 200;
+  auto t0 = std::chrono::steady_clock::now();
+  ProcessResult tr = runProcess({"/bin/sh", "-c", "sleep 5 & wait"}, slow);
+  CHECK(tr.timedOut && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+  CHECK(!runProcess({"/nonexistent/yt-dlp", "--version"}).started);
+}
+
+// Version 3 stores gain the source columns; web rows keep theirs.
+static void testWebStore() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-webstore");
+  std::string path = dir + "/meta.db";
+  sqlite3* db = nullptr;
+  sqlite3_open(path.c_str(), &db);
+  sqlite3_exec(db,
+               "CREATE TABLE entries(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);"
+               "CREATE TABLE downloads(item_id TEXT PRIMARY KEY, kind INTEGER NOT NULL, series_id TEXT NOT NULL "
+               "DEFAULT '', season_id TEXT NOT NULL DEFAULT '', state INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '',"
+               " volume TEXT NOT NULL, folder TEXT NOT NULL DEFAULT '', file TEXT NOT NULL DEFAULT '',"
+               " bytes_total INTEGER NOT NULL DEFAULT 0, bytes_done INTEGER NOT NULL DEFAULT 0,"
+               " bytes_synced INTEGER NOT NULL DEFAULT 0, extra_bytes INTEGER NOT NULL DEFAULT 0,"
+               " added INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, item TEXT NOT NULL DEFAULT '',"
+               " files TEXT NOT NULL DEFAULT '');"
+               "CREATE TABLE offline_items(id TEXT PRIMARY KEY, item TEXT NOT NULL);"
+               "CREATE TABLE user_state(item_id TEXT PRIMARY KEY, position REAL NOT NULL, played INTEGER NOT NULL,"
+               " updated INTEGER NOT NULL, dirty INTEGER NOT NULL);"
+               "CREATE TABLE track_prefs(scope TEXT PRIMARY KEY, audio TEXT NOT NULL DEFAULT '',"
+               " subtitles TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL);"
+               "INSERT INTO downloads(item_id, kind, state, volume, added) VALUES('m1', 1, 4, 'internal', 5);"
+               "PRAGMA user_version=3;",
+               nullptr, nullptr, nullptr);
+  sqlite3_close(db);
+  CacheStore store;
+  CHECK(store.open(path));
+  auto rows = offline_store::loadDownloads(store);
+  CHECK(rows.size() == 1 && rows[0].itemId == "m1" && rows[0].source.empty() && rows[0].state == DownloadState::Done);
+  DownloadRow r;
+  r.itemId = "yt:jNQXAC9IVRw";
+  r.kind = ItemKind::Video;
+  r.volume = "internal";
+  r.source = "ytdlp";
+  r.sourceUrl = "https://youtu.be/jNQXAC9IVRw";
+  r.item.channel = "jawed";
+  r.item.webUrl = r.sourceUrl;
+  r.files.audioFile = "audio.m4a";
+  offline_store::saveDownload(store, r);
+  rows = offline_store::loadDownloads(store);
+  CHECK(rows.size() == 2 && rows[1].source == "ytdlp" && rows[1].sourceUrl == r.sourceUrl);
+  CHECK(rows.size() == 2 && rows[1].item.channel == "jawed" && rows[1].files.audioFile == "audio.m4a");
+  // Progress on web videos stays on the device: never dirty.
+  LocalStates states(&store);
+  states.save("yt:jNQXAC9IVRw", 30, false);
+  states.save("m1", 30, false);
+  auto dirty = states.dirty();
+  CHECK(dirty.size() == 1 && dirty[0].itemId == "m1");
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// A media file by its address downloads with no Jellyfin server.
+static void testDirectDownload() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-direct");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  FakeMedia t;
+  t.blob.assign(300000, 'v');
+  Item it;
+  it.webUrl = "http://files.example/stream/clip.mp4";
+  it.id = directItemId(it.webUrl);
+  it.kind = ItemKind::Video;
+  it.name = "clip.mp4";
+  {
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
+    dm.add(it);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(dm.info(it).state == DownloadState::Queued);  // web not allowed yet
+    dm.setWebAllowed(true);
+    for (int i = 0; i < 1500 && dm.info(it).state != DownloadState::Done; ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Playable p;
+    CHECK(dm.info(it).state == DownloadState::Done && dm.localPlayable(it.id, p));
+    CHECK(readFile(p.url) == t.blob && p.url.size() > 9 && p.url.substr(p.url.size() - 9) == "media.mp4");
+    CHECK(p.audioUrl.empty());
+  }
+  auto rows = offline_store::loadDownloads(store);
+  CHECK(rows.size() == 1 && rows[0].source == "direct" && rows[0].sourceUrl == it.webUrl);
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -1235,6 +1492,9 @@ int main() {
   testSearchMerge();
   testTracks();
   testBrowserStack();
+  testWebMedia();
+  testWebStore();
+  testDirectDownload();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

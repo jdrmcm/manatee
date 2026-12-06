@@ -542,6 +542,15 @@ bool DesktopFrontend::startApp(const ResumeState& resume) {
   AppOptions o = opts_.app;
   o.resume = resume;
   if (resume.valid()) o.media.clear();
+  if (!opts_.headless)
+    o.clipboard = [] {
+      char* t = SDL_GetClipboardText();
+      std::string s = t ? t : "";
+      SDL_free(t);
+      return s;
+    };
+  else if (const char* clip = std::getenv("MATINEE_CLIPBOARD"))
+    o.clipboard = [text = std::string(clip)] { return text; };  // scripted runs
   auto proc = opts_.headless ? EglContext::getProc : [](const char* n) {
     return reinterpret_cast<void*>(SDL_GL_GetProcAddress(n));
   };

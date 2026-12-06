@@ -11,10 +11,11 @@ src/
   browse/               the library browser: screens, cards, navigation
   media/                repository interface, Jellyfin client, Seerr client,
                         local store, image loader, playback reporting,
-                        downloads, offline library, progress sync (no GL,
-                        no UI)
+                        downloads, offline library, progress sync, media
+                        addresses and yt-dlp (no GL, no UI)
   net/                  HTTP over libcurl
-  core/                 math, settings file, XDG paths, logging, task pools
+  core/                 math, settings file, XDG paths, logging, task pools,
+                        subprocesses
   gfx/                  GL loader, shaders, 2D painter, fonts, scene renderer,
                         texture cache
   ui/                   UI tree, layout, widgets, virtual lists, text layout,
@@ -35,7 +36,8 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
                         stabiliser, input and playback rules, track choice,
-                        page stack
+                        page stack, media addresses, yt-dlp and Deno
+                        handling, subprocesses
 tools/                  test clip generator, fake Jellyfin and Seerr
                         servers, network shim for offline tests, CJK font
                         subset, aarch64 cross build
@@ -46,7 +48,7 @@ NOTICE                  the Apache-2.0 method adapted in video/q10c/
 
 Two static libraries split the code: `matinee_media` (core, net, media) has
 no GL, OpenXR or UI include and links only libcurl, SQLite, nlohmann-json,
-libjpeg-turbo, libwebp and libpng, so another front end can reuse it.
+libjpeg-turbo, libwebp, libpng and zlib, so another front end can reuse it.
 `matinee_core` adds graphics, UI, video and the app.
 
 ## Frame flow
@@ -450,10 +452,11 @@ for any one show.
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
 | Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find), then a Quick Connect code and polling |
-| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, the queue with progress, downloaded movies and shows by size; a show opens its own list by season |
+| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season |
 | Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find |
+| Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state: a check when played, a count of unplayed episodes on shows, a
@@ -685,9 +688,10 @@ stays valid when the mode changes.
 
 ### Storage
 
-The local store (`meta.db`) is at schema version 3. Version 1 stores (the
+The local store (`meta.db`) is at schema version 4. Version 1 stores (the
 cache) open and gain the tables below; the cache rows stay. Version 3
-added `track_prefs`.
+added `track_prefs`; version 4 added `source` and `source_url` to
+`downloads` for videos by address (see youtube.md).
 
 | Table | Rows |
 |---|---|
@@ -899,6 +903,17 @@ second removes. On a show it opens a list: the selected season, the whole
 show, the focused episode, and Manage downloads. Remove buttons in the
 downloads view work the same way; the question lapses after 4 s or when
 focus leaves.
+
+## Videos by address and YouTube
+
+Paste media URL on the Downloads tab plays or downloads a video by its
+address: a media file directly, a page (YouTube and the other sites
+yt-dlp reads) through yt-dlp, which the app runs as a subprocess and keeps
+up to date on its own, with Deno for YouTube's player challenges. Such
+videos get ids of their own (`yt:`, `web:`), never reach Jellyfin, and
+download into the same store and volumes as library items. The design,
+including the planned YouTube section, sign-in and the cast target, is in
+[youtube.md](youtube.md).
 
 ## Seerr
 

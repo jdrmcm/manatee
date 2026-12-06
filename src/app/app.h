@@ -55,6 +55,8 @@ struct AppOptions {
   bool offline = false;       // never touch the network (downloads only)
   bool showControlsAtStart = true;
   ResumeState resume;         // reopen this, paused
+  // Text on the system clipboard (desktop); unset where there is none.
+  std::function<std::string()> clipboard;
 };
 
 class App : public browse::BrowserHost {
@@ -150,6 +152,8 @@ class App : public browse::BrowserHost {
   void scriptDownload(const std::string& id);
   // Scripts: no download queued or running.
   bool downloadsIdle() const;
+  // Scripts: look up an address and play or download it (prints a URL line).
+  void scriptUrl(const std::string& url, bool download);
   media::LibraryRepository* library() { return repo_.get(); }
   // Scripts in XR: the screen's pose (runtime space) and size.
   Pose scriptScreenPose() const { return {geom_.pose.position + offset_, geom_.pose.orientation}; }
@@ -173,6 +177,8 @@ class App : public browse::BrowserHost {
   Addresses addresses() const override;
   uint64_t addressesVersion() const override { return addressesVersion_; }
   void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) override;
+  media::MediaTools* mediaTools() override { return tools_.get(); }
+  std::string clipboardText() override { return opts_.clipboard ? opts_.clipboard() : std::string(); }
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -292,6 +298,7 @@ class App : public browse::BrowserHost {
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<media::SystemVolumes> volumeSource_;
   std::unique_ptr<media::VolumeList> volumes_;
+  std::unique_ptr<media::MediaTools> tools_;  // before repo_: the repository uses it
   std::unique_ptr<media::LibraryRepository> repo_;
   net::BlockedTransport* blocked_ = nullptr;  // --offline
   std::unique_ptr<browse::Browser> browser_;

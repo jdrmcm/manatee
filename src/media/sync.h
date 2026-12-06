@@ -52,7 +52,7 @@ class LocalStates {
   explicit LocalStates(CacheStore* store);
 
   bool get(const std::string& itemId, LocalState& out) const;
-  // Saves now (durable) and marks dirty.
+  // Saves now (durable) and marks dirty (web videos stay clean).
   void save(const std::string& itemId, double position, bool played);
   std::vector<LocalState> dirty() const;
   void markSynced(const std::string& itemId, int64_t updated);

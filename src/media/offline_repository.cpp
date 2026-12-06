@@ -5,6 +5,8 @@
 #include <map>
 #include <set>
 
+#include "media/media_url.h"
+
 namespace mt::media {
 
 namespace {
@@ -36,6 +38,8 @@ Library build(const DownloadManager& dl, const LocalStates& states) {
   for (auto& m : dl.meta()) meta[m.id] = m;
   for (auto& e : dl.entries()) {
     if (e.state != DownloadState::Done && e.state != DownloadState::Unavailable) continue;
+    // Web videos list in the downloads view only, not with the library.
+    if (isWebId(e.item.id)) continue;
     Item it = e.item;
     states.apply(it, false);
     LocalState ls;

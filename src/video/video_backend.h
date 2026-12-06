@@ -63,6 +63,9 @@ struct LoadOptions {
     bool select = false;
   };
   std::vector<Subtitle> subtitles;
+  // Sound from a separate stream or file (YouTube's picture and sound come
+  // apart), opened alongside as an external audio track.
+  std::string audioFile;
   // Embedded subtitle language to prefer ("eng"), or subtitles off.
   std::string subtitleLanguage;
   bool subtitlesOff = false;

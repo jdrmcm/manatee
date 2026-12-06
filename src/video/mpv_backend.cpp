@@ -272,6 +272,16 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   node.u.list = &list;
   if (mpv_set_property_async(d_->mpv, 0, "http-header-fields", MPV_FORMAT_NODE, &node) < 0)
     LOGW("mpv rejected the stream headers");
+  // A list option: set as a node list, since a URL has colons.
+  mpv_node audioItem;
+  audioItem.format = MPV_FORMAT_STRING;
+  audioItem.u.string = const_cast<char*>(extra.audioFile.c_str());
+  mpv_node_list audioList{extra.audioFile.empty() ? 0 : 1, &audioItem, nullptr};
+  mpv_node audioNode;
+  audioNode.format = MPV_FORMAT_NODE_ARRAY;
+  audioNode.u.list = &audioList;
+  if (mpv_set_property_async(d_->mpv, 0, "audio-files", MPV_FORMAT_NODE, &audioNode) < 0)
+    LOGW("mpv rejected the audio file");
   d_->pendingSubs = extra.subtitles;
   d_->pickTracks = extra.pickTracks;
   d_->videoKey.clear();

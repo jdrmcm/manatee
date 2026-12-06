@@ -98,6 +98,14 @@ class Repository {
   // loss). Cheap; call every few seconds.
   virtual void savePosition(const Playable& p, double position) {}
 
+  // ---- Videos by address (a pasted URL; later YouTube). Items get web
+  // ids (media/media_url.h); play them with playable() and download them
+  // with download() like any other item.
+
+  // Makes an item from a typed or pasted address: a media file at once,
+  // a page through yt-dlp (title, channel, length, thumbnail).
+  virtual void lookupUrl(const std::string& text, Callback<Item> cb) {}
+
   // ---- Audio and subtitle choice (media/tracks.h), kept on this device
   // per server. `scope` comes from libraryScope() or ownScope().
   virtual TrackPrefs trackPrefs(const std::string& scope) const { return {}; }
