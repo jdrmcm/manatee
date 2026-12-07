@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "core/process.h"
 #include "media/downloads.h"
 #include "media/media_tools.h"
 #include "media/model.h"
@@ -69,6 +70,13 @@ int64_t overallTotal(int64_t expected, int64_t before, int64_t done, int64_t par
 // From yt-dlp's error output: a short message for the UI and whether
 // trying again later can help.
 bool retryable(const std::string& err, std::string& message);
+// The error says the video needs a signed-in account: an age check,
+// members only, or private. A bot check does not count.
+bool needsAccount(const std::string& err);
+// --cookies-from-browser for Firefox. SteamOS desktop mode installs
+// Firefox from Flathub, so its profile folder under `home`/.var/app is
+// named when it exists; otherwise yt-dlp looks in its usual places.
+std::vector<std::string> cookiesArgs(const std::string& home);
 
 }  // namespace ytdlp
 
@@ -83,6 +91,10 @@ class YtdlpSource : public WebSource {
   Result fetch(Job& job, std::string& error) override;
 
  private:
+  // Runs a resolve; with the cookies fallback on and an account error,
+  // once more with Firefox's cookies (`usedCookies` then set).
+  ProcessResult runResolve(const std::vector<std::string>& base, const std::string& url, int height,
+                           const std::shared_ptr<std::atomic<bool>>& cancel, bool& usedCookies);
   MediaTools* tools_;
 };
 

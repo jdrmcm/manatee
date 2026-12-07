@@ -304,7 +304,12 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   // they can be updated on their own.
   tools_ = std::make_unique<media::MediaTools>(dataRoot_ + "/tools", transport_.get(), !opts.offline);
   tools_->onChange = [this] { mainQueue_.post([] {}); };
+  tools_->setCookiesFallback(config_.getBool("youtube.cookies", false));
   tools_->refresh();
+  // The YouTube account outlives the library store: it belongs to the app.
+  youtubeAuth_ = std::make_unique<media::YoutubeAuth>(dir + "/youtube.json", transport_.get(), !opts.offline);
+  youtubeAuth_->onChange = [this] { mainQueue_.post([] {}); };
+  youtubeAuth_->loadAccountInfo();
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -355,6 +360,7 @@ void App::shutdown() {
   browser_.reset();
   if (comments_) comments_->close();
   repo_.reset();
+  youtubeAuth_.reset();
   tools_.reset();
   if (blocked_) LOGI("OFFLINE network requests refused: %d", blocked_->refused());
   textures_.reset();
@@ -519,7 +525,17 @@ App::Prefs App::prefs() const {
   media::background::Settings bg = media::background::loadSettings(config_);
   p.backgroundDownloads = bg.enabled;
   p.finishOnCharger = bg.charger;
+  p.youtubeCookies = tools_ && tools_->cookiesFallback();
   return p;
+}
+
+void App::setYoutubeCookies(bool on) {
+  if (!tools_ || tools_->cookiesFallback() == on) return;
+  tools_->setCookiesFallback(on);
+  config_.setBool("youtube.cookies", on);
+  configDirty_ = true;
+  ++prefsVersion_;
+  LOGI("youtube: Firefox cookies for blocked videos %s", on ? "on" : "off");
 }
 
 void App::setBackgroundDownloads(bool on) {
@@ -760,6 +776,7 @@ void App::openRepository(const media::Session& s, const std::string& key) {
   o.session = s;
   o.networkAllowed = !opts_.offline;
   o.tools = tools_.get();
+  o.youtubeAuth = youtubeAuth_.get();
   o.artDir = dir + "/offline-art";
   o.folderPrefix = k;
   o.volume = config_.getString("downloads.volume", media::VolumeList::kInternal);

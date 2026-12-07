@@ -1,0 +1,60 @@
+{
+ "responseContext": {
+  "visitorData": "CgtUVl9WSVNJVE9S"
+ },
+ "contents": [
+  {
+   "accountSectionListRenderer": {
+    "contents": [
+     {
+      "accountItemSectionRenderer": {
+       "contents": [
+        {
+         "accountItem": {
+          "accountName": {
+           "simpleText": "Test Viewer"
+          },
+          "accountPhoto": {
+           "thumbnails": [
+            {
+             "url": "https://yt3.ggpht.com/test-photo=s88",
+             "width": 88,
+             "height": 88
+            },
+            {
+             "url": "https://yt3.ggpht.com/test-photo=s176",
+             "width": 176,
+             "height": 176
+            }
+           ]
+          },
+          "isSelected": true,
+          "isDisabled": false,
+          "hasChannel": true,
+          "channelHandle": {
+           "simpleText": "@testviewer"
+          },
+          "accountByline": {
+           "simpleText": "viewer@example.com"
+          }
+         }
+        },
+        {
+         "accountItem": {
+          "accountName": {
+           "simpleText": "Brand Channel"
+          },
+          "isSelected": false,
+          "channelHandle": {
+           "simpleText": "@brand"
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

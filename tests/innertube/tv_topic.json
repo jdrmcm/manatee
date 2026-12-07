@@ -1,0 +1,534 @@
+{
+ "responseContext": {
+  "visitorData": "CgtUVl9WSVNJVE9S"
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "sectionListRenderer": {
+       "contents": [
+        {
+         "shelfRenderer": {
+          "title": {
+           "runs": [
+            {
+             "text": "Top 20 music videos in your region"
+            }
+           ]
+          },
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "//www.gstatic.com/ytlr/img/thumbnail-music-top-charts-en-720p.png",
+                    "width": 235,
+                    "height": 186
+                   },
+                   {
+                    "url": "//www.gstatic.com/ytlr/img/thumbnail-music-top-charts-en-1080p.png",
+                    "width": 470,
+                    "height": 372
+                   },
+                   {
+                    "url": "//www.gstatic.com/ytlr/img/thumbnail-music-top-charts-en-4k.png",
+                    "width": 704,
+                    "height": 558
+                   }
+                  ]
+                 },
+                 "style": "TILE_HEADER_STYLE_PADDED_LEFT_ALIGNED",
+                 "backgroundColor": "rgb(15, 15, 15)"
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "style": "TILE_METADATA_STYLE_MUSIC_ELEVATED",
+                 "actions": [
+                  {
+                   "buttonRenderer": {
+                    "style": "STYLE_DEFAULT",
+                    "size": "SIZE_DEFAULT",
+                    "text": {
+                     "simpleText": "Play all"
+                    },
+                    "icon": {
+                     "iconType": "PLAYING"
+                    },
+                    "command": {
+                     "watchEndpoint": {
+                      "videoId": "aAkMkVFwAoo",
+                      "playlistId": "PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc"
+                     }
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "aAkMkVFwAoo",
+                 "playlistId": "PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc"
+                }
+               },
+               "contentId": "PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc",
+               "contentType": "TILE_CONTENT_TYPE_PLAYLIST",
+               "styling": {
+                "arrangement": "TILE_ARRANGEMENT_VERTICAL",
+                "headerAspectRatio": "TILE_HEADER_ASPECT_RATIO_WIDESCREEN"
+               }
+              }
+             },
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_HERO",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/aAkMkVFwAoo/hqdefault.jpg?sqp=-oaymwEVCMACELQBSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAwIYalkGK9HDg7LKFioCAYz2dUBw",
+                    "width": 320,
+                    "height": 180
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "tileMetadataRenderer": {
+                    "title": {
+                     "simpleText": "All I Want for Christmas Is You (Make My Wish Come True Edition)"
+                    },
+                    "lines": [
+                     {
+                      "lineRenderer": {
+                       "items": [
+                        {
+                         "lineItemRenderer": {
+                          "text": {
+                           "simpleText": "Mariah Carey"
+                          }
+                         }
+                        },
+                        {
+                         "lineItemRenderer": {
+                          "text": {
+                           "simpleText": "•"
+                          }
+                         }
+                        },
+                        {
+                         "lineItemRenderer": {
+                          "text": {
+                           "simpleText": "1B views"
+                          }
+                         }
+                        },
+                        {
+                         "lineItemRenderer": {
+                          "text": {
+                           "simpleText": "•"
+                          }
+                         }
+                        },
+                        {
+                         "lineItemRenderer": {
+                          "text": {
+                           "simpleText": "6 years ago"
+                          }
+                         }
+                        }
+                       ]
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "4:03"
+                    },
+                    "style": "DEFAULT",
+                    "icon": {
+                     "iconType": "AUDIO"
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "aAkMkVFwAoo",
+                 "playlistId": "PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc",
+                 "params": "wAEBuAUB",
+                 "playerParams": "oAcB"
+                }
+               },
+               "contentId": "aAkMkVFwAoo",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO"
+              }
+             }
+            ],
+            "continuations": [
+             {
+              "nextContinuationData": {
+               "continuation": "TV_SHELF_MORE"
+              }
+             }
+            ]
+           }
+          }
+         }
+        },
+        {
+         "shelfRenderer": {
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_SQUARE",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://yt3.googleusercontent.com/-Lzd2S8vgDoYuLnU8iJR0FXI8qvkb9jZosS4G4ZdgGncx2wb_1RiQRXczEHhWH6G2Txzs_NVng=s192",
+                    "width": 192,
+                    "height": 192
+                   },
+                   {
+                    "url": "https://yt3.googleusercontent.com/-Lzd2S8vgDoYuLnU8iJR0FXI8qvkb9jZosS4G4ZdgGncx2wb_1RiQRXczEHhWH6G2Txzs_NVng=s288",
+                    "width": 288,
+                    "height": 288
+                   },
+                   {
+                    "url": "https://yt3.googleusercontent.com/-Lzd2S8vgDoYuLnU8iJR0FXI8qvkb9jZosS4G4ZdgGncx2wb_1RiQRXczEHhWH6G2Txzs_NVng=s384",
+                    "width": 384,
+                    "height": 384
+                   },
+                   {
+                    "url": "https://yt3.googleusercontent.com/-Lzd2S8vgDoYuLnU8iJR0FXI8qvkb9jZosS4G4ZdgGncx2wb_1RiQRXczEHhWH6G2Txzs_NVng=s576",
+                    "width": 576,
+                    "height": 576
+                   },
+                   {
+                    "url": "https://yt3.googleusercontent.com/-Lzd2S8vgDoYuLnU8iJR0FXI8qvkb9jZosS4G4ZdgGncx2wb_1RiQRXczEHhWH6G2Txzs_NVng=s1200",
+                    "width": 1200,
+                    "height": 1200
+                   }
+                  ]
+                 }
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Top 100 Live Performances - United States"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "runs": [
+                         {
+                          "text": "YouTube Music Global Charts",
+                          "navigationEndpoint": {
+                           "browseEndpoint": {
+                            "browseId": "UCrKZcyOJVWnJ60zM1XWllNw"
+                           }
+                          }
+                         }
+                        ]
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "Chart • 100 songs"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "browseEndpoint": {
+                 "browseId": "VLPL4fGSI1pDJn4yCNzulPkUbxgr4pl0gmI-",
+                 "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                   "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                  }
+                 },
+                 "pageAnimation": {
+                  "preloadPageConfig": {
+                   "backgroundScrimConfig": {
+                    "scrimStyle": "SCRIM_STYLE_DEFAULT"
+                   }
+                  }
+                 }
+                }
+               },
+               "contentId": "PL4fGSI1pDJn4yCNzulPkUbxgr4pl0gmI-",
+               "contentType": "TILE_CONTENT_TYPE_PLAYLIST"
+              }
+             },
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/DJ4v8fUcTvA/hqdefault.jpg?sqp=-oaymwEVCMACELQBSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAxHsoCSM9vICMDrPODS6Juv8dYCw",
+                    "width": 320,
+                    "height": 180
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "2:56"
+                    },
+                    "style": "DEFAULT",
+                    "icon": {
+                     "iconType": "AUDIO"
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Christmas Came Early (Visualizer)"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "LISA"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "badge": {
+                        "metadataBadgeRenderer": {
+                         "style": "BADGE_STYLE_TYPE_SIMPLE",
+                         "label": "4K"
+                        }
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "6.3M views"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "•"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "3 days ago"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "DJ4v8fUcTvA",
+                 "playlistId": "RDDJ4v8fUcTvA",
+                 "params": "wAEBuAUB",
+                 "playerParams": "oAcB"
+                }
+               },
+               "contentId": "DJ4v8fUcTvA",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO"
+              }
+             },
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/TtIBLF0K6gM/hqdefault.jpg?sqp=-oaymwEvCMACELQBSFDyq4qpAyEVAACIQhgB8AEB-AH-CYAC0AWKAgwIABABGDMgVSh_MA8=&rs=AOn4CLCG-ZT-2xdCzohO44iJBFTYvRxggg",
+                    "width": 320,
+                    "height": 180
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "4:32"
+                    },
+                    "style": "DEFAULT",
+                    "icon": {
+                     "iconType": "AUDIO"
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Raul Beltran - Traviezoz De La Zierra - El Carrito De Las Nieves - (Video Musical)"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "Raúl Beltran"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "badge": {
+                        "metadataBadgeRenderer": {
+                         "style": "BADGE_STYLE_TYPE_SIMPLE",
+                         "label": "4K"
+                        }
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "566K views"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "•"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "12 days ago"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "TtIBLF0K6gM",
+                 "playlistId": "RDTtIBLF0K6gM",
+                 "params": "wAEBuAUB",
+                 "playerParams": "oAcB"
+                }
+               },
+               "contentId": "TtIBLF0K6gM",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO"
+              }
+             }
+            ]
+           }
+          },
+          "headerRenderer": {
+           "shelfHeaderRenderer": {
+            "avatarLockup": {
+             "avatarLockupRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "New releases"
+                }
+               ]
+              },
+              "size": "AVATAR_LOCKUP_SIZE_SMALL"
+             }
+            }
+           }
+          }
+         }
+        }
+       ],
+       "continuations": [
+        {
+         "nextContinuationData": {
+          "continuation": "TV_SECTION_MORE"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -285,6 +285,28 @@ bool retryable(const std::string& err, std::string& message) {
   return true;
 }
 
+bool needsAccount(const std::string& err) {
+  auto has = [&](const char* s) { return err.find(s) != std::string::npos; };
+  return has("Sign in to confirm your age") || has("age-restricted") || has("inappropriate for some users") ||
+         has("members-only") || has("Join this channel") || has("channel's members") || has("Private video") ||
+         has("This video is private");
+}
+
+std::vector<std::string> cookiesArgs(const std::string& home) {
+  std::string spec = "firefox";
+  // Flathub's Firefox keeps its profiles in one of these (newer builds
+  // moved to the XDG layout).
+  for (const char* rel : {"/.var/app/org.mozilla.firefox/config/mozilla/firefox",
+                          "/.var/app/org.mozilla.firefox/.mozilla/firefox"}) {
+    std::error_code ec;
+    if (!home.empty() && std::filesystem::is_directory(home + rel, ec)) {
+      spec += ":" + home + rel;
+      break;
+    }
+  }
+  return {"--cookies-from-browser", spec};
+}
+
 }  // namespace ytdlp
 
 namespace {
@@ -300,6 +322,29 @@ std::string lastError(const std::string& err) {
 
 }  // namespace
 
+ProcessResult YtdlpSource::runResolve(const std::vector<std::string>& base, const std::string& url, int height,
+                                      const std::shared_ptr<std::atomic<bool>>& cancel, bool& usedCookies) {
+  ProcessOptions o;
+  o.timeoutMs = 90000;
+  o.cancel = cancel;
+  usedCookies = false;
+  ProcessResult r = runProcess(ytdlp::resolveArgs(base, url, height), o);
+  if (r.ok() || r.cancelled || !tools_->cookiesFallback() || !ytdlp::needsAccount(r.err)) return r;
+  // Only this video, only after the anonymous try failed for want of an
+  // account.
+  const char* home = std::getenv("HOME");
+  std::vector<std::string> withCookies = base;
+  for (auto& a : ytdlp::cookiesArgs(home ? home : "")) withCookies.push_back(a);
+  LOGI("yt-dlp: the video needs an account, trying again with Firefox's cookies");
+  ProcessResult again = runProcess(ytdlp::resolveArgs(withCookies, url, height), o);
+  if (!again.ok()) {
+    LOGW("yt-dlp: with cookies too: %s", lastError(again.err).c_str());
+    return again.cancelled ? again : r;
+  }
+  usedCookies = true;
+  return again;
+}
+
 bool YtdlpSource::resolve(const std::string& url, WebVideo& out, std::string& error,
                           const std::shared_ptr<std::atomic<bool>>& cancel) {
   std::vector<std::string> base = tools_->ytdlpCommand();
@@ -311,10 +356,8 @@ bool YtdlpSource::resolve(const std::string& url, WebVideo& out, std::string& er
     error = "Network is off";
     return false;
   }
-  ProcessOptions o;
-  o.timeoutMs = 90000;
-  o.cancel = cancel;
-  ProcessResult r = runProcess(ytdlp::resolveArgs(base, url, maxHeight), o);
+  bool cookies = false;
+  ProcessResult r = runResolve(base, url, maxHeight, cancel, cookies);
   if (!r.ok()) {
     if (r.cancelled) {
       error = "Stopped";
@@ -343,9 +386,6 @@ bool YtdlpSource::resolve(const std::string& url, WebVideo& out, std::string& er
 WebSource::Result YtdlpSource::fetch(Job& job, std::string& error) {
   DownloadRow& row = *job.row;
   WebVideo v;
-  ProcessOptions o;
-  o.timeoutMs = 90000;
-  o.cancel = job.cancel;
   std::vector<std::string> base = tools_->ytdlpCommand();
   if (base.empty()) {
     error = "yt-dlp is not installed";
@@ -353,8 +393,13 @@ WebSource::Result YtdlpSource::fetch(Job& job, std::string& error) {
   }
   // Fresh stream addresses for each try: the old ones expire.
   int height = ytdlp::rowHeight(row.source, maxHeight);
-  ProcessResult r = runProcess(ytdlp::resolveArgs(base, row.sourceUrl, height), o);
+  bool cookies = false;
+  ProcessResult r = runResolve(base, row.sourceUrl, height, job.cancel, cookies);
   if (r.cancelled) return Result::Stopped;
+  if (cookies) {
+    const char* home = std::getenv("HOME");
+    for (auto& a : ytdlp::cookiesArgs(home ? home : "")) base.push_back(a);
+  }
   if (!r.ok()) {
     bool again = ytdlp::retryable(r.err, error);
     LOGW("yt-dlp: resolve for download failed (%d): %s", r.exitCode, lastError(r.err).c_str());

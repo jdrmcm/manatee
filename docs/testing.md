@@ -47,7 +47,15 @@ list, a download's total from the chosen formats and one count across
 its two files, the total shown while a yt-dlp download runs, yt-dlp
 downloads one at a time with the pause between, and the YouTube
 repository against a fake InnerTube, online and offline, with comments
-kept with a download and read back offline. Background downloads: the
+kept with a download and read back offline. YouTube signed in: the TV
+layouts (`tests/innertube/tv_*.json`: home, subscriptions with their
+channels, a playlist and its next part, the playlist library, the older
+history grid, the account list), the OAuth bodies and answers, the whole
+TV code sign-in against a fake Google (approve, deny, expire, refresh,
+a refused token, a revoked grant, sign-out with revoke, the file's mode,
+the known client pair when the TV page fails), the account's rows on the
+tab and a 401 answered by a refresh, the QR encoder, and the Firefox
+cookies fallback's errors and profile folder. Background downloads: the
 settings and their defaults, the folders and store the service picks,
 queued rows counted from a store, charger detection from a fake
 `/sys/class/power_supply` (a controller's battery left out), the queue
@@ -118,7 +126,13 @@ Commands, separated by `;` or new lines:
 | `open-video ID`, `open-channel ID` | open a YouTube video's page (`yt:` optional) or a channel's (`UC...`, `ytc:` optional); `open yt:ID` works too |
 | `open-comments ID` | open a YouTube video's comments (two requests: the video's answer, then the first page; from the video page's Comments button it is one) |
 | `download-video ID [HEIGHT]` | download a YouTube video, picture no taller than HEIGHT (default 1080) |
-| `youtube` | print a `YOUTUBE` line: online, used before, number of YouTube downloads |
+| `youtube` | print a `YOUTUBE` line: online, used before, number of YouTube downloads, signed in to YouTube |
+| `youtube-sign-in` | open the YouTube sign-in page (it asks for a code at once) |
+| `youtube-sign-out` | sign out of YouTube (revokes the token in the background) |
+| `youtube-account` | print a `YTACCOUNT` line: signed in, name, handle, the notice after YouTube signed the account out |
+| `open-feed NAME` | open one of the account's feeds as a grid: `home`, `subscriptions`, `wl`, `playlists`, `history` |
+| `open-playlist ID` | open a playlist's page (`ytp:` optional; `WL` is Watch Later) |
+| `cookies on\|off` | the Firefox cookies fallback for videos that need an account |
 | `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
@@ -262,6 +276,45 @@ resolved; `downloads` prints it (`total=`) while it runs:
   --script "wait-idle 10; open-downloads; download-video 5THOUSvpCKk 1080; wait 6; downloads; \
             shot-screen /tmp/mt-yt/size.png; wait-downloads 120; downloads; quit"
 ```
+
+### YouTube sign-in
+
+`tools/fake_youtube.py` stands in for Google's sign-in and the TV client:
+it serves the TV page and a script with a client pair, answers the code
+request, says "pending" for two polls and then approves (`--deny`,
+`--expire` and `--revoked` for the other endings), and answers the
+signed-in `browse` calls with the fixtures in `tests/innertube/tv_*.json`.
+`MATINEE_YOUTUBE_URL` sends every OAuth and InnerTube request of the app
+there; pictures still come from YouTube's image hosts.
+
+```sh
+python3 tools/fake_youtube.py --port 8098 &
+MATINEE_YOUTUBE_URL=http://127.0.0.1:8098 ./build/matinee --headless --mute --config-dir /tmp/mt-ytfake --size 1600x900 \
+  --script "wait-idle 10; open-youtube; wait 1; youtube-sign-in; wait 1.5; shot-screen /tmp/mt-ytfake/signin.png; \
+            wait 8; youtube-account; wait-idle 15; shot-screen /tmp/mt-ytfake/tab.png; key down; key down; key down; \
+            wait-idle 10; shot-screen /tmp/mt-ytfake/rows.png; open-settings; wait 1; key down; key down; key down; \
+            key down; key down; key down; key down; wait-idle 8; shot-screen /tmp/mt-ytfake/settings.png; key back; \
+            open-feed subscriptions; wait-idle 10; shot-screen /tmp/mt-ytfake/subs.png; key back; \
+            open-playlist WL; wait-idle 10; shot-screen /tmp/mt-ytfake/wl.png; quit"
+```
+
+The log says `youtube: TV client id from the TV page`, `youtube: sign-in
+code ready`, `youtube: signed in`, then one line per feed (`youtube:
+home, 4 items`, `youtube: subscriptions, 4 videos, 2 channels`, ...). The
+sign-in page closes itself 1.2 s after the approval. The account lives in
+the config dir's `youtube.json`; delete it, or run `youtube-sign-out`, to
+start again.
+
+Against Google, the sign-in page can only be shown, never approved by a
+script. Ask for a code, take the picture before the first poll (5 s),
+and cancel; nothing is kept:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait-idle 10; youtube-sign-in; wait 4; shot-screen /tmp/mt-yt/signin.png; key back; youtube-account; quit"
+```
+
+`zbarimg` reads the QR code in the picture back to the address.
 
 With no Jellyfin session and YouTube used before, the app opens on the
 YouTube tab. The log names the formats yt-dlp picked and the YouTube

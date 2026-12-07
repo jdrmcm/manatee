@@ -46,6 +46,7 @@ class LibraryRepository : public Repository {
     SubtitlePrefs prefs;          // last known; the server's replace them
     SeerrSession seerr;           // may be invalid: Seerr not linked
     MediaTools* tools = nullptr;  // yt-dlp for videos by address; may be null
+    YoutubeAuth* youtubeAuth = nullptr;  // the YouTube account; may be null
   };
 
   // `store`, `transport`, `main` and `volumes` must outlive it.

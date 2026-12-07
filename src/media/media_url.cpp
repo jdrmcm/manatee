@@ -129,6 +129,10 @@ bool isYoutubeChannelId(const std::string& id) { return id.rfind("ytc:", 0) == 0
 
 std::string youtubeChannelItemId(const std::string& channelId) { return "ytc:" + channelId; }
 
+bool isYoutubePlaylistId(const std::string& id) { return id.rfind("ytp:", 0) == 0; }
+
+std::string youtubePlaylistItemId(const std::string& playlistId) { return "ytp:" + playlistId; }
+
 int64_t streamExpiry(const std::string& url, int64_t now) {
   for (const char* key : {"expire=", "/expire/"}) {
     size_t at = url.find(key);

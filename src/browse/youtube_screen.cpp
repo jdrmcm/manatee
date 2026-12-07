@@ -4,7 +4,12 @@
 // Offline it shows only downloads: Continue watching, Recently added and a
 // row per channel. Search sits at the left of the bar, as on home.
 //
-// It works without a Jellyfin session; then the bar offers Sign in.
+// Signed in to YouTube, the account's feeds follow Continue watching:
+// Home, Subscriptions, Watch Later, Playlists and History, each ending in
+// a See all card, and Channels lists the subscriptions. Signed out, the
+// bar offers Sign in. Offline the account's rows hide.
+//
+// It works without a Jellyfin session; then the bar offers Jellyfin.
 #include <cmath>
 
 #include "browse/screens.h"
@@ -50,6 +55,9 @@ class YoutubeScreen : public Screen {
       page_->scroll.set(0);
       page_->invalidateLayout();
     };
+    ytSignIn_ = tabs->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Tab);
+    ytSignIn_->onActivate = [this] { b_.openYoutubeSignIn(); };
+    ytSignIn_->setVisible(false);
     offlineChip_ = tabs->add<Label>("Downloads only", look::kMeta, FontWeight::Medium);
     offlineChip_->color = theme().textDim;
     offlineChip_->padding = Insets{14, 4, 0, 0};
@@ -99,6 +107,18 @@ class YoutubeScreen : public Screen {
     };
     notice_->setVisible(false);
 
+    // The account went away on its own (revoked on Google's side).
+    accountNotice_ = page_->add<Node>();
+    accountNotice_->axis = Axis::Row;
+    accountNotice_->align = Align::Center;
+    accountNotice_->gap = 20;
+    accountNotice_->padding = Insets{look::kSide, 24, 0, 10};
+    accountText_ = accountNotice_->add<Label>("", look::kBody, FontWeight::Medium);
+    accountText_->color = theme().textDim;
+    auto* again = accountNotice_->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Pill);
+    again->onActivate = [this] { b_.openYoutubeSignIn(); };
+    accountNotice_->setVisible(false);
+
     status_ = page_->add<Node>();
     status_->axis = Axis::Column;
     status_->padding = Insets{look::kSide, 160, 0, 0};
@@ -144,7 +164,13 @@ class YoutubeScreen : public Screen {
     bool online = y->online();
     offlineChip_->setVisible(!online);
     signIn_->setVisible(!r->signedIn());
+    ytSignIn_->setVisible(online && y->auth() && !y->signedIn());
     url_->setVisible(online);
+    std::string notice = y->auth() && online ? y->auth()->notice() : std::string();
+    if (notice != accountText_->text()) {
+      accountText_->setText(notice);
+      accountNotice_->setVisible(!notice.empty());
+    }
     if (y->version() != ytVersion_) load();
     media::MediaTools* t = b_.host().mediaTools();
     uint64_t tv = t ? t->version() : 0;
@@ -198,8 +224,12 @@ class YoutubeScreen : public Screen {
       for (auto& rv : rows_)
         if (rv.id == row.id) existing = &rv;
       std::string id = row.id;
+      std::function<void()> seeAll;
+      media::YtFeedKind kind;
+      if (media::feedFromName(row.libraryId, kind)) seeAll = [this, kind] { b_.openFeed(kind); };
       yt::VideoRow rv = existing ? *existing
-                                 : yt::makeVideoRow(b_, rowsBox_, id, row.title, [this, id] { return itemsOf(id); });
+                                 : yt::makeVideoRow(b_, rowsBox_, id, row.title, [this, id] { return itemsOf(id); },
+                                                    true, seeAll);
       rv.title->setText(row.title);
       next.push_back(rv);
     }
@@ -216,7 +246,8 @@ class YoutubeScreen : public Screen {
     rows_ = std::move(next);
     for (auto& rv : rows_) {
       const std::vector<media::Item>* items = itemsOf(rv.id);
-      rv.list->setCount(items ? int(items->size()) : 0);
+      bool more = rv.id.rfind("feed:", 0) == 0;  // ends in See all
+      rv.list->setCount(items ? int(items->size()) + (more ? 1 : 0) : 0);
       rv.list->rebindAll();
     }
     rowsBox_->invalidateLayout();
@@ -224,12 +255,14 @@ class YoutubeScreen : public Screen {
     // The hero: what to go on with, else the newest download, else the
     // last one watched.
     const media::Item* pick = nullptr;
-    for (const char* id : {"continue", "downloaded", "added", "watched"})
-      if (const auto* v = itemsOf(id); v && !v->empty() && !pick) {
+    for (const char* id : {"continue", "feed:home", "downloaded", "added", "watched"})
+      if (const auto* v = itemsOf(id); v && !v->empty() && !pick && v->front().kind == media::ItemKind::Video) {
         pick = &v->front();
-        heroKind_->setText(std::string(id) == "continue" ? "CONTINUE WATCHING"
-                           : std::string(id) == "watched" ? "WATCHED LAST"
-                                                          : "DOWNLOADED");
+        std::string s = id;
+        heroKind_->setText(s == "continue"    ? "CONTINUE WATCHING"
+                           : s == "feed:home" ? "RECOMMENDED"
+                           : s == "watched"   ? "WATCHED LAST"
+                                              : "DOWNLOADED");
       }
     heroInfo_->setVisible(pick != nullptr);
     if (pick) showHero(*pick);
@@ -240,7 +273,11 @@ class YoutubeScreen : public Screen {
     if (empty) {
       if (online_) {
         statusText_->setText("Find something to watch");
-        statusDetail_->setText("Videos you play or download and channels you open show up here.");
+        media::YoutubeRepository* y = yt::youtube(repo());
+        bool canSignIn = y && y->auth() && !y->signedIn();
+        statusDetail_->setText(canSignIn ? "Videos you play or download and channels you open show up here. Sign in "
+                                           "to add your home feed and subscriptions."
+                                         : "Videos you play or download and channels you open show up here.");
         statusSearch_->setLabel("Search YouTube");
       } else {
         statusText_->setText("No YouTube downloads");
@@ -281,12 +318,13 @@ class YoutubeScreen : public Screen {
   media::Item hero_item_;
   ScrollList* page_ = nullptr;
   ActionButton *search_ = nullptr, *tab_ = nullptr, *url_ = nullptr, *downloads_ = nullptr, *signIn_ = nullptr,
+               *ytSignIn_ = nullptr,
                *settings_ = nullptr, *heroPlay_ = nullptr, *heroMore_ = nullptr, *statusSearch_ = nullptr,
                *getTools_ = nullptr;
   Label *offlineChip_ = nullptr, *heroKind_ = nullptr, *heroTitle_ = nullptr, *statusText_ = nullptr,
-        *statusDetail_ = nullptr, *noticeText_ = nullptr;
+        *statusDetail_ = nullptr, *noticeText_ = nullptr, *accountText_ = nullptr;
   MetaRow* heroMeta_ = nullptr;
-  Node *heroInfo_ = nullptr, *status_ = nullptr, *rowsBox_ = nullptr, *notice_ = nullptr;
+  Node *heroInfo_ = nullptr, *status_ = nullptr, *rowsBox_ = nullptr, *notice_ = nullptr, *accountNotice_ = nullptr;
   std::vector<media::Row> data_;
   std::vector<yt::VideoRow> rows_;
   uint64_t ytVersion_ = 0, toolsVersion_ = ~0ull;

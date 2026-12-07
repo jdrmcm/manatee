@@ -114,6 +114,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
   hooks.offlineByChoice = [this] { return offline_ && manual_; };
   hooks.route = [] { return hasNetworkRoute(); };
   hooks.downloadDir = [this](const std::string& id) { return downloads_->folderOf(id); };
+  hooks.auth = opts_.youtubeAuth;
   youtube_ = std::make_unique<YoutubeRepository>(store_, transport_, main_, opts_.networkAllowed, std::move(hooks));
   // A YouTube download keeps its first page of comments.
   downloads_->setWebExtras([this](const Item& item, const std::string& dir,

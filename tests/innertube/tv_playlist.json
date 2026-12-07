@@ -1,0 +1,481 @@
+{
+ "responseContext": {
+  "visitorData": "CgtUVl9WSVNJVE9S"
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "twoColumnRenderer": {
+       "leftColumn": {
+        "entityMetadataRenderer": {
+         "title": {
+          "simpleText": "The Universe and Space stuff"
+         },
+         "buttons": [
+          {
+           "buttonRenderer": {
+            "text": {
+             "simpleText": "Information"
+            },
+            "command": {
+             "openPopupAction": {
+              "popup": {
+               "overlaySectionRenderer": {
+                "overlay": {
+                 "overlayTwoPanelRenderer": {
+                  "actionPanel": {
+                   "overlayPanelRenderer": {
+                    "header": {
+                     "overlayPanelHeaderRenderer": {
+                      "title": {
+                       "simpleText": "The Universe and Space stuff"
+                      },
+                      "metadataLines": [
+                       {
+                        "lineRenderer": {
+                         "items": [
+                          {
+                           "lineItemRenderer": {
+                            "badge": {
+                             "metadataBadgeRenderer": {
+                              "icon": {
+                               "iconType": "PRIVACY_PUBLIC"
+                              },
+                              "style": "BADGE_STYLE_TYPE_VERIFIED"
+                             }
+                            }
+                           }
+                          },
+                          {
+                           "lineItemRenderer": {
+                            "text": {
+                             "simpleText": "Kurzgesagt – In a Nutshell"
+                            }
+                           }
+                          },
+                          {
+                           "lineItemRenderer": {
+                            "text": {
+                             "simpleText": "•"
+                            }
+                           }
+                          },
+                          {
+                           "lineItemRenderer": {
+                            "text": {
+                             "runs": [
+                              {
+                               "text": "55"
+                              },
+                              {
+                               "text": " videos"
+                              }
+                             ]
+                            }
+                           }
+                          },
+                          {
+                           "lineItemRenderer": {
+                            "text": {
+                             "simpleText": "•"
+                            }
+                           }
+                          },
+                          {
+                           "lineItemRenderer": {
+                            "text": {
+                             "simpleText": "13M views"
+                            }
+                           }
+                          }
+                         ]
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         ],
+         "buttonLayout": "ENTITY_METADATA_BUTTON_LAYOUT_HORIZONTAL",
+         "bylines": [
+          {
+           "lineRenderer": {
+            "items": [
+             {
+              "lineItemRenderer": {
+               "badge": {
+                "metadataBadgeRenderer": {
+                 "icon": {
+                  "iconType": "PRIVACY_PUBLIC"
+                 },
+                 "style": "BADGE_STYLE_TYPE_VERIFIED"
+                }
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "Kurzgesagt – In a Nutshell"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "•"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "runs": [
+                 {
+                  "text": "55"
+                 },
+                 {
+                  "text": " videos"
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "•"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "13M views"
+               }
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       },
+       "rightColumn": {
+        "playlistVideoListRenderer": {
+         "contents": [
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_VERTICAL_LIST",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/4_aOIA-vyBo/hqdefault.jpg",
+                 "width": 480,
+                 "height": 360
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "6:17"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "Three Ways to Destroy the Universe"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Kurzgesagt – In a Nutshell"
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "28M views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "12 years ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "4_aOIA-vyBo",
+              "playlistId": "PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF",
+              "playerParams": "iAQB0gcJCagIAYcqIYzv"
+             }
+            },
+            "contentId": "4_aOIA-vyBo",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "customData": {
+             "playlistPageTileData": {
+              "setThumbnailAsAppBackground": true
+             }
+            }
+           }
+          },
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_VERTICAL_LIST",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/e-P5IFTqB98/hqdefault.jpg",
+                 "width": 480,
+                 "height": 360
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "5:56"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "Black Holes Explained – From Birth to Death"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Kurzgesagt – In a Nutshell"
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "29M views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "10 years ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "e-P5IFTqB98",
+              "playlistId": "PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF",
+              "playerParams": "iAQB"
+             }
+            },
+            "contentId": "e-P5IFTqB98",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "customData": {
+             "playlistPageTileData": {
+              "setThumbnailAsAppBackground": true
+             }
+            }
+           }
+          },
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_VERTICAL_LIST",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/qPQQwqGWktE/hqdefault.jpg",
+                 "width": 480,
+                 "height": 360
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "5:26"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "Space Elevator – Science Fiction or the Future of Mankind?"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Kurzgesagt – In a Nutshell"
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "8.6M views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "10 years ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "qPQQwqGWktE",
+              "playlistId": "PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF",
+              "playerParams": "iAQB"
+             }
+            },
+            "contentId": "qPQQwqGWktE",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "customData": {
+             "playlistPageTileData": {
+              "setThumbnailAsAppBackground": true
+             }
+            }
+           }
+          }
+         ],
+         "playlistId": "PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF",
+         "isEditable": false,
+         "continuations": [
+          {
+           "nextContinuationData": {
+            "continuation": "TV_PLAYLIST_MORE"
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

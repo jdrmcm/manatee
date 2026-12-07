@@ -204,6 +204,7 @@ class App : public browse::BrowserHost {
   // downloads.background and downloads.charger (media/background.h).
   void setBackgroundDownloads(bool on) override;
   void setFinishOnCharger(bool on) override;
+  void setYoutubeCookies(bool on) override;
   int64_t backgroundSince() const override;
   void backgroundSeen() override;
 
@@ -349,6 +350,7 @@ class App : public browse::BrowserHost {
   std::unique_ptr<media::SystemVolumes> volumeSource_;
   std::unique_ptr<media::VolumeList> volumes_;
   std::unique_ptr<media::MediaTools> tools_;  // before repo_: the repository uses it
+  std::unique_ptr<media::YoutubeAuth> youtubeAuth_;  // before repo_: the repository uses it
   std::unique_ptr<media::LibraryRepository> repo_;
   net::BlockedTransport* blocked_ = nullptr;  // --offline
   std::unique_ptr<browse::Browser> browser_;

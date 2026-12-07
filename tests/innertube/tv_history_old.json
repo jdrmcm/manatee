@@ -1,0 +1,85 @@
+{
+ "responseContext": {
+  "visitorData": "CgtUVl9WSVNJVE9S"
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSecondaryNavRenderer": {
+     "sections": [
+      {
+       "tvSecondaryNavSectionRenderer": {
+        "tabs": [
+         {
+          "tabRenderer": {
+           "selected": true,
+           "content": {
+            "tvSurfaceContentRenderer": {
+             "content": {
+              "gridRenderer": {
+               "items": [
+                {
+                 "gridVideoRenderer": {
+                  "videoId": "jNQXAC9IVRw",
+                  "thumbnail": {
+                   "thumbnails": [
+                    {
+                     "url": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
+                     "width": 480,
+                     "height": 360
+                    }
+                   ]
+                  },
+                  "title": {
+                   "runs": [
+                    {
+                     "text": "Me at the zoo"
+                    }
+                   ]
+                  },
+                  "shortBylineText": {
+                   "runs": [
+                    {
+                     "text": "jawed",
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UC4QobU6STFB0P71PMvOGN5A"
+                      }
+                     }
+                    }
+                   ]
+                  },
+                  "shortViewCountText": {
+                   "simpleText": "380M views"
+                  },
+                  "publishedTimeText": {
+                   "simpleText": "19 years ago"
+                  },
+                  "lengthText": {
+                   "simpleText": "0:19"
+                  }
+                 }
+                }
+               ],
+               "continuations": [
+                {
+                 "nextContinuationData": {
+                  "continuation": "TV_HISTORY_MORE"
+                 }
+                }
+               ]
+              }
+             }
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

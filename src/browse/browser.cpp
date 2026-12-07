@@ -180,6 +180,7 @@ void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
   if (media::isYoutubeId(item.id)) return openVideo(item);
   if (media::isYoutubeChannelId(item.id)) return openChannel(item);
+  if (media::isYoutubePlaylistId(item.id)) return openPlaylist(item);
   push(makeDetailScreen(*this, item));
 }
 void Browser::replaceItem(const media::Item& item) { replaceTop(makeDetailScreen(*this, item)); }
@@ -226,6 +227,9 @@ void Browser::openChannel(const media::Item& c) { push(makeYoutubeChannelScreen(
 void Browser::openComments(const media::Item& v, const media::YtCommentsInfo& info) {
   push(makeYoutubeCommentsScreen(*this, v, info));
 }
+void Browser::openYoutubeSignIn() { push(makeYoutubeSignInScreen(*this)); }
+void Browser::openFeed(media::YtFeedKind kind) { push(makeYoutubeFeedScreen(*this, kind)); }
+void Browser::openPlaylist(const media::Item& p) { push(makeYoutubePlaylistScreen(*this, p)); }
 
 Node* Browser::focusRoot() const {
   Screen* t = top();

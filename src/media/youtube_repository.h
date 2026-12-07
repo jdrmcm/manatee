@@ -12,6 +12,13 @@
 // from this device: videos played (in progress first), downloads, and
 // channels opened, kept in the store under yt/ keys.
 //
+// Signed in (media/youtube_auth.h), the tab adds the account's feeds:
+// home, subscriptions (and the subscribed channels), Watch Later,
+// playlists and history. Those calls go through InnerTube's TV client
+// with the account's token; everything else stays anonymous, and yt-dlp
+// never gets the account. The account's answers are stored under
+// yt/acct/<key>/, a key that changes with each sign-in.
+//
 // Callbacks run on the main thread, as for Repository.
 #pragma once
 
@@ -26,9 +33,17 @@
 #include "media/cache_store.h"
 #include "media/innertube.h"
 #include "media/repository.h"
+#include "media/youtube_auth.h"
 #include "net/http.h"
 
 namespace mt::media {
+
+// The signed-in feeds.
+enum class YtFeedKind { Home, Subscriptions, WatchLater, Playlists, History };
+// "home", "subscriptions", "wl", "playlists", "history" (row ids, scripts).
+const char* feedName(YtFeedKind k);
+bool feedFromName(const std::string& name, YtFeedKind& out);
+const char* feedTitle(YtFeedKind k);
 
 class YoutubeRepository {
  public:
@@ -44,6 +59,8 @@ class YoutubeRepository {
     // The folder of a complete download on a mounted volume, else empty.
     // Any thread.
     std::function<std::string(const std::string& itemId)> downloadDir;
+    // The YouTube account, or null (never signed in on this build).
+    YoutubeAuth* auth = nullptr;
   };
 
   // `store`, `transport` and `main` must outlive it.
@@ -53,14 +70,33 @@ class YoutubeRepository {
   // Main thread.
   bool online();
   bool networkAllowed() const { return networkAllowed_; }
-  // Goes up when online() changes or the played and opened lists change.
-  uint64_t version() const { return version_; }
+  // Goes up when online() changes, the played and opened lists change, or
+  // the account comes or goes.
+  uint64_t version() const { return version_ + (hooks_.auth ? hooks_.auth->version() : 0); }
   bool busy() const { return !pool_.idle(); }
 
   // Rows for the YouTube tab. Online: Continue watching, Downloaded,
   // Watched, Channels. Offline: Continue watching, Recently added, then a
-  // row per channel.
+  // row per channel. Signed in and online, the account's feeds come after
+  // Continue watching (row ids "feed:<name>", libraryId the feed's name)
+  // and Channels lists the subscriptions: the stored feeds answer first,
+  // then, when one is older than five minutes, the rows again with fresh
+  // feeds.
   void home(Callback<std::vector<Row>> cb);
+  // Signed in to YouTube.
+  bool signedIn() const;
+  YoutubeAuth* auth() const { return hooks_.auth; }
+  // A feed of the account: stored first, then YouTube. Playlists holds
+  // playlists; the others videos.
+  void feed(YtFeedKind kind, Callback<YtFeed> cb);
+  void subscriptions(Callback<YtSubscriptions> cb);
+  // A playlist's page (signed in: the TV client, so private lists and
+  // Watch Later work).
+  void playlist(const std::string& playlistId, Callback<YtPlaylistPage> cb);
+  // The next part of a signed-in list (a feed or a playlist).
+  void feedMore(const std::string& token, Callback<YtFeed> cb);
+  // Drops every stored answer of the account (after signing out).
+  void forgetAccount();
   // Offline: titles and channels of the downloads.
   void search(const std::string& query, Callback<YtFeed> cb);
   void video(const std::string& videoId, Callback<YtVideoPage> cb);
@@ -101,6 +137,14 @@ class YoutubeRepository {
  private:
   enum class Fetch { Ok, Unreachable, Failed };
   Fetch post(const std::string& endpoint, const std::string& body, std::string& out, std::string& error);
+  // Through the TV client with the account's token; a refused token is
+  // refreshed and the call made once more.
+  Fetch tvPost(const std::string& endpoint, const std::string& body, std::string& out, std::string& error);
+  bool fetchFeed(YtFeedKind kind, YtFeed& out, std::string& error);
+  bool fetchSubscriptions(YtSubscriptions& out, std::string& error);
+  std::string accountKey(const std::string& what) const;  // empty when signed out
+  // The account's rows from stored feeds, and which feeds are stale.
+  void accountRows(std::vector<Row>& rows, std::vector<Item>& channels, std::vector<YtFeedKind>* stale);
   template <class T>
   void deliver(const Callback<T>& cb, Result<T> r);
   template <class T>

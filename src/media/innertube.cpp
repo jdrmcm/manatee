@@ -1,5 +1,6 @@
 #include "media/innertube.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,15 @@ const Client kWebClient = {
     "1",
     "2.20261203.03.00",
     "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    "en",
+    "US",
+};
+
+const Client kTvClient = {
+    "TVHTML5",
+    "7",
+    "7.20261202.16.00",
+    "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
     "en",
     "US",
 };
@@ -531,6 +541,272 @@ bool commentFromRenderer(const json& r, YtComment& c) {
   return !c.id.empty() || !c.text.empty();
 }
 
+// ---------------------------------------------------------------- TV layouts
+
+bool isViews(const std::string& t) {
+  return endsWith(t, "views") || endsWith(t, "view") || endsWith(t, "watching");
+}
+
+// A separator: a bullet, a middle dot, or spaces (no-break ones too).
+bool isBullet(const std::string& t) {
+  std::string rest;
+  for (size_t i = 0; i < t.size(); ++i) {
+    if (t[i] == ' ') continue;
+    if (t.compare(i, 2, "\xC2\xA0") == 0) {
+      ++i;
+      continue;
+    }
+    rest += t[i];
+  }
+  return rest.empty() || rest == "\xE2\x80\xA2" || rest == "\xC2\xB7";
+}
+
+// A bare count ("26M", "1.2K", "999"): compact tiles leave out "views".
+bool isCount(const std::string& t) {
+  if (t.empty() || !std::isdigit(static_cast<unsigned char>(t[0]))) return false;
+  size_t i = 0;
+  while (i < t.size() && (std::isdigit(static_cast<unsigned char>(t[i])) || t[i] == '.' || t[i] == ',')) ++i;
+  return i == t.size() || (i + 1 == t.size() && (t[i] == 'K' || t[i] == 'M' || t[i] == 'B'));
+}
+
+// The texts of a tile's lines: lines[i] holds (text, the item it came from).
+std::vector<std::vector<std::pair<std::string, const json*>>> tileLines(const json* lines) {
+  std::vector<std::vector<std::pair<std::string, const json*>>> out;
+  if (!lines || !lines->is_array()) return out;
+  for (auto& l : *lines) {
+    const json* items = at(l, {"lineRenderer", "items"});
+    if (!items || !items->is_array()) continue;
+    std::vector<std::pair<std::string, const json*>> parts;
+    for (auto& i : *items) {
+      const json* li = at(i, {"lineItemRenderer"});
+      if (!li) continue;
+      std::string t = trimmed(text(*li, {"text"}));
+      if (!isBullet(t)) parts.push_back({t, li});
+    }
+    out.push_back(std::move(parts));
+  }
+  return out;
+}
+
+void joinPart(std::string& to, const std::string& part) {
+  if (part.empty()) return;
+  to += (to.empty() ? "" : "  \xC2\xB7  ") + part;
+}
+
+// A channel id ("UC" and 22 more) under `j`, from any browse endpoint.
+std::string channelIdIn(const json& j) {
+  std::string found;
+  std::function<void(const json&)> walk = [&](const json& x) {
+    if (!found.empty()) return;
+    if (x.is_object()) {
+      if (auto b = x.find("browseEndpoint"); b != x.end() && b->is_object()) {
+        std::string id = b->value("browseId", "");
+        if (id.size() == 24 && id.rfind("UC", 0) == 0) {
+          found = id;
+          return;
+        }
+      }
+      for (auto& [k, v] : x.items()) walk(v);
+    } else if (x.is_array()) {
+      for (auto& v : x) walk(v);
+    }
+  };
+  walk(j);
+  return found;
+}
+
+// A tile (tileRenderer): a video, a playlist or a channel. Shorts and other
+// kinds give false.
+bool parseTile(const json& t, Item& it) {
+  std::string type = t.value("contentType", "");
+  const json* hdr = at(t, {"header", "tileHeaderRenderer"});
+  const json* meta = at(t, {"metadata", "tileMetadataRenderer"});
+  const json* overlays = hdr ? at(*hdr, {"thumbnailOverlays"}) : nullptr;
+  // Large tiles carry their words over the picture.
+  if (!meta && overlays && overlays->is_array())
+    for (auto& o : *overlays)
+      if (const json* m = at(o, {"tileMetadataRenderer"})) {
+        meta = m;
+        break;
+      }
+  if (!meta) return false;
+  std::string title = text(*meta, {"title"});
+  auto thumbs = images(hdr ? at(*hdr, {"thumbnail"}) : nullptr);
+  auto lines = tileLines(at(*meta, {"lines"}));
+  std::string id = t.value("contentId", "");
+  if (type == "TILE_CONTENT_TYPE_VIDEO") {
+    if (id.empty()) id = str(t, {"onSelectCommand", "watchEndpoint", "videoId"});
+    if (id.empty()) return false;
+    fillVideoBasics(it, id);
+    it.name = title;
+    it.thumb = webImage(cardImage(thumbs), ImageKind::Thumb);
+    std::string big = largestImage(thumbs);
+    if (big != it.thumb.tag) it.backdrop = webImage(big, ImageKind::Backdrop);
+    for (size_t i = 0; i < lines.size(); ++i)
+      for (auto& [p, src] : lines[i]) {
+        if (isViews(p)) it.views = p;
+        else if (isPublished(p)) it.published = p;
+        else if (isCount(p) && it.views.empty()) it.views = p + " views";
+        else if (i == 0 && it.channel.empty()) {
+          it.channel = p;
+          it.channelId = channelIdIn(*src);
+        }
+      }
+    if (it.channelId.empty())
+      if (const json* menu = at(t, {"onLongPressCommand"})) it.channelId = channelIdIn(*menu);
+    double percent = 0;
+    if (overlays && overlays->is_array())
+      for (auto& o : *overlays) {
+        if (const json* s = at(o, {"thumbnailOverlayTimeStatusRenderer"})) {
+          std::string l = trimmed(text(*s, {"text"}));
+          if (s->value("style", "") == "LIVE" || l == "LIVE") it.published = "Live";
+          else if (double c = parseClock(l); c > 0) it.runtime = c;
+        }
+        if (const json* r = at(o, {"thumbnailOverlayResumePlaybackRenderer", "percentDurationWatched"});
+            r && r->is_number())
+          percent = r->get<double>();
+      }
+    // YouTube's resume point, for the card's bar and Resume.
+    if (percent > 0 && it.runtime > 0) {
+      it.user.playedPercent = percent;
+      it.user.position = it.runtime * percent / 100;
+      it.user.played = percent >= 100;
+    }
+    return !it.name.empty();
+  }
+  if (type == "TILE_CONTENT_TYPE_PLAYLIST") {
+    if (id.empty()) {
+      id = str(t, {"onSelectCommand", "browseEndpoint", "browseId"});
+      if (id.rfind("VL", 0) == 0) id = id.substr(2);
+    }
+    if (id.empty()) return false;
+    it.id = youtubePlaylistItemId(id);
+    it.kind = ItemKind::Playlist;
+    it.name = title;
+    it.thumb = webImage(cardImage(thumbs), ImageKind::Thumb);
+    it.primaryAspect = 16.f / 9.f;
+    for (size_t i = 0; i < lines.size(); ++i)
+      for (auto& [p, src] : lines[i]) {
+        bool count = p.find("video") != std::string::npos || p.find("song") != std::string::npos;
+        if (!count && i == 0 && it.channel.empty()) {
+          it.channel = p;
+          it.channelId = channelIdIn(*src);
+        } else {
+          joinPart(it.views, p);
+        }
+      }
+    return !it.name.empty();
+  }
+  if (type == "TILE_CONTENT_TYPE_CHANNEL") {
+    if (id.empty()) id = channelIdIn(t);
+    if (id.empty()) return false;
+    it.kind = ItemKind::Channel;
+    it.channelId = id;
+    it.id = youtubeChannelItemId(id);
+    it.name = title;
+    it.channel = title;
+    it.primary = webImage(largestImage(thumbs), ImageKind::Primary);
+    it.primaryAspect = 1;
+    for (auto& l : lines)
+      for (auto& [p, src] : l) {
+        if (p.find("subscriber") != std::string::npos) it.views = p;
+        else if (p.rfind("@", 0) == 0) it.tagline = p;
+      }
+    return !it.name.empty();
+  }
+  return false;
+}
+
+// The next part of a TV list: the section list's, the grid's or the
+// playlist's, never one shelf's (that only scrolls the shelf sideways).
+int tvListRank(const std::string& key) {
+  if (key == "sectionListRenderer" || key == "sectionListContinuation" || key == "playlistVideoListRenderer" ||
+      key == "playlistVideoListContinuation")
+    return 2;
+  if (key == "gridRenderer" || key == "gridContinuation") return 1;
+  return 0;
+}
+
+std::string nextToken(const json& continuations) {
+  if (!continuations.is_array()) return {};
+  for (auto& c : continuations) {
+    std::string t = str(c, {"nextContinuationData", "continuation"});
+    if (t.empty()) t = str(c, {"reloadContinuationData", "continuation"});
+    if (!t.empty()) return t;
+  }
+  return {};
+}
+
+struct TvWalk {
+  std::vector<Item>* out;
+  std::set<std::string> seen;
+  std::string more;
+  int rank = 0;
+
+  void add(Item&& it) {
+    if (it.id.empty() || seen.count(it.id)) return;
+    seen.insert(it.id);
+    out->push_back(std::move(it));
+  }
+
+  void walk(const json& j, const std::string& parent) {
+    if (j.is_array()) {
+      for (auto& v : j) walk(v, parent);
+      return;
+    }
+    if (!j.is_object()) return;
+    for (auto& [k, v] : j.items()) {
+      if (k == "tileRenderer") {
+        Item it;
+        if (parseTile(v, it)) add(std::move(it));
+      } else if (k == "gridVideoRenderer" || k == "videoRenderer" || k == "compactVideoRenderer") {
+        Item it;
+        if (parseVideoRenderer(v, it)) add(std::move(it));
+      } else if (k == "continuations") {
+        int r = tvListRank(parent);
+        std::string t = nextToken(v);
+        if (r > rank && !t.empty()) {
+          rank = r;
+          more = t;
+        }
+      } else if (k == "continuationItemRenderer") {
+        std::string t = tokenOf(v);
+        if (rank < 2 && !t.empty()) {
+          rank = 2;
+          more = t;
+        }
+      } else if (k == "adSlotRenderer" || k == "onLongPressCommand" || k == "menu" || k == "menuRenderer" ||
+                 k == "leftColumn" || k == "responseContext" || k == "frameworkUpdates") {
+        continue;
+      } else if (v.is_object() || v.is_array()) {
+        walk(v, k);
+      }
+    }
+  }
+};
+
+int base64Value(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+' || c == '-') return 62;
+  if (c == '/' || c == '_') return 63;
+  return -1;
+}
+
+std::string percentDecode(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      out += char(std::strtol(s.substr(i + 1, 2).c_str(), nullptr, 16));
+      i += 2;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
 json context(const std::string& visitor) {
   json c = {{"clientName", kWebClient.name},
             {"clientVersion", kWebClient.version},
@@ -540,11 +816,30 @@ json context(const std::string& visitor) {
   return {{"client", c}};
 }
 
+json tvContext() {
+  json c = {{"clientName", kTvClient.name},
+            {"clientVersion", kTvClient.version},
+            {"hl", kTvClient.hl},
+            {"gl", kTvClient.gl},
+            {"tvAppInfo", {{"appQuality", "TV_APP_QUALITY_FULL_ANIMATION"}, {"zylonLeftNav", true}}},
+            {"webpSupport", false},
+            {"animatedWebpSupport", true}};
+  return {{"client", c}, {"user", {{"enableSafetyMode", false}}}};
+}
+
 }  // namespace
 
-std::string endpointUrl(const std::string& endpoint) {
-  return "https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false";
+const std::string& base() {
+  static const std::string b = [] {
+    const char* e = std::getenv("MATINEE_YOUTUBE_URL");
+    std::string s = e && *e ? e : "https://www.youtube.com";
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+  }();
+  return b;
 }
+
+std::string endpointUrl(const std::string& endpoint) { return base() + "/youtubei/v1/" + endpoint + "?prettyPrint=false"; }
 
 std::vector<std::string> headers(const std::string& visitor) {
   std::vector<std::string> h = {
@@ -795,6 +1090,190 @@ bool parseComments(const std::string& body, YtComments& out) {
   return true;
 }
 
+std::vector<std::string> tvHeaders(const std::string& accessToken) {
+  std::vector<std::string> h = {
+      "Content-Type: application/json",
+      std::string("X-YouTube-Client-Name: ") + kTvClient.id,
+      std::string("X-YouTube-Client-Version: ") + kTvClient.version,
+      std::string("User-Agent: ") + kTvClient.userAgent,
+      "Origin: https://www.youtube.com",
+      "Referer: https://www.youtube.com/tv",
+  };
+  if (!accessToken.empty()) h.push_back("Authorization: Bearer " + accessToken);
+  return h;
+}
+
+std::string tvBrowseBody(const std::string& browseId, const std::string& params) {
+  json b = {{"context", tvContext()}, {"browseId", browseId}};
+  if (!params.empty()) b["params"] = params;
+  return b.dump();
+}
+
+std::string tvContinuationBody(const std::string& token) {
+  return json{{"context", tvContext()}, {"continuation", token}}.dump();
+}
+
+std::string accountsListBody() {
+  return json{{"context", tvContext()},
+              {"accountReadMask",
+               {{"returnOwner", true}, {"returnBrandAccounts", true}, {"returnPersonaAccounts", false}}}}
+      .dump();
+}
+
+bool parseTvFeed(const std::string& body, YtFeed& out) {
+  json j = parse(body);
+  if (!j.is_object() || !j.contains("responseContext")) return false;
+  out = {};
+  TvWalk w;
+  w.out = &out.items;
+  for (const char* k : {"contents", "continuationContents", "onResponseReceivedActions"})
+    if (const json* c = at(j, {k})) w.walk(*c, k);
+  out.more = w.more;
+  return true;
+}
+
+std::string channelIdInParams(const std::string& params) {
+  std::string in = percentDecode(params), bytes;
+  int acc = 0, bits = 0;
+  for (char c : in) {
+    int v = base64Value(c);
+    if (v < 0) continue;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes += char((acc >> bits) & 0xFF);
+    }
+  }
+  for (size_t i = 0; i + 24 <= bytes.size(); ++i) {
+    if (bytes.compare(i, 2, "UC") != 0) continue;
+    bool ok = true;
+    for (size_t k = i + 2; k < i + 24 && ok; ++k) {
+      char c = bytes[k];
+      ok = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+    }
+    if (ok) return bytes.substr(i, 24);
+  }
+  return {};
+}
+
+bool parseTvSubscriptions(const std::string& body, YtSubscriptions& out) {
+  json j = parse(body);
+  if (!j.is_object() || !j.contains("responseContext")) return false;
+  out = {};
+  const json* nav = at(j, {"contents", "tvBrowseRenderer", "content", "tvSecondaryNavRenderer", "sections"});
+  if (!nav || !nav->is_array()) return parseTvFeed(body, out.videos);
+  TvWalk w;
+  w.out = &out.videos.items;
+  std::set<std::string> channels;
+  for (auto& section : *nav) {
+    const json* tabs = at(section, {"tvSecondaryNavSectionRenderer", "tabs"});
+    if (!tabs || !tabs->is_array()) continue;
+    for (auto& tab : *tabs) {
+      const json* tr = at(tab, {"tabRenderer"});
+      if (!tr) continue;
+      std::string params = str(*tr, {"endpoint", "browseEndpoint", "params"});
+      std::string cid = params.empty() ? std::string() : channelIdInParams(params);
+      if (cid.empty()) {
+        // "All": every channel's newest videos.
+        if (const json* c = at(*tr, {"content"})) w.walk(*c, "content");
+        continue;
+      }
+      if (!channels.insert(cid).second) continue;
+      Item ch;
+      ch.kind = ItemKind::Channel;
+      ch.channelId = cid;
+      ch.id = youtubeChannelItemId(cid);
+      ch.name = text(*tr, {"title"});
+      ch.channel = ch.name;
+      ch.primary = webImage(largestImage(images(at(*tr, {"thumbnail"}))), ImageKind::Primary);
+      ch.primaryAspect = 1;
+      if (!ch.name.empty()) out.channels.push_back(std::move(ch));
+    }
+  }
+  out.videos.more = w.more;
+  return true;
+}
+
+bool parseTvPlaylist(const std::string& body, YtPlaylistPage& out) {
+  json j = parse(body);
+  if (!j.is_object() || !j.contains("responseContext")) return false;
+  out = {};
+  Item& pl = out.playlist;
+  pl.kind = ItemKind::Playlist;
+  pl.primaryAspect = 16.f / 9.f;
+  const json* two = nullptr;
+  std::function<void(const json&)> find = [&](const json& x) {
+    if (two) return;
+    if (x.is_object()) {
+      if (auto t = x.find("twoColumnRenderer"); t != x.end() && t->is_object()) {
+        two = &*t;
+        return;
+      }
+      for (auto& [k, v] : x.items()) find(v);
+    } else if (x.is_array()) {
+      for (auto& v : x) find(v);
+    }
+  };
+  if (const json* c = at(j, {"contents"})) find(*c);
+  if (two) {
+    if (const json* m = at(*two, {"leftColumn", "entityMetadataRenderer"})) {
+      pl.name = text(*m, {"title"});
+      auto lines = tileLines(at(*m, {"bylines"}));
+      std::string count, views;
+      for (auto& l : lines)
+        for (auto& [p, src] : l) {
+          if (p.find("video") != std::string::npos) count = p;
+          else if (isViews(p)) views = p;
+          else if (pl.channel.empty() && !isPublished(p) && p.find("Updated") == std::string::npos) {
+            pl.channel = p;
+            pl.channelId = channelIdIn(*src);
+          }
+        }
+      joinPart(pl.views, count);
+      joinPart(pl.views, views);
+    }
+    if (const json* list = at(*two, {"rightColumn", "playlistVideoListRenderer"})) {
+      std::string id = list->value("playlistId", "");
+      if (!id.empty()) pl.id = youtubePlaylistItemId(id);
+    }
+  } else {
+    pl.name = text(j, {"contents", "tvBrowseRenderer", "content", "tvSurfaceContentRenderer", "header",
+                       "tvSurfaceHeaderRenderer", "title"});
+  }
+  TvWalk w;
+  w.out = &out.videos;
+  for (const char* k : {"contents", "continuationContents"})
+    if (const json* c = at(j, {k})) w.walk(*c, k);
+  out.more = w.more;
+  for (auto& v : out.videos)
+    if (!pl.thumb.valid() && v.thumb.valid()) pl.thumb = v.thumb;
+  return true;
+}
+
+bool parseAccount(const std::string& body, std::string& name, std::string& handle, std::string& photo) {
+  json j = parse(body);
+  if (!j.is_object()) return false;
+  const json* pick = nullptr;
+  std::function<void(const json&)> walk = [&](const json& x) {
+    if (x.is_object()) {
+      if (auto a = x.find("accountItem"); a != x.end() && a->is_object()) {
+        if (!pick || flag(&*a, "isSelected")) pick = &*a;
+        return;
+      }
+      for (auto& [k, v] : x.items()) walk(v);
+    } else if (x.is_array()) {
+      for (auto& v : x) walk(v);
+    }
+  };
+  walk(j);
+  if (!pick) return false;
+  name = text(*pick, {"accountName"});
+  handle = text(*pick, {"channelHandle"});
+  photo = largestImage(images(at(*pick, {"accountPhoto"})));
+  return !name.empty();
+}
+
 double parseClock(const std::string& s) {
   if (s.empty()) return 0;
   double total = 0;
@@ -992,6 +1471,31 @@ bool deserialize(const std::string& s, YtChannelPage& v) {
       v.sorts.push_back({x.value("label", ""), x.value("token", ""), x.value("selected", false)});
     }
   return itemFrom(j, "channel", v.channel) && itemsFrom(j, "videos", v.videos);
+}
+
+std::string serialize(const YtPlaylistPage& v) {
+  return json{{"playlist", itemJson(v.playlist)}, {"videos", itemsJson(v.videos)}, {"more", v.more}}.dump();
+}
+
+bool deserialize(const std::string& s, YtPlaylistPage& v) {
+  json j = json::parse(s, nullptr, false);
+  if (!j.is_object()) return false;
+  v = {};
+  v.more = j.value("more", "");
+  return itemFrom(j, "playlist", v.playlist) && itemsFrom(j, "videos", v.videos);
+}
+
+std::string serialize(const YtSubscriptions& v) {
+  return json{{"videos", itemsJson(v.videos.items)}, {"more", v.videos.more}, {"channels", itemsJson(v.channels)}}
+      .dump();
+}
+
+bool deserialize(const std::string& s, YtSubscriptions& v) {
+  json j = json::parse(s, nullptr, false);
+  if (!j.is_object()) return false;
+  v = {};
+  v.videos.more = j.value("more", "");
+  return itemsFrom(j, "videos", v.videos.items) && itemsFrom(j, "channels", v.channels);
 }
 
 }  // namespace mt::media

@@ -68,6 +68,11 @@ class MediaTools {
   // Blocks until no check or update runs (scripts, tests).
   bool waitIdle(int ms) { return pool_.waitIdle(ms); }
   const std::string& dir() const { return dir_; }
+  // Off by default. On: a resolve that failed because the video needs an
+  // account (age check, members only, private) tries once more with
+  // Firefox's cookies (ytdlp::cookiesArgs). Never on the first try.
+  void setCookiesFallback(bool on) { cookies_ = on; }
+  bool cookiesFallback() const { return cookies_; }
 
  private:
   void find();
@@ -83,6 +88,7 @@ class MediaTools {
   mutable std::mutex mu_;
   ToolsStatus st_;
   std::atomic<uint64_t> version_{1};
+  std::atomic<bool> cookies_{false};
   std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
   TaskPool pool_{1, "mt-tools"};  // last: its thread stops before the members it uses go
 };

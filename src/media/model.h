@@ -12,7 +12,7 @@ namespace mt::media {
 
 // Video: a web video (YouTube, a page yt-dlp reads, a media file address).
 // Channel: a YouTube channel.
-enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video, Channel };
+enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video, Channel, Playlist };
 enum class ImageKind { Primary, Backdrop, Thumb, Logo };
 
 // An image in repository terms. The repository turns it into something

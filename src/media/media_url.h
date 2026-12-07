@@ -6,6 +6,7 @@
 //   web:<extractor>:<id>       another site yt-dlp knows
 //   web:url:<hash>             a direct media file or stream
 //   ytc:<channel id>           a YouTube channel (not playable)
+//   ytp:<playlist id>          a YouTube playlist (not playable)
 // The repository keeps them away from the server (no reports, no sync).
 #pragma once
 
@@ -42,6 +43,8 @@ bool isYoutubeId(const std::string& id);
 std::string youtubeIdOf(const std::string& itemId);
 bool isYoutubeChannelId(const std::string& id);
 std::string youtubeChannelItemId(const std::string& channelId);  // "UC..." -> "ytc:UC..."
+bool isYoutubePlaylistId(const std::string& id);
+std::string youtubePlaylistItemId(const std::string& playlistId);  // "PL..." -> "ytp:PL..."
 // The watch page of a YouTube video id.
 std::string youtubeWatchUrl(const std::string& videoId);
 // When a stream address stops working, in Unix seconds: its "expire"

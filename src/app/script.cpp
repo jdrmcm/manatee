@@ -205,11 +205,43 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "youtube") {
       media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
       if (y)
-        std::printf("YOUTUBE online=%d used=%d downloaded=%zu\n", int(y->online()), int(y->used()),
-                    y->downloaded().size());
+        std::printf("YOUTUBE online=%d used=%d downloaded=%zu signed_in=%d\n", int(y->online()), int(y->used()),
+                    y->downloaded().size(), int(y->signedIn()));
       else
         std::printf("YOUTUBE none\n");
       std::fflush(stdout);
+    } else if (c.op == "youtube-account") {
+      media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
+      media::YoutubeAuth* a = y ? y->auth() : nullptr;
+      if (a) {
+        media::YoutubeAccount acct = a->account();
+        std::printf("YTACCOUNT signed_in=%d name=%s handle=%s notice=%s\n", int(a->signedIn()),
+                    acct.name.empty() ? "-" : acct.name.c_str(), acct.handle.empty() ? "-" : acct.handle.c_str(),
+                    a->notice().empty() ? "-" : a->notice().c_str());
+      } else {
+        std::printf("YTACCOUNT none\n");
+      }
+      std::fflush(stdout);
+    } else if (c.op == "youtube-sign-in") {
+      if (app.browser()) app.browser()->openYoutubeSignIn();
+    } else if (c.op == "youtube-sign-out") {
+      media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
+      if (y && y->auth()) {
+        y->auth()->signOut();
+        y->forgetAccount();
+      }
+    } else if (c.op == "open-feed") {
+      media::YtFeedKind kind;
+      if (app.browser() && !c.args.empty() && media::feedFromName(c.args[0], kind)) app.browser()->openFeed(kind);
+    } else if (c.op == "open-playlist") {
+      if (app.browser() && !c.args.empty()) {
+        media::Item it;
+        it.kind = media::ItemKind::Playlist;
+        it.id = media::isYoutubePlaylistId(c.args[0]) ? c.args[0] : media::youtubePlaylistItemId(c.args[0]);
+        app.browser()->openPlaylist(it);
+      }
+    } else if (c.op == "cookies") {
+      app.setYoutubeCookies(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "open-media-url") {
       if (app.browser()) app.browser()->openMediaUrl();
     } else if (c.op == "open-server") {

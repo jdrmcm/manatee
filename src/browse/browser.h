@@ -14,6 +14,7 @@
 #include "media/media_tools.h"
 #include "media/repository.h"
 #include "media/seerr.h"
+#include "media/youtube_repository.h"
 #include "media/session.h"
 #include "net/http.h"
 #include "scene/anchor.h"
@@ -79,6 +80,7 @@ class BrowserHost {
     bool passthroughAvailable = false;
     bool backgroundDownloads = true;  // downloads go on after the app closes
     bool finishOnCharger = false;     // and keep the headset awake on the charger
+    bool youtubeCookies = false;      // retry blocked videos with Firefox's cookies
   };
   virtual Prefs prefs() const { return {}; }
   // Goes up when any of them change, here or on the quick bar.
@@ -90,6 +92,7 @@ class BrowserHost {
   virtual void setEnvironment(Environment e) {}
   virtual void setBackgroundDownloads(bool on) {}
   virtual void setFinishOnCharger(bool on) {}
+  virtual void setYoutubeCookies(bool on) {}
   // Unix seconds since when downloads that finished count as done in the
   // background (the app last handed its queue over), 0 if none.
   virtual int64_t backgroundSince() const { return 0; }
@@ -202,6 +205,11 @@ class Browser : public ui::NodeObserver {
   void openChannel(const media::Item& channel);
   // A video's comments; `info` from its page (empty: asks YouTube).
   void openComments(const media::Item& video, const media::YtCommentsInfo& info = {});
+  // Sign in to YouTube with a TV code; one of the account's feeds as a
+  // grid; a playlist's page (openItem() opens it for "ytp:" ids).
+  void openYoutubeSignIn();
+  void openFeed(media::YtFeedKind kind);
+  void openPlaylist(const media::Item& playlist);
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);

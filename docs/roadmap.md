@@ -18,6 +18,16 @@ These exist but have not been proven on real hardware or servers.
   reopening has only run with addresses made to expire early).
 - YouTube comments on the Frame with the stick and the pointer, and the
   Downloads tab's size for a YouTube download there.
+- YouTube sign-in with a real account. The code request against Google
+  works; approving it, the token refresh and the signed-in pages have
+  only met `tools/fake_youtube.py`. The TV layouts of home and
+  subscriptions follow SmartTube's signed-in samples (2025 and February
+  2026); the playlist library (`FEplaylist_aggregation`), Watch Later
+  (`VLWL`) and history (`FEhistory`) have no signed-in sample at all and
+  need a look at what YouTube sends (youtube.md, Sign-in, What still
+  needs a real account).
+- The Firefox cookies fallback with an age-restricted video and Flathub's
+  Firefox on the Frame.
 - Background downloads on the Frame: the systemd unit, a close from Steam
   (does it send a signal?), the charger supply's name in sysfs, and
   whether the sleep lock holds against Steam's own suspend.
@@ -73,19 +83,29 @@ These exist but have not been proven on real hardware or servers.
 ## YouTube
 
 The design and the reasons are in [youtube.md](youtube.md). Phases 1 to
-3 exist: yt-dlp and Deno as an updatable part, Paste media URL, the
+4 exist: yt-dlp and Deno as an updatable part, Paste media URL, the
 YouTube tab (also without Jellyfin), search, video and channel pages,
 playback, downloads with a size choice, comments (the first page kept
-with a download) and the offline pages.
+with a download), the offline pages, sign-in with a TV code and the
+account's feeds, and Firefox cookies for videos that need an account.
 
-- Phase 4: sign-in with a TV code (yt.be/activate on the phone); home
-  feed, subscriptions, Watch Later, playlists, history. Cookies from
-  Firefox on the Frame for videos that need an account.
+- Report playback to the account's history. The TV client's `player`
+  answer carries `playbackTracking` (videostats playback and watchtime
+  addresses); pinging them with the account's token, as the TV app does,
+  would mark videos watched and keep YouTube's resume points. Left out
+  for now: it is one more `player` call per video with the account, the
+  pings' parameters (cpn, cmt, lact, rt, the watched ranges) are
+  undocumented and easy to get wrong, and nothing can check them without
+  a real account.
+- Like, subscribe and add to Watch Later from the video page (TV client
+  `like/like`, `subscription/subscribe`, `browse/edit_playlist`).
+- The subscriptions page per channel (each channel tab's own feed).
 - Phase 5: Link with TV code, so the phone's YouTube app can send videos.
 - A daily check for a new yt-dlp while online.
 - Channel and playlist downloads ("the last 5 from this channel"), still
   one at a time.
-- Playlists and the channel's Shorts and Live tabs; recent searches.
+- A channel's playlists, Shorts and Live tabs; public playlists signed
+  out; recent searches.
 - Subtitles and chapters for YouTube videos (yt-dlp has both).
 - Comments: emoji (the bundled fonts have none, so they are left out),
   links and timestamps in comment text that seek the video, and the

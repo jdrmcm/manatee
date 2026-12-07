@@ -1,13 +1,15 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt,
-// environment), the server (addresses, Seerr, sign out), playback (each
-// library's default audio and subtitles), yt-dlp, and downloads after the
-// app closes. Two columns, so it all fits on one page.
+// environment), YouTube (the account, yt-dlp, the cookies fallback), the
+// server (addresses, Seerr, sign out), playback (each library's default
+// audio and subtitles), and downloads after the app closes. Two columns;
+// the page scrolls when the focus moves below the fold.
 // Everything here is also reachable where it is used (the quick bar, a
 // library's page); this is the place to find it all at once.
 #include <cmath>
 
 #include "browse/screens.h"
 #include "browse/track_choice.h"
+#include "browse/youtube_look.h"
 #include "media/media_tools.h"
 #include "media/tracks.h"
 
@@ -107,8 +109,13 @@ class SettingsScreen : public Screen {
     page->gap = 26;
     page->add<Label>("Settings", look::kTitle, FontWeight::SemiBold);
 
-    Node* columns = page->add<Node>();
+    auto* body = page->add<ScrollList>();
+    body->maxHeight = 1080 - 52 - 26 - 70;
+    body->align = Align::Stretch;
+    body->margin = 100;  // room for the note under a row
+    Node* columns = body->add<Node>();
     columns->axis = Axis::Row;
+    columns->padding = Insets{0, 0, 0, 40};
     columns->gap = 1920 - 2 * look::kSide - 2 * kColumn;
     auto column = [&] {
       Node* c = columns->add<Node>();
@@ -122,9 +129,9 @@ class SettingsScreen : public Screen {
     Node* right = column();
     buildAppearance(left);
     buildScreen(left);
+    buildYoutube(left);
     buildServer(right);
     buildPlayback(right);
-    buildYoutube(right);
     buildDownloads(right);
 
     prefsShown_ = b_.host().prefsVersion();
@@ -165,6 +172,14 @@ class SettingsScreen : public Screen {
       syncServer();
     }
     if (auto* t = b_.host().mediaTools(); t && t->version() != toolsShown_) syncTools();
+    if (auto* y = yt::youtube(repo()); y && y->version() != ytShown_) syncAccount();
+    if (confirmYtOut_ > 0) {
+      confirmYtOut_ -= dt;
+      if (confirmYtOut_ <= 0 || !ytAccountButton_->focused) {
+        confirmYtOut_ = 0;
+        syncAccount();
+      }
+    }
     if (confirmOut_ > 0) {
       confirmOut_ -= dt;
       if (confirmOut_ <= 0 || !signOut_->focused) {
@@ -195,6 +210,7 @@ class SettingsScreen : public Screen {
     r->axis = Axis::Row;
     r->align = Align::Center;
     r->gap = 12;
+    r->revealTarget = true;  // the page scrolls to the whole row
     auto* l = r->add<Label>(label, look::kBody, FontWeight::Medium);
     l->width = kLabelW;
     return r;
@@ -225,6 +241,7 @@ class SettingsScreen : public Screen {
     Node* grid = col->add<Node>();
     grid->axis = Axis::Row;
     grid->gap = 14;
+    grid->revealTarget = true;
     grid->padding = Insets{-6, 0, 0, 6};  // the circles line up with the text, not their focus room
     for (auto& o : accentOptions()) {
       auto* s = grid->add<Swatch>(Color::hex(o.rgba));
@@ -335,10 +352,47 @@ class SettingsScreen : public Screen {
     loadLibraries();
   }
 
-  // yt-dlp and Deno: their versions and the Update button.
+  // The YouTube account (sign in or out), yt-dlp and Deno (versions,
+  // Update), and the cookies fallback for videos that need an account.
   void buildYoutube(Node* col) {
     heading(col, "YouTube");
-    Node* r = row(col, "yt-dlp");
+    Node* r = row(col, "Account");
+    ytAvatar_ = r->add<Image>();
+    ytAvatar_->width = ytAvatar_->height = 44;
+    ytAvatar_->radius = 22;
+    ytAvatar_->placeholder = Color::hex(0x2A2E35FF);
+    Node* who = r->add<Node>();
+    who->axis = Axis::Column;
+    who->grow = 1;
+    who->gap = 2;
+    ytAccount_ = who->add<Label>("", look::kBody);
+    ytAccount_->color = theme().textDim;
+    ytAccount_->setWrap(kColumn - kLabelW - 250, 2);
+    ytHandle_ = who->add<Label>("", look::kSmall);
+    ytHandle_->color = theme().textDim;
+    ytHandle_->setWrap(kColumn - kLabelW - 250, 1);
+    // Signing out takes two presses: the first asks.
+    ytAccountButton_ = r->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Pill);
+    ytAccountButton_->onActivate = [this] {
+      auto* y = yt::youtube(repo());
+      if (!y || !y->auth()) return;
+      if (!y->signedIn()) {
+        y->auth()->clearNotice();
+        b_.openYoutubeSignIn();
+        return;
+      }
+      if (confirmYtOut_ > 0) {
+        confirmYtOut_ = 0;
+        y->auth()->signOut();
+        y->forgetAccount();
+        syncAccount();
+      } else {
+        confirmYtOut_ = 4;
+        ytAccountButton_->setLabel("Sign out?");
+      }
+    };
+
+    r = row(col, "yt-dlp");
     toolsText_ = r->add<Label>("", look::kSmall);
     toolsText_->color = theme().textDim;
     toolsText_->grow = 1;
@@ -347,7 +401,43 @@ class SettingsScreen : public Screen {
     toolsUpdate_->onActivate = [this] {
       if (auto* t = b_.host().mediaTools()) t->update();
     };
+
+    r = row(col, "Blocked videos");
+    cookiesOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setYoutubeCookies(false); });
+    cookiesOn_ = choice(r, Icon::None, "Use Firefox cookies", [this] { b_.host().setYoutubeCookies(true); });
+    note(col, "Retries age-restricted or members-only videos with your Firefox sign-in. Heavy use can get that "
+              "account blocked.");
     syncTools();
+    syncAccount();
+  }
+
+  void syncAccount() {
+    auto* y = yt::youtube(repo());
+    media::YoutubeAuth* auth = y ? y->auth() : nullptr;
+    ytShown_ = y ? y->version() : 0;
+    if (!auth) {
+      ytAccount_->setText("Not available in this build");
+      ytAccountButton_->setVisible(false);
+      ytAvatar_->setVisible(false);
+      return;
+    }
+    bool in = auth->signedIn();
+    media::YoutubeAccount a = auth->account();
+    std::string text = !in              ? (auth->notice().empty() ? "Not signed in" : auth->notice())
+                       : a.name.empty() ? "Signed in"
+                                        : a.name;
+    ytAccount_->setText(text);
+    ytHandle_->setText(in ? a.handle : std::string());
+    ytHandle_->setVisible(in && !a.handle.empty());
+    ytAccount_->color = in ? theme().text : theme().textDim;
+    ytAccount_->invalidate();
+    ytAvatar_->setVisible(in);
+    media::Repository* rp = repo();
+    if (in && rp && !a.photo.empty())
+      ytAvatar_->setRequest(rp->image({"web", media::ImageKind::Primary, a.photo, 0}, look::bucketWidth(44)));
+    if (confirmYtOut_ <= 0) ytAccountButton_->setLabel(in ? "Sign out" : "Sign in");
+    // Signing in needs the network.
+    ytAccountButton_->setVisible(in || y->online());
   }
 
   void syncTools() {
@@ -408,6 +498,8 @@ class SettingsScreen : public Screen {
     bgOff_->setSelected(!p.backgroundDownloads);
     bgOn_->setSelected(p.backgroundDownloads && !p.finishOnCharger);
     bgCharger_->setSelected(p.backgroundDownloads && p.finishOnCharger);
+    cookiesOff_->setSelected(!p.youtubeCookies);
+    cookiesOn_->setSelected(p.youtubeCookies);
     if (envs_[2]->enabled != p.passthroughAvailable) {
       envs_[2]->enabled = p.passthroughAvailable;
       envs_[2]->invalidate();
@@ -591,6 +683,11 @@ class SettingsScreen : public Screen {
   ActionButton* toolsUpdate_ = nullptr;
   bool linkedShown_ = false, signedInShown_ = false;
   float confirmOut_ = 0;
+  Image* ytAvatar_ = nullptr;
+  Label *ytAccount_ = nullptr, *ytHandle_ = nullptr;
+  ActionButton *ytAccountButton_ = nullptr, *cookiesOff_ = nullptr, *cookiesOn_ = nullptr;
+  uint64_t ytShown_ = 0;
+  float confirmYtOut_ = 0;
 };
 
 }  // namespace

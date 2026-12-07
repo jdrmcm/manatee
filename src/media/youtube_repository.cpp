@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -27,6 +28,8 @@ const char* kChannelsKey = "yt/channels";
 const char* kVisitorKey = "yt/visitor";
 const char* kCommentsFile = "comments.json";  // in a download's folder, with comments/<n>.img
 constexpr size_t kSavedComments = 20;
+constexpr int64_t kFeedFreshS = 300;  // the tab asks for a signed-in feed again after this
+constexpr size_t kFeedRow = 20;       // cards in a feed's row on the tab
 
 int64_t steadyMs() {
   using namespace std::chrono;
@@ -261,50 +264,357 @@ void YoutubeRepository::rememberChannel(const Item& channel) {
 
 void YoutubeRepository::home(Callback<std::vector<Row>> cb) {
   bool on = online();
+  bool account = on && signedIn();
   std::weak_ptr<bool> alive = alive_;
-  pool_.post([this, alive, cb, on] {
-    Result<std::vector<Row>> r;
-    r.ok = true;
+  pool_.post([this, alive, cb, on, account] {
     std::vector<DownloadEntry> dl = downloaded();
     std::vector<Item> downloads;
     for (auto& e : dl) downloads.push_back(e.item);
-    auto row = [&](const std::string& id, const std::string& title, std::vector<Item> items) {
-      if (items.empty()) return;
-      Row row;
-      row.id = id;
-      row.title = title;
-      row.kind = RowKind::RecentlyAdded;
-      row.items = std::move(items);
-      r.value.push_back(std::move(row));
-    };
-    std::vector<Item> going;
-    if (on) {
-      std::vector<Item> recent = loadList(kRecentKey);
-      overlay(recent);
-      for (auto& it : recent)
-        if (it.user.inProgress()) going.push_back(it);
-      row("continue", "Continue watching", going);
-      row("downloaded", "Downloaded", downloads);
-      if (recent.size() > 30) recent.resize(30);
-      row("watched", "Watched", recent);
-      row("channels", "Channels", loadList(kChannelsKey));
-    } else {
-      for (auto& it : downloads)
-        if (it.user.inProgress()) going.push_back(it);
-      row("continue", "Continue watching", going);
-      row("added", "Recently added", downloads);
-      // A row per channel, the channel with the newest download first.
-      std::vector<std::string> order;
-      std::map<std::string, std::vector<Item>> by;
-      for (auto& it : downloads) {
-        std::string key = it.channel.empty() ? std::string("?") : it.channel;
-        if (!by.count(key)) order.push_back(key);
-        by[key].push_back(it);
+    auto build = [&](std::vector<YtFeedKind>* stale) {
+      Result<std::vector<Row>> r;
+      r.ok = true;
+      auto row = [&](const std::string& id, const std::string& title, std::vector<Item> items) {
+        if (items.empty()) return;
+        Row row;
+        row.id = id;
+        row.title = title;
+        row.kind = RowKind::RecentlyAdded;
+        row.items = std::move(items);
+        r.value.push_back(std::move(row));
+      };
+      std::vector<Item> going;
+      if (on) {
+        std::vector<Item> recent = loadList(kRecentKey);
+        overlay(recent);
+        for (auto& it : recent)
+          if (it.user.inProgress()) going.push_back(it);
+        row("continue", "Continue watching", going);
+        std::vector<Item> subscribed;
+        if (account) accountRows(r.value, subscribed, stale);
+        row("downloaded", "Downloaded", downloads);
+        if (recent.size() > 30) recent.resize(30);
+        row("watched", "Watched", recent);
+        // Subscriptions first, then channels opened here.
+        std::vector<Item> channels = subscribed;
+        for (auto& c : loadList(kChannelsKey)) {
+          bool have = false;
+          for (auto& s : channels) have |= s.id == c.id;
+          if (!have) channels.push_back(c);
+        }
+        row("channels", "Channels", channels);
+      } else {
+        for (auto& it : downloads)
+          if (it.user.inProgress()) going.push_back(it);
+        row("continue", "Continue watching", going);
+        row("added", "Recently added", downloads);
+        // A row per channel, the channel with the newest download first.
+        std::vector<std::string> order;
+        std::map<std::string, std::vector<Item>> by;
+        for (auto& it : downloads) {
+          std::string key = it.channel.empty() ? std::string("?") : it.channel;
+          if (!by.count(key)) order.push_back(key);
+          by[key].push_back(it);
+        }
+        for (auto& key : order) row("ch:" + key, key == "?" ? "Other" : key, by[key]);
       }
-      for (auto& key : order) row("ch:" + key, key == "?" ? "Other" : key, by[key]);
+      return r;
+    };
+    std::vector<YtFeedKind> stale;
+    deliver(cb, build(&stale));
+    if (stale.empty()) return;
+    // Fresh feeds, then the rows again.
+    bool any = false;
+    for (YtFeedKind k : stale) {
+      if (*cancel_) return;
+      std::string error;
+      if (k == YtFeedKind::Subscriptions) {
+        YtSubscriptions subs;
+        if (fetchSubscriptions(subs, error) && store_ && !accountKey("subscriptions").empty()) {
+          store_->put(accountKey("subscriptions"), serialize(subs));
+          any = true;
+        }
+      } else {
+        YtFeed f;
+        std::string key = accountKey(std::string("feed/") + feedName(k));
+        if (fetchFeed(k, f, error) && store_ && !key.empty()) {
+          store_->put(key, serialize(f));
+          any = true;
+        }
+      }
+      if (!error.empty()) LOGW("youtube: %s feed: %s", feedName(k), error.c_str());
+      if (!signedIn() || steadyMs() < unreachableUntil_) break;
     }
+    if (any) deliver(cb, build(nullptr));
+  });
+}
+
+const char* feedName(YtFeedKind k) {
+  switch (k) {
+    case YtFeedKind::Home: return "home";
+    case YtFeedKind::Subscriptions: return "subscriptions";
+    case YtFeedKind::WatchLater: return "wl";
+    case YtFeedKind::Playlists: return "playlists";
+    case YtFeedKind::History: return "history";
+  }
+  return "home";
+}
+
+const char* feedTitle(YtFeedKind k) {
+  switch (k) {
+    case YtFeedKind::Home: return "Home";
+    case YtFeedKind::Subscriptions: return "Subscriptions";
+    case YtFeedKind::WatchLater: return "Watch Later";
+    case YtFeedKind::Playlists: return "Playlists";
+    case YtFeedKind::History: return "History";
+  }
+  return "";
+}
+
+bool feedFromName(const std::string& name, YtFeedKind& out) {
+  for (YtFeedKind k : {YtFeedKind::Home, YtFeedKind::Subscriptions, YtFeedKind::WatchLater, YtFeedKind::Playlists,
+                       YtFeedKind::History})
+    if (name == feedName(k)) {
+      out = k;
+      return true;
+    }
+  return false;
+}
+
+bool YoutubeRepository::signedIn() const { return hooks_.auth && hooks_.auth->signedIn(); }
+
+std::string YoutubeRepository::accountKey(const std::string& what) const {
+  std::string k = hooks_.auth ? hooks_.auth->storeKey() : std::string();
+  return k.empty() ? std::string() : "yt/acct/" + k + "/" + what;
+}
+
+void YoutubeRepository::accountRows(std::vector<Row>& rows, std::vector<Item>& channels,
+                                    std::vector<YtFeedKind>* stale) {
+  if (!store_) return;
+  int64_t now = int64_t(std::time(nullptr));
+  auto fresh = [&](const std::string& key, std::string& value) {
+    int64_t at = 0;
+    bool have = store_->get(key, value, &at);
+    if (stale && (!have || now - at > kFeedFreshS)) return have ? 1 : -1;  // stale, or missing
+    return have ? 0 : -1;
+  };
+  for (YtFeedKind k : {YtFeedKind::Home, YtFeedKind::Subscriptions, YtFeedKind::WatchLater, YtFeedKind::Playlists,
+                       YtFeedKind::History}) {
+    std::string value;
+    std::vector<Item> items;
+    int state;
+    if (k == YtFeedKind::Subscriptions) {
+      state = fresh(accountKey("subscriptions"), value);
+      YtSubscriptions subs;
+      if (state >= 0 && deserialize(value, subs)) {
+        items = subs.videos.items;
+        channels = subs.channels;
+      }
+    } else {
+      state = fresh(accountKey(std::string("feed/") + feedName(k)), value);
+      YtFeed f;
+      if (state >= 0 && deserialize(value, f)) items = f.items;
+    }
+    if (stale && state != 0) stale->push_back(k);
+    if (items.size() > kFeedRow) items.resize(kFeedRow);
+    overlay(items);
+    if (items.empty()) continue;
+    Row row;
+    row.id = std::string("feed:") + feedName(k);
+    row.title = feedTitle(k);
+    row.kind = RowKind::RecentlyAdded;
+    row.libraryId = feedName(k);
+    row.items = std::move(items);
+    rows.push_back(std::move(row));
+  }
+}
+
+YoutubeRepository::Fetch YoutubeRepository::tvPost(const std::string& endpoint, const std::string& body,
+                                                   std::string& out, std::string& error) {
+  YoutubeAuth* auth = hooks_.auth;
+  if (!auth) {
+    error = "Not signed in to YouTube";
+    return Fetch::Failed;
+  }
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    std::string token;
+    YoutubeAuth::Token t = auth->accessToken(token, error);
+    if (t == YoutubeAuth::Token::Unreachable) {
+      unreachableUntil_ = steadyMs() + kUnreachableMs;
+      return Fetch::Unreachable;
+    }
+    if (t == YoutubeAuth::Token::Revoked) forgetAccount();
+    if (t != YoutubeAuth::Token::Ok) return Fetch::Failed;
+    net::Request r;
+    r.method = "POST";
+    r.url = innertube::endpointUrl(endpoint);
+    r.headers = innertube::tvHeaders(token);
+    r.body = body;
+    r.connectTimeoutMs = 4000;
+    r.timeoutMs = 15000;
+    r.cancel = cancel_;
+    net::Response res = transport_->send(r);
+    if (res.status == 0) {
+      error = "Can't reach YouTube";
+      LOGW("youtube: TV %s failed (%s)", endpoint.c_str(), res.error.c_str());
+      unreachableUntil_ = steadyMs() + kUnreachableMs;
+      return Fetch::Unreachable;
+    }
+    unreachableUntil_ = 0;
+    if (res.status == 401 || res.status == 403) {
+      LOGW("youtube: TV %s answered %d, refreshing the token", endpoint.c_str(), res.status);
+      auth->refused(token);
+      continue;
+    }
+    if (!res.ok()) {
+      error = res.status == 429 ? "YouTube limits requests; try again later" : "YouTube did not answer";
+      LOGW("youtube: TV %s answered %d", endpoint.c_str(), res.status);
+      return Fetch::Failed;
+    }
+    out = std::move(res.body);
+    return Fetch::Ok;
+  }
+  error = "YouTube refused the account";
+  return Fetch::Failed;
+}
+
+bool YoutubeRepository::fetchFeed(YtFeedKind kind, YtFeed& out, std::string& error) {
+  const char* id = kind == YtFeedKind::Home         ? innertube::kTvHome
+                   : kind == YtFeedKind::WatchLater ? innertube::kTvWatchLater
+                   : kind == YtFeedKind::Playlists  ? innertube::kTvPlaylists
+                   : kind == YtFeedKind::History    ? innertube::kTvHistory
+                                                    : innertube::kTvSubscriptions;
+  std::string body;
+  if (tvPost("browse", innertube::tvBrowseBody(id), body, error) != Fetch::Ok) return false;
+  if (kind == YtFeedKind::Subscriptions) {
+    YtSubscriptions subs;
+    if (!innertube::parseTvSubscriptions(body, subs)) {
+      error = "YouTube sent an answer the app can't read";
+      return false;
+    }
+    out = subs.videos;
+  } else if (!innertube::parseTvFeed(body, out)) {
+    error = "YouTube sent an answer the app can't read";
+    return false;
+  }
+  // Playlists holds playlists; the others videos.
+  bool lists = kind == YtFeedKind::Playlists;
+  out.items.erase(std::remove_if(out.items.begin(), out.items.end(),
+                                 [&](const Item& it) {
+                                   return lists ? it.kind != ItemKind::Playlist : it.kind != ItemKind::Video;
+                                 }),
+                  out.items.end());
+  LOGI("youtube: %s, %zu items", feedName(kind), out.items.size());
+  return true;
+}
+
+bool YoutubeRepository::fetchSubscriptions(YtSubscriptions& out, std::string& error) {
+  std::string body;
+  if (tvPost("browse", innertube::tvBrowseBody(innertube::kTvSubscriptions), body, error) != Fetch::Ok) return false;
+  if (!innertube::parseTvSubscriptions(body, out)) {
+    error = "YouTube sent an answer the app can't read";
+    return false;
+  }
+  auto& v = out.videos.items;
+  v.erase(std::remove_if(v.begin(), v.end(), [](const Item& it) { return it.kind != ItemKind::Video; }), v.end());
+  LOGI("youtube: subscriptions, %zu videos, %zu channels", v.size(), out.channels.size());
+  return true;
+}
+
+void YoutubeRepository::feed(YtFeedKind kind, Callback<YtFeed> cb) {
+  std::string key = accountKey(std::string("feed/") + feedName(kind));
+  if (!online() || key.empty()) {
+    Result<YtFeed> r;
+    r.error = key.empty() ? "Not signed in to YouTube" : "Offline";
+    deliver(cb, std::move(r));
+    return;
+  }
+  if (kind == YtFeedKind::Subscriptions) {
+    subscriptions([cb](const Result<YtSubscriptions>& r0) {
+      Result<YtFeed> r;
+      r.ok = r0.ok;
+      r.cached = r0.cached;
+      r.final = r0.final;
+      r.error = r0.error;
+      r.value = r0.value.videos;
+      cb(r);
+    });
+    return;
+  }
+  auto fetch = [this, kind](YtFeed& out, std::string& error) { return fetchFeed(kind, out, error); };
+  cachedThenFetch<YtFeed>(key, [this, cb](const Result<YtFeed>& r0) {
+    Result<YtFeed> r = r0;
+    overlay(r.value.items);
+    cb(r);
+  }, fetch);
+}
+
+void YoutubeRepository::subscriptions(Callback<YtSubscriptions> cb) {
+  std::string key = accountKey("subscriptions");
+  if (!online() || key.empty()) {
+    Result<YtSubscriptions> r;
+    r.error = key.empty() ? "Not signed in to YouTube" : "Offline";
+    deliver(cb, std::move(r));
+    return;
+  }
+  auto fetch = [this](YtSubscriptions& out, std::string& error) { return fetchSubscriptions(out, error); };
+  cachedThenFetch<YtSubscriptions>(key, [this, cb](const Result<YtSubscriptions>& r0) {
+    Result<YtSubscriptions> r = r0;
+    overlay(r.value.videos.items);
+    cb(r);
+  }, fetch);
+}
+
+void YoutubeRepository::playlist(const std::string& playlistId, Callback<YtPlaylistPage> cb) {
+  std::string key = accountKey("playlist/" + playlistId);
+  if (!online() || key.empty()) {
+    Result<YtPlaylistPage> r;
+    r.error = key.empty() ? "Not signed in to YouTube" : "Offline";
+    deliver(cb, std::move(r));
+    return;
+  }
+  std::string id = playlistId;
+  auto fetch = [this, id](YtPlaylistPage& out, std::string& error) {
+    std::string body;
+    if (tvPost("browse", innertube::tvBrowseBody("VL" + id), body, error) != Fetch::Ok) return false;
+    if (!innertube::parseTvPlaylist(body, out)) {
+      error = "Playlist unavailable";
+      return false;
+    }
+    auto& v = out.videos;
+    v.erase(std::remove_if(v.begin(), v.end(), [](const Item& it) { return it.kind != ItemKind::Video; }), v.end());
+    if (out.playlist.id.empty()) out.playlist.id = youtubePlaylistItemId(id);
+    LOGI("youtube: playlist, %zu videos", v.size());
+    return true;
+  };
+  cachedThenFetch<YtPlaylistPage>(key, [this, cb](const Result<YtPlaylistPage>& r0) {
+    Result<YtPlaylistPage> r = r0;
+    overlay(r.value.videos);
+    cb(r);
+  }, fetch);
+}
+
+void YoutubeRepository::feedMore(const std::string& token, Callback<YtFeed> cb) {
+  if (!online() || token.empty() || !signedIn()) {
+    Result<YtFeed> r;
+    r.error = "Offline";
+    deliver(cb, std::move(r));
+    return;
+  }
+  pool_.post([this, token, cb] {
+    Result<YtFeed> r;
+    std::string body;
+    if (tvPost("browse", innertube::tvContinuationBody(token), body, r.error) == Fetch::Ok) {
+      r.ok = innertube::parseTvFeed(body, r.value);
+      if (!r.ok) r.error = "YouTube sent an answer the app can't read";
+    }
+    overlay(r.value.items);
     deliver(cb, std::move(r));
   });
+}
+
+void YoutubeRepository::forgetAccount() {
+  if (store_) store_->erasePrefixed("yt/acct/");
+  ++version_;
 }
 
 void YoutubeRepository::search(const std::string& query, Callback<YtFeed> cb) {

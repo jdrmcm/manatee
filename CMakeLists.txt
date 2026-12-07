@@ -44,6 +44,7 @@ add_library(matinee_media STATIC
   src/core/log.cpp
   src/core/paths.cpp
   src/core/process.cpp
+  src/core/qr.cpp
   src/core/tasks.cpp
   src/net/http.cpp
   src/media/model.cpp
@@ -68,6 +69,7 @@ add_library(matinee_media STATIC
   src/media/ytdlp.cpp
   src/media/innertube.cpp
   src/media/youtube_repository.cpp
+  src/media/youtube_auth.cpp
   src/media/background.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
@@ -121,6 +123,8 @@ add_library(matinee_core STATIC
   src/browse/media_url_screen.cpp
   src/browse/youtube_look.cpp
   src/browse/youtube_screen.cpp
+  src/browse/youtube_signin_screen.cpp
+  src/browse/youtube_feed_screen.cpp
   src/browse/youtube_search_screen.cpp
   src/browse/youtube_video_screen.cpp
   src/browse/youtube_channel_screen.cpp

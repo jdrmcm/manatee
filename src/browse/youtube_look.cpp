@@ -38,7 +38,8 @@ void VideoBackdrop::step(Backdrop* b) {
 }
 
 VideoRow makeVideoRow(Browser& b, Node* parent, const std::string& id, const std::string& title,
-                      std::function<const std::vector<media::Item>*()> items, bool showChannel) {
+                      std::function<const std::vector<media::Item>*()> items, bool showChannel,
+                      std::function<void()> seeAll) {
   VideoRow rv;
   rv.id = id;
   rv.box = parent->add<Node>();
@@ -60,9 +61,14 @@ VideoRow makeVideoRow(Browser& b, Node* parent, const std::string& id, const std
     return c;
   };
   Browser* br = &b;
-  list->bind = [br, items](Node* n, int i) {
+  list->bind = [br, items, seeAll](Node* n, int i) {
     auto* c = static_cast<Card*>(n);
     const std::vector<media::Item>* v = items();
+    if (v && seeAll && i == int(v->size())) {
+      c->bindMore("See all");
+      c->onActivate = seeAll;
+      return;
+    }
     if (!v || i >= int(v->size())) return c->bindPlaceholder();
     media::Item it = (*v)[i];
     c->bindItem(it, br->host().repo());

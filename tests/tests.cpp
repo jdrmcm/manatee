@@ -43,6 +43,8 @@
 #include "media/ytdlp.h"
 #include "media/innertube.h"
 #include "media/youtube_repository.h"
+#include "media/youtube_auth.h"
+#include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
@@ -2719,6 +2721,509 @@ static void testSidePanel() {
   CHECK(browse::yt::withoutEmoji("\xE6\x97\xA5\xE6\x9C\xAC") == "\xE6\x97\xA5\xE6\x9C\xAC");
 }
 
+// The TV client's layouts: tiles in shelves, grids and playlists; ads and
+// Shorts left out; the list's own continuation, not a shelf's.
+static void testTvLayouts() {
+  using namespace media;
+  YtFeed f;
+  CHECK(innertube::parseTvFeed(fixture("tv_topic.json"), f));
+  // The large playlist tile has no title and is left out.
+  CHECK(f.items.size() == 4 && f.more == "TV_SECTION_MORE");
+  if (f.items.size() == 4) {
+    const Item& hero = f.items[0];
+    CHECK(hero.id == "yt:aAkMkVFwAoo" && hero.kind == ItemKind::Video && hero.channel == "Mariah Carey");
+    CHECK(hero.views == "1B views" && hero.published == "6 years ago" && hero.runtime == 243);
+    const Item& pl = f.items[1];
+    CHECK(pl.id == "ytp:PL4fGSI1pDJn4yCNzulPkUbxgr4pl0gmI-" && pl.kind == ItemKind::Playlist);
+    CHECK(pl.name == "Top 100 Live Performances - United States" && pl.channel == "YouTube Music Global Charts");
+    CHECK(pl.channelId == "UCrKZcyOJVWnJ60zM1XWllNw" && pl.views == "Chart \xE2\x80\xA2 100 songs" && pl.thumb.valid());
+    CHECK(f.items[2].id == "yt:DJ4v8fUcTvA" && f.items[2].channel == "LISA" && f.items[2].views == "6.3M views");
+    CHECK(f.items[2].published == "3 days ago" && f.items[2].runtime == 176 && f.items[2].thumb.valid());
+  }
+  CHECK(!innertube::parseTvFeed("nope", f) && !innertube::parseTvFeed("{}", f));
+
+  // Signed-in home: the ad and the Shorts go, a resume point comes along,
+  // the top channels come as channels.
+  CHECK(innertube::parseTvFeed(fixture("tv_home.json"), f));
+  std::vector<std::string> ids;
+  for (auto& it : f.items) ids.push_back(it.id);
+  CHECK((ids == std::vector<std::string>{"yt:DJ4v8fUcTvA", "yt:aAkMkVFwAoo", "yt:TtIBLF0K6gM", "yt:s-j9HRYP1fU",
+                                         "ytc:UCHnyfMqiRRG1u-2MsSQLbXA"}));
+  CHECK(f.more == "TV_HOME_MORE");
+  if (f.items.size() == 5) {
+    CHECK(f.items[2].user.inProgress() && std::abs(f.items[2].user.position - 272 * 0.4) < 0.01);
+    CHECK(f.items[4].kind == ItemKind::Channel && f.items[4].name == "Veritasium");
+    CHECK(f.items[4].views == "18M subscribers" && f.items[4].tagline == "@veritasium" && f.items[4].primary.valid());
+  }
+
+  // Subscriptions: the All tab's videos, a channel per tab.
+  YtSubscriptions subs;
+  CHECK(innertube::parseTvSubscriptions(fixture("tv_subscriptions.json"), subs));
+  CHECK(subs.videos.items.size() == 4 && subs.videos.more == "TV_SUBS_MORE");
+  if (subs.videos.items.size() == 4) {
+    CHECK(subs.videos.items[0].id == "yt:LIVEVIDEO01" && subs.videos.items[0].published == "Live");
+    CHECK(subs.videos.items[0].views == "31 watching" && subs.videos.items[0].runtime == 0);
+    CHECK(subs.videos.items[1].user.inProgress());
+  }
+  CHECK(subs.channels.size() == 2);
+  if (subs.channels.size() == 2) {
+    CHECK(subs.channels[0].id == "ytc:UCHnyfMqiRRG1u-2MsSQLbXA" && subs.channels[0].name == "Veritasium");
+    CHECK(subs.channels[0].kind == ItemKind::Channel && subs.channels[0].primary.valid());
+    CHECK(subs.channels[1].channelId == "UCsXVk37bltHxD1rDPwtNM8Q");
+  }
+  CHECK(innertube::channelIdInParams("igMaChhVQ1lyeElJbFVzSDJ4cldpUW93T0ZxSHc%3D") == "UCYrxIIlUsH2xrWiQowOFqHw");
+  CHECK(innertube::channelIdInParams("cAc%3D").empty() && innertube::channelIdInParams("").empty());
+
+  // A playlist page, and its next part in the compact tile style.
+  YtPlaylistPage pl;
+  CHECK(innertube::parseTvPlaylist(fixture("tv_playlist.json"), pl));
+  CHECK(pl.playlist.id == "ytp:PLFs4vir_WsTwEd-nJgVJCZPNL3HALHHpF" && pl.playlist.kind == ItemKind::Playlist);
+  CHECK(pl.playlist.name == "The Universe and Space stuff");
+  CHECK(pl.playlist.channel == "Kurzgesagt \xE2\x80\x93 In a Nutshell");
+  CHECK(pl.playlist.views == "55 videos  \xC2\xB7  13M views");
+  CHECK(pl.videos.size() == 3 && pl.more == "TV_PLAYLIST_MORE" && pl.playlist.thumb.valid());
+  if (pl.videos.size() == 3) CHECK(pl.videos[0].id == "yt:4_aOIA-vyBo" && pl.videos[0].runtime == 377);
+  CHECK(innertube::parseTvFeed(fixture("tv_playlist_more.json"), f));
+  CHECK(f.items.size() == 2 && f.more == "TV_PLAYLIST_MORE2");
+  if (f.items.size() == 2) CHECK(f.items[0].views == "26M views" && f.items[0].published == "8y ago");
+
+  // The library of playlists (Watch Later among them), and history in the
+  // older grid of gridVideoRenderer.
+  CHECK(innertube::parseTvFeed(fixture("tv_playlists.json"), f));
+  CHECK(f.items.size() == 2);
+  if (f.items.size() == 2) CHECK(f.items[0].id == "ytp:WL" && f.items[0].views == "12 videos");
+  CHECK(innertube::parseTvFeed(fixture("tv_history_old.json"), f));
+  CHECK(f.items.size() == 1 && f.more == "TV_HISTORY_MORE");
+  if (f.items.size() == 1) CHECK(f.items[0].id == "yt:jNQXAC9IVRw" && f.items[0].runtime == 19);
+
+  // The account.
+  std::string name, handle, photo;
+  CHECK(innertube::parseAccount(fixture("tv_accounts.json"), name, handle, photo));
+  CHECK(name == "Test Viewer" && handle == "@testviewer" && photo == "https://yt3.ggpht.com/test-photo=s176");
+  CHECK(!innertube::parseAccount("{}", name, handle, photo));
+
+  // Request shapes.
+  nlohmann::json b = nlohmann::json::parse(innertube::tvBrowseBody(innertube::kTvHome));
+  CHECK(b["browseId"] == "default" && b["context"]["client"]["clientName"] == "TVHTML5");
+  CHECK(b["context"]["client"]["clientVersion"] == innertube::kTvClient.version && !b.contains("params"));
+  CHECK(nlohmann::json::parse(innertube::tvContinuationBody("T"))["continuation"] == "T");
+  CHECK(nlohmann::json::parse(innertube::accountsListBody())["accountReadMask"]["returnOwner"] == true);
+  auto h = innertube::tvHeaders("AT");
+  CHECK(std::find(h.begin(), h.end(), "Authorization: Bearer AT") != h.end());
+  CHECK(std::find(h.begin(), h.end(), "X-YouTube-Client-Name: 7") != h.end());
+  CHECK(innertube::tvHeaders("").size() == h.size() - 1);
+
+  // Stored answers.
+  YtPlaylistPage back;
+  CHECK(deserialize(serialize(pl), back) && back.videos.size() == 3 && back.playlist.name == pl.playlist.name);
+  YtSubscriptions subsBack;
+  CHECK(deserialize(serialize(subs), subsBack) && subsBack.channels.size() == 2 && subsBack.videos.more == "TV_SUBS_MORE");
+  CHECK(isYoutubePlaylistId("ytp:WL") && !isYoutubePlaylistId("yt:x") && youtubePlaylistItemId("WL") == "ytp:WL");
+}
+
+// A fake Google: the TV page and script, the device code, the token
+// endpoint (pending, then the answer `verdict` gives), refreshes, revoke,
+// and the TV client's InnerTube pages from the fixtures.
+class FakeGoogle : public net::Transport {
+ public:
+  std::mutex mu;
+  std::vector<std::string> urls, bodies, auths;
+  std::string verdict = "approve";  // approve, deny, expire
+  int pendingPolls = 2, polls = 0, refreshes = 0, revokes = 0, browses = 0, refusals = 0;
+  std::string refreshAnswer;  // empty: a new access token
+  bool tvPageDown = false;
+  net::Response send(const net::Request& r) override {
+    std::lock_guard<std::mutex> lock(mu);
+    urls.push_back(r.url);
+    bodies.push_back(r.body);
+    std::string auth;
+    for (auto& h : r.headers)
+      if (h.rfind("Authorization: ", 0) == 0) auth = h.substr(15);
+    auths.push_back(auth);
+    net::Response res;
+    res.status = 200;
+    auto has = [&](const char* s) { return r.url.find(s) != std::string::npos; };
+    if (has("youtube.com/tv")) {
+      if (tvPageDown) res.status = 503;
+      else res.body = "<html><script id=\"base-js\" src=\"/s/_/kabuki/base.js\" nonce=\"x\"></script></html>";
+    } else if (has("/s/_/kabuki/base.js")) {
+      res.body = "var a={x:1},b={clientId:\"111-test.apps.googleusercontent.com\",Zq:\"TESTSECRET\"};";
+    } else if (has("/o/oauth2/device/code")) {
+      res.body = R"({"device_code":"DEV1","user_code":"ABC-DEF-GHI","expires_in":1800,"interval":5,"verification_url":"https://yt.be/activate"})";
+    } else if (has("/o/oauth2/token")) {
+      nlohmann::json b = nlohmann::json::parse(r.body, nullptr, false);
+      if (b.value("grant_type", "") == "refresh_token") {
+        ++refreshes;
+        res.body = refreshAnswer.empty()
+                       ? R"({"access_token":"AT)" + std::to_string(refreshes + 1) + R"(","expires_in":3600})"
+                       : refreshAnswer;
+        if (!refreshAnswer.empty()) res.status = 400;
+      } else if (++polls <= pendingPolls) {
+        res.status = 428;
+        res.body = R"({"error":"authorization_pending"})";
+      } else if (verdict == "deny") {
+        res.status = 403;
+        res.body = R"({"error":"access_denied"})";
+      } else if (verdict == "expire") {
+        res.status = 400;
+        res.body = R"({"error":"expired_token"})";
+      } else {
+        res.body = R"({"access_token":"AT1","expires_in":3600,"refresh_token":"RT1","scope":"x","token_type":"Bearer"})";
+      }
+    } else if (has("/o/oauth2/revoke")) {
+      ++revokes;
+    } else if (has("/account/accounts_list")) {
+      res.body = fixture("tv_accounts.json");
+    } else if (has("/youtubei/v1/browse")) {
+      ++browses;
+      if (refusals > 0) {
+        --refusals;
+        res.status = 401;
+        return res;
+      }
+      if (r.body.find("\"continuation\"") != std::string::npos) res.body = fixture("tv_playlist_more.json");
+      else if (r.body.find("\"default\"") != std::string::npos) res.body = fixture("tv_home.json");
+      else if (r.body.find("FEsubscriptions") != std::string::npos) res.body = fixture("tv_subscriptions.json");
+      else if (r.body.find("\"VLWL\"") != std::string::npos || r.body.find("\"VLPL") != std::string::npos)
+        res.body = fixture("tv_playlist.json");
+      else if (r.body.find("FEplaylist_aggregation") != std::string::npos) res.body = fixture("tv_playlists.json");
+      else if (r.body.find("FEhistory") != std::string::npos) res.body = fixture("tv_history_old.json");
+      else res.status = 404;
+    } else {
+      res.status = 404;
+    }
+    return res;
+  }
+  int count(const char* part) {
+    std::lock_guard<std::mutex> lock(mu);
+    int n = 0;
+    for (auto& u : urls) n += u.find(part) != std::string::npos;
+    return n;
+  }
+};
+
+// OAuth helpers, and the whole sign-in against the fake: the client id
+// from the TV page, polling until approved, the account's name, the file
+// kept private, refresh before expiry and after a refused token, a revoked
+// grant, sign-out with revoke, and denied or expired codes.
+static void testYoutubeAuth() {
+  using namespace media;
+  CHECK(oauth::tvScriptUrl("<script nonce=\"a\" id=\"base-js\" src=\"/s/x/base.js\" async></script>") == "/s/x/base.js");
+  CHECK(oauth::tvScriptUrl("<html></html>").empty());
+  TvClientId c;
+  CHECK(oauth::clientFromScript("x={clientId:\"9-a.apps.googleusercontent.com\",Sq:\"SEC\"}", c));
+  CHECK(c.id == "9-a.apps.googleusercontent.com" && c.secret == "SEC");
+  CHECK(!oauth::clientFromScript("clientId:\"not-a-google-id\",x:\"y\"", c));
+  CHECK(oauth::kKnownClient.valid());
+  nlohmann::json body = nlohmann::json::parse(oauth::deviceCodeBody("CID", "DEV"));
+  CHECK(body["client_id"] == "CID" && body["scope"] == oauth::kScope && body["device_model"] == "ytlr::");
+  body = nlohmann::json::parse(oauth::pollBody({"CID", "SEC"}, "DC"));
+  CHECK(body["code"] == "DC" && body["grant_type"] == "http://oauth.net/grant_type/device/1.0");
+  body = nlohmann::json::parse(oauth::refreshBody({"CID", "SEC"}, "RT"));
+  CHECK(body["refresh_token"] == "RT" && body["grant_type"] == "refresh_token" && body["client_secret"] == "SEC");
+  DeviceCode dc;
+  std::string error;
+  CHECK(oauth::parseDeviceCode(R"({"device_code":"D","user_code":"U","interval":7,"expires_in":"900"})", dc, error));
+  CHECK(dc.userCode == "U" && dc.interval == 7 && dc.expiresIn == 900 && dc.verificationUrl == "https://yt.be/activate");
+  CHECK(!oauth::parseDeviceCode(R"({"error_code":"invalid_client"})", dc, error) && !error.empty());
+  YoutubeAccount a;
+  CHECK(oauth::parseToken(R"({"error":"authorization_pending"})", a, 0, error) == oauth::State::Pending);
+  CHECK(oauth::parseToken(R"({"error":"slow_down"})", a, 0, error) == oauth::State::SlowDown);
+  CHECK(oauth::parseToken(R"({"error":"access_denied"})", a, 0, error) == oauth::State::Denied);
+  CHECK(oauth::parseToken(R"({"error":"expired_token"})", a, 0, error) == oauth::State::Expired);
+  CHECK(oauth::parseToken(R"({"error":"invalid_grant"})", a, 0, error) == oauth::State::Revoked);
+  CHECK(oauth::parseToken("<html>", a, 0, error) == oauth::State::Failed);
+  CHECK(oauth::parseToken(R"({"access_token":"A","expires_in":100,"refresh_token":"R"})", a, 50, error) ==
+        oauth::State::Approved);
+  CHECK(a.accessToken == "A" && a.refreshToken == "R" && a.expiresAt == 150);
+  CHECK(oauth::parseToken(R"({"access_token":"B","expires_in":10})", a, 0, error) == oauth::State::Approved);
+  CHECK(a.refreshToken == "R" && a.accessToken == "B");
+  a.name = "N";
+  a.client = {"CID", "SEC"};
+  YoutubeAccount back;
+  CHECK(oauth::accountFrom(oauth::accountJson(a), back) && back.refreshToken == "R" && back.client.secret == "SEC");
+  CHECK(back.name == "N" && !oauth::accountFrom("{}", back));
+
+  std::string dir = "/tmp/matinee-test-ytauth";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::string path = dir + "/youtube.json";
+  FakeGoogle g;
+  int64_t clock = 1000000;
+  {
+    YoutubeAuth auth(path, &g, true);
+    auth.clock = [&] { return clock; };
+    CHECK(!auth.signedIn() && auth.storeKey().empty());
+    std::string token;
+    CHECK(auth.accessToken(token, error) == YoutubeAuth::Token::None);
+    CHECK(auth.requestCode(dc, error));
+    CHECK(dc.userCode == "ABC-DEF-GHI" && dc.deviceCode == "DEV1" && dc.interval == 5);
+    CHECK(g.count("/o/oauth2/device/code") == 1);
+    {
+      std::lock_guard<std::mutex> lock(g.mu);
+      nlohmann::json sent = nlohmann::json::parse(g.bodies.back());
+      CHECK(sent["client_id"] == "111-test.apps.googleusercontent.com");  // read from the TV script
+    }
+    CHECK(auth.poll(dc, error) == oauth::State::Pending);
+    CHECK(auth.poll(dc, error) == oauth::State::Pending);
+    uint64_t v = auth.version();
+    CHECK(auth.poll(dc, error) == oauth::State::Approved);
+    CHECK(auth.signedIn() && auth.version() > v && !auth.storeKey().empty());
+    CHECK(auth.account().name == "Test Viewer" && auth.account().handle == "@testviewer");
+    CHECK(auth.account().refreshToken.empty());  // tokens stay inside
+    struct stat st{};
+    CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+    std::string saved = readFile(path);
+    CHECK(saved.find("RT1") != std::string::npos && saved.find("TESTSECRET") != std::string::npos);
+    // Good for an hour: no request.
+    int before = g.count("/o/oauth2/token");
+    CHECK(auth.accessToken(token, error) == YoutubeAuth::Token::Ok && token == "AT1");
+    CHECK(g.count("/o/oauth2/token") == before);
+    // Close to the end: refreshed with the same client pair.
+    clock += 3600 - 30;
+    CHECK(auth.accessToken(token, error) == YoutubeAuth::Token::Ok && token == "AT2" && g.refreshes == 1);
+    {
+      std::lock_guard<std::mutex> lock(g.mu);
+      nlohmann::json sent = nlohmann::json::parse(g.bodies.back());
+      CHECK(sent["refresh_token"] == "RT1" && sent["client_secret"] == "TESTSECRET");
+    }
+    CHECK(readFile(path).find("AT2") != std::string::npos);
+    // InnerTube refused it: the next call refreshes.
+    auth.refused("AT2");
+    CHECK(auth.accessToken(token, error) == YoutubeAuth::Token::Ok && token == "AT3" && g.refreshes == 2);
+  }
+  {
+    // A new start reads the file; the grant was revoked on Google's side.
+    YoutubeAuth auth(path, &g, true);
+    auth.clock = [&] { return clock + 7200; };
+    CHECK(auth.signedIn() && auth.account().name == "Test Viewer");
+    g.refreshAnswer = R"({"error":"invalid_grant","error_description":"Token has been expired or revoked."})";
+    std::string token;
+    CHECK(auth.accessToken(token, error) == YoutubeAuth::Token::Revoked);
+    CHECK(!auth.signedIn() && !auth.notice().empty() && !std::filesystem::exists(path));
+    auth.clearNotice();
+    CHECK(auth.notice().empty());
+    g.refreshAnswer.clear();
+  }
+  {
+    // Sign out: gone at once, revoked in the background.
+    g.polls = 0;
+    YoutubeAuth auth(path, &g, true);
+    CHECK(auth.requestCode(dc, error));
+    while (auth.poll(dc, error) == oauth::State::Pending) {
+    }
+    CHECK(auth.signedIn() && std::filesystem::exists(path));
+    auth.signOut();
+    CHECK(!auth.signedIn() && !std::filesystem::exists(path) && auth.notice().empty());
+    CHECK(auth.waitIdle(2000) && g.revokes == 1);
+    {
+      std::lock_guard<std::mutex> lock(g.mu);
+      CHECK(g.urls.back().find("/o/oauth2/revoke?token=RT1") != std::string::npos);
+    }
+    // Denied, then expired.
+    g.polls = 0;
+    g.verdict = "deny";
+    CHECK(auth.requestCode(dc, error));
+    oauth::State st;
+    while ((st = auth.poll(dc, error)) == oauth::State::Pending) {
+    }
+    CHECK(st == oauth::State::Denied && !auth.signedIn());
+    g.polls = 0;
+    g.verdict = "expire";
+    while ((st = auth.poll(dc, error)) == oauth::State::Pending) {
+    }
+    CHECK(st == oauth::State::Expired && !auth.signedIn());
+    g.verdict = "approve";
+  }
+  {
+    // No client id on the TV page: the known pair.
+    g.tvPageDown = true;
+    g.polls = 0;
+    YoutubeAuth auth(path, &g, true);
+    CHECK(auth.requestCode(dc, error));
+    std::lock_guard<std::mutex> lock(g.mu);
+    CHECK(nlohmann::json::parse(g.bodies.back())["client_id"] == oauth::kKnownClient.id);
+    g.tvPageDown = false;
+  }
+  {
+    // Offline: nothing goes out.
+    int n = g.count("");
+    YoutubeAuth auth(path, &g, false);
+    CHECK(!auth.requestCode(dc, error) && g.count("") == n);
+  }
+  std::filesystem::remove_all(dir);
+}
+
+// Signed in, the YouTube tab gains the account's rows from the TV client;
+// a refused token is refreshed and the call made again; sign-out drops them.
+static void testYoutubeSignedIn() {
+  using namespace media;
+  std::string dir = "/tmp/matinee-test-ytsigned";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  FakeGoogle g;
+  YoutubeAuth auth(dir + "/youtube.json", &g, true);
+  DeviceCode dc;
+  std::string error;
+  CHECK(auth.requestCode(dc, error));
+  while (auth.poll(dc, error) == oauth::State::Pending) {
+  }
+  CHECK(auth.signedIn());
+  CacheStore store;
+  CHECK(store.open(":memory:"));
+  MainQueue main;
+  YoutubeRepository::Hooks hooks;
+  hooks.route = [] { return true; };
+  hooks.auth = &auth;
+  YoutubeRepository yt(&store, &g, &main, true, hooks);
+  auto drain = [&](const std::function<bool()>& done) {
+    for (int i = 0; i < 3000 && !done(); ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  CHECK(yt.signedIn() && yt.online());
+  // First the rows without feeds (none stored), then with them.
+  std::vector<std::vector<Row>> answers;
+  yt.home([&](const Result<std::vector<Row>>& r) { answers.push_back(r.value); });
+  drain([&] { return answers.size() >= 2; });
+  CHECK(answers.size() == 2 && g.browses == 5);
+  if (answers.size() == 2) {
+    CHECK(answers[0].empty());
+    std::vector<std::string> ids;
+    for (auto& r : answers[1]) ids.push_back(r.id);
+    CHECK((ids == std::vector<std::string>{"feed:home", "feed:subscriptions", "feed:wl", "feed:playlists",
+                                           "feed:history", "channels"}));
+    for (auto& r : answers[1]) {
+      if (r.id == "feed:home") CHECK(r.items.size() == 4 && r.libraryId == "home");  // videos only
+      if (r.id == "feed:playlists") CHECK(r.items.size() == 2 && r.items[0].kind == ItemKind::Playlist);
+      if (r.id == "channels") CHECK(r.items.size() == 2 && r.items[0].name == "Veritasium");
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g.mu);
+    CHECK(g.auths.back() == "Bearer AT1");
+    CHECK(g.bodies.back().find("TVHTML5") != std::string::npos);
+  }
+  // Fresh for five minutes: the next load asks nothing.
+  answers.clear();
+  yt.home([&](const Result<std::vector<Row>>& r) { answers.push_back(r.value); });
+  drain([&] { return !answers.empty() && !yt.busy(); });
+  CHECK(answers.size() == 1 && g.browses == 5);
+  // A feed page and its next part; a playlist page.
+  YtFeed feed;
+  bool done = false;
+  yt.feed(YtFeedKind::History, [&](const Result<YtFeed>& r) {
+    if (r.final) {
+      feed = r.value;
+      done = r.ok;
+    }
+  });
+  drain([&] { return done; });
+  CHECK(done && feed.items.size() == 1 && feed.more == "TV_HISTORY_MORE");
+  done = false;
+  yt.feedMore(feed.more, [&](const Result<YtFeed>& r) {
+    feed = r.value;
+    done = r.ok;
+  });
+  drain([&] { return done; });
+  CHECK(done && feed.items.size() == 2);
+  YtPlaylistPage pl;
+  done = false;
+  yt.playlist("WL", [&](const Result<YtPlaylistPage>& r) {
+    if (r.final) {
+      pl = r.value;
+      done = r.ok;
+    }
+  });
+  drain([&] { return done; });
+  CHECK(done && pl.videos.size() == 3);
+  {
+    std::lock_guard<std::mutex> lock(g.mu);
+    CHECK(g.bodies.back().find("\"VLWL\"") != std::string::npos);
+  }
+  // A refused token: refreshed, then the same call again.
+  g.refusals = 1;
+  int refreshes = g.refreshes;
+  done = false;
+  yt.feed(YtFeedKind::Home, [&](const Result<YtFeed>& r) {
+    if (r.final) done = r.ok;
+  });
+  drain([&] { return done; });
+  CHECK(done && g.refreshes == refreshes + 1);
+  {
+    std::lock_guard<std::mutex> lock(g.mu);
+    CHECK(g.auths.back() == "Bearer AT" + std::to_string(g.refreshes + 1));
+  }
+  // Sign out: the rows go, and nothing of the account stays stored.
+  auth.signOut();
+  yt.forgetAccount();
+  CHECK(!yt.signedIn());
+  std::string v;
+  CHECK(!store.get("yt/acct/x", v));
+  answers.clear();
+  int browses = g.browses;
+  yt.home([&](const Result<std::vector<Row>>& r) { answers.push_back(r.value); });
+  drain([&] { return !answers.empty() && !yt.busy(); });
+  CHECK(answers.size() == 1 && answers[0].empty() && g.browses == browses);
+  done = false;
+  yt.feed(YtFeedKind::Home, [&](const Result<YtFeed>& r) { done = !r.ok && !r.error.empty(); });
+  drain([&] { return done; });
+  CHECK(done);
+  auth.waitIdle(2000);
+  std::filesystem::remove_all(dir);
+}
+
+// The QR code: right size, finders in three corners, format bits that
+// read back, and text too long for version 6 refused.
+static void testQr() {
+  qr::Code c = qr::encode("https://yt.be/activate");
+  CHECK(c.version == 2 && c.size == 25 && c.mask >= 0 && c.mask < 8);
+  auto finderAt = [&](int x0, int y0) {
+    bool ok = true;
+    for (int y = 0; y < 7; ++y)
+      for (int x = 0; x < 7; ++x) {
+        int d = std::max(std::abs(x - 3), std::abs(y - 3));
+        ok &= c.dark(x0 + x, y0 + y) == (d != 2);
+      }
+    return ok;
+  };
+  CHECK(finderAt(0, 0) && finderAt(c.size - 7, 0) && finderAt(0, c.size - 7));
+  int bits = 0;
+  for (int i = 0; i <= 5; ++i) bits |= c.dark(8, i) << i;
+  bits |= c.dark(8, 7) << 6;
+  bits |= c.dark(8, 8) << 7;
+  bits |= c.dark(7, 8) << 8;
+  for (int i = 9; i < 15; ++i) bits |= c.dark(14 - i, 8) << i;
+  CHECK(bits == qr::formatBits(c.mask));
+  CHECK(c.dark(8, c.size - 8));  // the dark module
+  CHECK(qr::encode(std::string(100, 'x')).version == 6);
+  CHECK(qr::encode(std::string(200, 'x')).size == 0);
+  CHECK(qr::formatBits(0) == 0x5412);  // level M, mask 0: only the XOR pattern
+}
+
+// The cookies fallback: which errors try again, and the Firefox profile.
+static void testCookiesFallback() {
+  using namespace media;
+  CHECK(ytdlp::needsAccount("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate"));
+  CHECK(ytdlp::needsAccount("ERROR: [youtube] x: Join this channel to get access to members-only content"));
+  CHECK(ytdlp::needsAccount("ERROR: [youtube] x: Private video. Sign in if you've been granted access"));
+  CHECK(!ytdlp::needsAccount("ERROR: [youtube] x: Sign in to confirm you're not a bot"));
+  CHECK(!ytdlp::needsAccount("ERROR: [youtube] x: Video unavailable"));
+  std::string home = "/tmp/matinee-test-cookies";
+  std::filesystem::remove_all(home);
+  CHECK((ytdlp::cookiesArgs(home) == std::vector<std::string>{"--cookies-from-browser", "firefox"}));
+  std::filesystem::create_directories(home + "/.var/app/org.mozilla.firefox/.mozilla/firefox");
+  CHECK((ytdlp::cookiesArgs(home) ==
+         std::vector<std::string>{"--cookies-from-browser",
+                                  "firefox:" + home + "/.var/app/org.mozilla.firefox/.mozilla/firefox"}));
+  std::filesystem::remove_all(home);
+  MediaTools tools("/tmp/matinee-test-cookies-tools", nullptr, false);
+  CHECK(!tools.cookiesFallback());
+  tools.setCookiesFallback(true);
+  CHECK(tools.cookiesFallback());
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -2757,6 +3262,11 @@ int main() {
   testWebDownloadSize();
   testYoutubeRepository();
   testSavedComments();
+  testTvLayouts();
+  testYoutubeAuth();
+  testYoutubeSignedIn();
+  testQr();
+  testCookiesFallback();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

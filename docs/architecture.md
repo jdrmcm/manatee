@@ -560,7 +560,9 @@ for any one show.
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
 | Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find; YouTube, which needs no server), then a Quick Connect code and polling |
 | Downloads | `downloads_screen.cpp` | by the title, how many finished in the background since the app last ran; storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season, a YouTube video its page |
-| YouTube | `youtube_screen.cpp` | bar (search, YouTube, Paste URL, Downloads, Jellyfin when signed out, Settings), a notice while yt-dlp or Deno is missing, hero over the video's picture, rows: Continue watching, Downloaded, Watched, Channels; offline ("Downloads only"): Continue watching, Recently added, a row per channel |
+| YouTube | `youtube_screen.cpp` | bar (search, YouTube, Sign in when signed out of YouTube, Paste URL, Downloads, Jellyfin when signed out, Settings), a notice while yt-dlp or Deno is missing, a notice when YouTube signed the account out, hero over the video's picture, rows: Continue watching, then signed in Home, Subscriptions, Watch Later, Playlists and History (each ending in See all), Downloaded, Watched, Channels (subscriptions first); offline ("Downloads only"): Continue watching, Recently added, a row per channel |
+| YouTube sign-in | `youtube_signin_screen.cpp` | the address Google gives and a QR code of it, the code in large type, the wait (or why it ended), New code, Cancel; goes back once approved |
+| YouTube feed, playlist | `youtube_feed_screen.cpp` | one of the account's feeds, or a playlist's title, channel and count, as a four-column grid of video (or playlist) cards, more as it scrolls |
 | YouTube search | `youtube_search_screen.cpp` | the search page's keyboard and field, videos and channels as a two-column grid of video cards, more as it scrolls; offline it searches the downloads |
 | Video | `youtube_video_screen.cpp` | the video's picture behind, title, channel picture, name and subscribers, views, date, length, description, Play or Resume (progress), Start over, Download (a size list, then the download state), Channel, Comments with the count (offline: only when kept with the download), why Play failed with Get or Update yt-dlp, related videos (offline: the channel's other downloads) |
 | Comments | `youtube_comments_screen.cpp` | left: the video's picture, the count, its title, Top and Newest; right: the comments with picture, name (the video's channel in the accent), time, pinned, likes, the creator's heart, text cut after 4 lines (picking the comment opens it in full, or opens the replies of a short one) and "N replies", which opens the same page for the thread with the comment on top; more load as the list nears its end; offline, the page kept with the download and a note. The rows and the loading are shared with the player's comments panel (`youtube_comments.*`) |
@@ -569,7 +571,7 @@ for any one show.
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
 | Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
-| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). YouTube: yt-dlp and Deno versions and Update. Downloads: After closing, Off, On, or Finish on charger (the two settings `downloads.background` and `downloads.charger`) |
+| Settings | `settings_screen.cpp` | two columns that scroll together when the focus goes below the fold. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). YouTube: the account (picture, name, handle) with Sign in or Sign out (two presses), yt-dlp and Deno versions and Update, Blocked videos (Off, or Use Firefox cookies: `youtube.cookies`). Downloads: After closing, Off, On, or Finish on charger (the two settings `downloads.background` and `downloads.charger`) |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state (YouTube pages use a video card: a 16:9 picture with its length in
@@ -1142,9 +1144,19 @@ again and reopened at the same position (`App::refreshWebStream`). A
 finished YouTube download keeps the first page of its comments in its
 folder: `DownloadManager::setWebExtras` runs `YoutubeRepository::saveComments`
 on the download thread after the files and pictures, and
-`DownloadManager::folderOf` finds that folder again offline. The
-design, comments, sign-in and the cast target are in
-[youtube.md](youtube.md).
+`DownloadManager::folderOf` finds that folder again offline.
+
+Signing in to YouTube uses the TV app's code flow
+(`media/youtube_auth.*`): the app shows a code, the user approves it on a
+phone, and the refresh token goes to `<config>/youtube.json` (mode 0600).
+The app owns the `YoutubeAuth`, so the account survives Jellyfin sign-ins
+and store changes; `LibraryRepository::Options::youtubeAuth` hands it to
+the YouTube repository. Signed in, the tab adds the account's feeds from
+InnerTube's TV client with the token; everything else stays anonymous,
+and yt-dlp never gets the account. A Settings switch lets yt-dlp try a
+video that needs an account once more with Firefox's cookies
+(`MediaTools::setCookiesFallback`). The design, comments, sign-in and
+the cast target are in [youtube.md](youtube.md).
 
 ## Seerr
 

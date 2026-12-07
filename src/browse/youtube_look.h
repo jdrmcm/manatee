@@ -37,9 +37,12 @@ struct VideoRow {
   ui::VirtualList* list = nullptr;
   std::vector<media::Item> items;
 };
-// Adds a row to `parent`. `items` is read again on each bind.
+// Adds a row to `parent`. `items` is read again on each bind. With
+// `seeAll`, a card after the last item opens the whole list (the row's
+// count is then one more than its items).
 VideoRow makeVideoRow(Browser& b, ui::Node* parent, const std::string& id, const std::string& title,
-                      std::function<const std::vector<media::Item>*()> items, bool showChannel = true);
+                      std::function<const std::vector<media::Item>*()> items, bool showChannel = true,
+                      std::function<void()> seeAll = nullptr);
 
 // "12:34" or "1:02:03".
 std::string clockText(double seconds);

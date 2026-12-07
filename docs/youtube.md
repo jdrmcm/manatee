@@ -19,7 +19,7 @@ up with YouTube's changes far faster than the app could.
 | 1 | yt-dlp and Deno as an updatable part; Paste media URL on the Downloads tab (play or download any address yt-dlp reads, or a media file); this design | built |
 | 2 | YouTube tab (works without Jellyfin), search, video and channel pages, related videos, online playback, streams opened again after they expire | built |
 | 3 | Download button on video pages, quality choice, YouTube downloads in the download store, offline pages (by channel, by date added, search over downloads); comments, with the first page kept with a download | built |
-| 4 | Sign-in with a TV code; home feed, subscriptions, Watch Later, playlists, history | planned |
+| 4 | Sign-in with a TV code; home feed, subscriptions, Watch Later, playlists, history; Firefox cookies for videos that need an account | built (signed-in pages checked against a fake only) |
 | 5 | Link with TV code: the app as a cast target for the phone's YouTube app | planned |
 
 ## Pieces
@@ -53,11 +53,23 @@ Built in phases 2 and 3:
 | `browse/youtube_channel_screen.cpp` | a channel's page: banner, picture, subscribers, description, its videos with Latest, Popular and Oldest |
 | `browse/youtube_look.*` | what the YouTube pages share: the row of video cards, the large picture with its fallback |
 
+Built in phase 4:
+
+| File | Job |
+|---|---|
+| `media/youtube_auth.*` | the TV code sign-in: the TV client pair, the device code, polling, `<config>/youtube.json`, token refresh, revoked grants, Sign out with revoke; the request bodies and answers as pure functions (`oauth::`) |
+| `media/innertube.*` | the TV client (`kTvClient`, `tvHeaders`, `tvBrowseBody`, `tvContinuationBody`, `accountsListBody`) and its layouts (`parseTvFeed`, `parseTvSubscriptions`, `parseTvPlaylist`, `parseAccount`) |
+| `media/youtube_repository.*` | the account's feeds (`feed`, `subscriptions`, `playlist`, `feedMore`), their rows on the tab, stored under `yt/acct/<key>/` |
+| `media/ytdlp.*`, `media/media_tools.*` | the cookies fallback: `needsAccount`, `cookiesArgs`, `MediaTools::setCookiesFallback` |
+| `core/qr.*` | a QR encoder (byte mode, level M, versions 1 to 6) for the sign-in address |
+| `browse/youtube_signin_screen.cpp` | the sign-in page: the address, the code, its QR code, the wait, New code, Cancel |
+| `browse/youtube_feed_screen.cpp` | a feed or a playlist as a four-column grid, more as it scrolls |
+| `tools/fake_youtube.py` | a stand-in for Google's sign-in and the TV client, for runs without an account |
+
 Planned:
 
 | File | Job |
 |---|---|
-| `media/youtube_auth.*` | the TV code sign-in and token refresh (phase 4) |
 | `media/lounge.*` | the Lounge cast target (phase 5) |
 
 ## yt-dlp and Deno
@@ -391,7 +403,11 @@ Answers are stored in the local store under `yt/search/<query>`,
 `yt/video/<id>` and `yt/channel/<id>`, as the app's own JSON, so a page
 opens at once from the last answer and refreshes behind; continuations
 are not stored. The played list (`yt/recent`, 60) and the opened channels
-(`yt/channels`, 30) live there too.
+(`yt/channels`, 30) live there too. The account's answers go under
+`yt/acct/<key>/` (`feed/home`, `subscriptions`, `feed/wl`,
+`feed/playlists`, `feed/history`, `playlist/<id>`), where the key is a
+hash of the refresh token, so another sign-in never sees them; Sign out
+erases the whole prefix.
 
 Traffic: one request per search (after typing stops), per video page, per
 channel page, per page of comments or replies and per scroll past the end
@@ -504,6 +520,157 @@ cookies.
 - A "Sign in to confirm you're not a bot" answer counts as "try later",
   not as a reason to retry at once.
 
+### How sign-in works (phase 4)
+
+`media/youtube_auth.*`, owned by the app (it outlives the library store,
+which changes with Jellyfin sign-ins), and the sign-in page
+(`browse/youtube_signin_screen.cpp`), reached from the YouTube tab's Sign
+in and from Settings, YouTube, Account.
+
+1. The client pair. The app reads `youtube.com/tv` (Cobalt User-Agent,
+   as YouTube.js does), takes the `<script id="base-js" src=...>` named
+   there, and finds `clientId:"...",xx:"..."` in it: the TV app's OAuth
+   client id and secret. In December 2026 that was
+   `861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68`, the same pair yt-dlp
+   and SmartTube used before. If the page or the script cannot be read,
+   the app uses that known pair (`oauth::kKnownClient`, the only place it
+   is written down). The pair is read once per run, for the first code.
+2. The code. `POST /o/oauth2/device/code` with the client id, the scope
+   `http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content`,
+   a random device id and the device model `ytlr::`. Google answers with
+   the device code, the user code, how long it lasts (30 minutes) and how
+   often to poll (5 s). The page shows the address Google gives (in
+   December 2026 `https://www.google.com/device`, not yt.be/activate; both
+   lead to the same approval), the code in large type, and a QR code of
+   the address (`core/qr.*`). New code asks again; Cancel (or Back) stops.
+3. Polling. `POST /o/oauth2/token` with the pair, the device code and the
+   grant type `http://oauth.net/grant_type/device/1.0`, at the interval
+   Google gave (5 s more after `slow_down`). `authorization_pending`
+   waits; `access_denied` says "Sign-in was denied"; `expired_token`, or
+   the code's time running out, says "The code expired"; both offer New
+   code. A poll with no answer from the network keeps waiting. Approved
+   answers carry an access token (an hour) and a refresh token.
+4. The account. The app asks InnerTube's TV client for
+   `account/accounts_list` with the new token and keeps the selected
+   account's name, handle and picture. Everything goes to
+   `<config>/youtube.json`, written through a temp file with mode 0600, as
+   `session.json` is: the refresh token, the client pair it belongs to,
+   the access token and its expiry, the name, handle and picture address.
+   The page says "Signed in as NAME" and goes back.
+5. Refresh. Before each signed-in call the access token must be good for
+   another minute; otherwise `POST /o/oauth2/token` with the refresh
+   token and `grant_type=refresh_token`, one refresh at a time. A 401 or
+   403 from InnerTube marks the token stale, and the call runs once more
+   with a fresh one.
+6. Revoked. A refresh answered with `invalid_grant` means the user
+   removed the app from the Google account (or the grant expired): the
+   file goes, the account rows go, and the tab and Settings say "YouTube
+   signed you out. Sign in again to see your feeds." with Sign in beside
+   it.
+7. Sign out (Settings, two presses) forgets the account at once, deletes
+   the file and the stored answers, and sends
+   `POST /o/oauth2/revoke?token=<refresh token>` in the background.
+
+`--offline` blocks all of it. `MATINEE_YOUTUBE_URL` points every OAuth
+and InnerTube request at another server (`tools/fake_youtube.py`).
+
+### Signed-in pages
+
+The TV client (`innertube::kTvClient`: `TVHTML5`, version
+`7.20261202.16.00` from `INNERTUBE_CLIENT_VERSION` on youtube.com/tv,
+Cobalt User-Agent, `X-YouTube-Client-Name: 7`, Referer
+`https://www.youtube.com/tv`) with `Authorization: Bearer <token>`. The
+context adds `tvAppInfo` (`TV_APP_QUALITY_FULL_ANIMATION`, which keeps
+Shorts on a shelf of their own) as SmartTube sends it.
+
+| Feed | `browse` id | Layout |
+|---|---|---|
+| Home | `default` (the TV app's home; `FEwhat_to_watch` answers the same) | `tvSurfaceContentRenderer` with a `sectionListRenderer` of `shelfRenderer`s, each a `horizontalListRenderer` of `tileRenderer`s; an ad (`adSlotRenderer`) and a Shorts shelf among them |
+| Subscriptions | `FEsubscriptions` | `tvSecondaryNavRenderer`: an "All" tab with the newest videos (a grid, then shelves), then a tab per channel whose `params` hold the channel id |
+| Watch Later | `VLWL` | a playlist page |
+| Playlists | `FEplaylist_aggregation` | tiles of `TILE_CONTENT_TYPE_PLAYLIST` (shape not seen signed in) |
+| History | `FEhistory` | tiles in shelves or a grid (shape not seen signed in; the 2023 one, a grid of `gridVideoRenderer`, reads too) |
+| A playlist | `VL<id>` | `twoColumnRenderer`: `entityMetadataRenderer` (title, `bylines`: channel, "55 videos", views) and a `playlistVideoListRenderer` |
+| More of any | `continuation` | `continuationContents` (`sectionListContinuation`, `playlistVideoListContinuation`, `gridContinuation`) |
+
+A tile (`tileRenderer`) has a `contentType`: videos give an item with the
+title from `tileMetadataRenderer` (large hero tiles carry it over the
+picture), the channel from the first line (its id from a run's browse
+endpoint or the long-press menu's "Go to channel"), views ("1B views",
+"31 watching", or a bare "26M" in the compact style continuations use)
+and age from the other lines, the length or LIVE from
+`thumbnailOverlayTimeStatusRenderer`, and YouTube's resume point from
+`thumbnailOverlayResumePlaybackRenderer.percentDurationWatched` (shown as
+the card's progress and used by Resume until the device has its own).
+Playlists become `ytp:<id>` items with the channel and the count;
+channels become `ytc:` items. Shorts tiles, ads and menus are left out.
+The next part of a page is the section list's, the grid's or the
+playlist's `nextContinuationData`, never a single shelf's (that only
+scrolls one shelf sideways).
+
+On the tab, signed in and online, the account's rows follow Continue
+watching: Home, Subscriptions, Watch Later, Playlists and History, 20
+cards each and a See all card that opens the whole list as a grid
+(`browse/youtube_feed_screen.cpp`); Channels lists the subscribed
+channels first, then channels opened here. The hero picks Continue
+watching, else the first of Home ("RECOMMENDED"). The tab answers from
+the stored feeds first and asks YouTube again for any feed older than
+five minutes (five requests on a first visit, none for five minutes
+after). A playlist card opens the playlist's page, also a grid. Offline,
+the account's rows hide and the tab is the downloads alone, as before.
+
+Video pages, search, channels, comments and every stream stay anonymous
+(WEB client and yt-dlp). The token goes only to the TV client's
+`browse` and `account/accounts_list`.
+
+### Cookies for blocked videos
+
+Settings, YouTube, Blocked videos: Off (the default) or Use Firefox
+cookies. With it on, a resolve (to play, or before a download) that
+failed because the video needs an account (`ytdlp::needsAccount`: the
+age check, members only, a private video; not the bot check) runs once
+more with `--cookies-from-browser firefox:<profile folder>`. The folder
+is Flathub's Firefox (`~/.var/app/org.mozilla.firefox/config/mozilla/firefox`,
+or `.mozilla/firefox` there in older builds), as SteamOS desktop mode
+installs it; without one, plain `firefox` lets yt-dlp look in its usual
+places. A download that needed the cookies passes them to its file steps
+too. The first try never has cookies, and nothing else uses them. The note
+under the switch says that heavy use can get the Firefox account blocked
+(yt-dlp's warning, above).
+
+### Watch history
+
+Not reported. yt-dlp does not do it, and doing it in the app means a TV
+client `player` call with the account for each video and pinging the
+`playbackTracking` addresses (videostats playback and watchtime) with
+undocumented parameters. That is not cheap to get right without a real
+account to check against, so it waits (roadmap). History on the tab is
+what YouTube already has.
+
+### What still needs a real account
+
+Checked against Google in December 2026: the TV page and its script give
+the known client pair; the device code request is accepted and the page
+shows Google's code and address (headless, then cancelled; no code was
+approved). Checked with anonymous TV client requests: the request shape
+(context with `tvAppInfo`) is accepted, a topic page's shelves and tiles,
+a public playlist page and its continuation parse, and an invalid bearer
+token gets 401.
+
+Not checked, because approving a code needs a real account:
+
+- the token answers and the refresh, the account list's shape (taken from
+  SmartTube's model: `accountItem` with `accountName`, `channelHandle`,
+  `accountPhoto`), and revoke;
+- home and subscriptions as YouTube sends them signed in today: the
+  fixtures follow SmartTube's signed-in samples of July 2025 (home) and
+  February 2026 (subscriptions), with tiles from anonymous answers;
+- Watch Later (`VLWL`), the playlist library (`FEplaylist_aggregation`)
+  and history (`FEhistory`): no signed-in sample at all; the parser reads
+  any tiles they hold;
+- whether Google's QR address could prefill the code (the page encodes
+  only the address).
+
 ## Link with TV code (phase 5)
 
 The phone's YouTube app can "Link with TV code" and then send videos and
@@ -573,11 +740,44 @@ splitting, timeout, a missing program), the store migration from version
 3, web rows and their audio file, web progress never dirty, and a direct
 file download with no Jellyfin server.
 
+Phase 4 unit tests (no network): the TV layouts on trimmed answers in
+`tests/innertube/tv_*.json` (a topic page and a public playlist with its
+continuation, captured anonymously; home and subscriptions laid out as
+SmartTube's signed-in samples with tiles from anonymous answers; the
+playlist library and the older history grid; the account list), the
+subscription tab's channel id, the TV request bodies and headers, the
+stored answers' round trip; the OAuth bodies and answers; the whole
+sign-in against a fake Google (`FakeGoogle` in tests.cpp: the client pair
+from the TV page, two pending polls then approved, the account's name,
+`youtube.json` at mode 0600, no refresh while the token is good, a
+refresh a minute before the end and after a refused token, a revoked
+grant, sign-out with revoke, denied and expired codes, the known pair
+when the TV page is down, nothing sent offline); the repository signed
+in (the account's rows, five requests then none for five minutes, a feed
+page and its next part, Watch Later, a 401 answered by a refresh and the
+same call again, sign-out dropping the rows); the QR encoder (finders,
+format bits read back, version 6, too long); the cookies fallback's
+errors and the Flathub profile.
+
 Scripted runs: `tools`, `tools-update`, `wait-tools`, `play-url`,
 `download-url`, `open-media-url`, and for the YouTube pages `open-youtube`,
 `open-youtube-search`, `open-video`, `open-channel`, `open-comments`,
 `download-video`, `youtube`, `sign-in`, and `comments` for the player's
-comments panel (see testing.md).
+comments panel; for the account `youtube-sign-in`, `youtube-sign-out`,
+`youtube-account`, `open-feed`, `open-playlist` and `cookies` (see
+testing.md).
+
+Phase 4, checked on x86_64 in December 2026, headless: against Google, a
+device code requested and shown (the TV page gave the known client pair;
+Google's address was google.com/device), then cancelled before the first
+poll; the QR codes in the screenshots decode to the address. The app's
+own TV client bodies, sent anonymously: a topic page (24 tiles and the
+next token), a public playlist (15 videos, its title and "55 videos ·
+13M views") and its next part, all parsed. Against `tools/fake_youtube.py`:
+sign-in through to "Signed in as Test Viewer", the tab with Home,
+Subscriptions, Watch Later, Playlists, History and Channels, See all,
+the subscriptions grid, Watch Later's page with its next part loading,
+Settings with the account and the cookies switch.
 
 Checked on x86_64 in December 2026, headless, against YouTube, with no
 Jellyfin session: search ("veritasium": a channel card and 20 videos),
