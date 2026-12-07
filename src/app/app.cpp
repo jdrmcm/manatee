@@ -3,19 +3,35 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
 
 #include "browse/cards.h"
 #include "browse/screens.h"
 #include "core/log.h"
 #include "core/paths.h"
 #include "gfx/png_writer.h"
+#include "media/media_url.h"
 #include "media/tracks.h"
+#include "media/youtube_repository.h"
 #include "video/decode_policy.h"
 #include "video/mpv_backend.h"
 
 namespace mt {
 
 namespace {
+
+// The store used with no Jellyfin session before any sign-in.
+constexpr const char* kLocalStore = "local";
+
+// When a web video's stream addresses stop working. MATINEE_WEB_EXPIRE_S
+// pretends they last that many seconds (to test the reopening).
+int64_t webStreamExpiry(const std::string& url) {
+  int64_t now = int64_t(std::time(nullptr));
+  if (const char* e = std::getenv("MATINEE_WEB_EXPIRE_S"); e && std::atoi(e) > 0) return now + std::atoi(e);
+  return media::streamExpiry(url, now);
+}
 
 constexpr float kPxPerDegree = 26.0f;     // UI texel density at the panel
 constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
@@ -280,22 +296,13 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   }
   browser_ = std::make_unique<browse::Browser>(this, &focus_);
   ensureBrowserSurface();
-  // The last library used, for opening its downloads with no session.
-  std::string lastKey = config_.getString("library.key");
   if (session.valid()) {
     openRepository(session);
     browser_->showHome();
-  } else if (!lastKey.empty()) {
-    openRepository({}, lastKey);
-    if (repo_->hasDownloads()) {
-      browser_->showHome();
-    } else {
-      repo_.reset();
-      store_.close();
-      browser_->showSignIn();
-    }
   } else {
-    browser_->showSignIn();
+    // No session: downloads and YouTube still work.
+    openLocalRepository();
+    showStartPage();
   }
 
   shownPlacement_ = placement_;
@@ -666,12 +673,39 @@ void App::adjustScreen(Vec2 stick, float dt) {
 
 // ---------------------------------------------------------------- library
 
+void App::openLocalRepository() {
+  // The last library used, for its downloads; else a store of its own.
+  std::string lastKey = config_.getString("library.key");
+  openRepository({}, lastKey.empty() ? std::string(kLocalStore) : lastKey);
+}
+
+void App::showStartPage() {
+  if (repo_ && repo_->hasLibraryDownloads()) {
+    browser_->showHome();
+  } else if (repo_ && repo_->youtube() && repo_->youtube()->used()) {
+    browser_->reset(browse::makeYoutubeScreen(*browser_));
+  } else {
+    browser_->showSignIn();
+  }
+}
+
 void App::openRepository(const media::Session& s, const std::string& key) {
   repo_.reset();
   store_.close();
   session_ = s;
   std::string k = s.valid() ? s.cacheKey() : key;
   std::string dir = cacheRoot_ + "/" + k;
+  // The first sign-in takes over what was kept before it (YouTube
+  // downloads, played videos): the store moves to the library's name.
+  // Download folders keep their place; rows store them in full.
+  if (s.valid() && config_.getString("library.key").empty()) {
+    std::error_code ec;
+    std::string local = cacheRoot_ + "/" + kLocalStore;
+    if (std::filesystem::exists(local, ec) && !std::filesystem::exists(dir, ec)) {
+      std::filesystem::rename(local, dir, ec);
+      LOGI("library: the local store moves to the signed-in library%s", ec ? " (failed)" : "");
+    }
+  }
   ensureDir(dir);
   store_.open(dir + "/meta.db");
   images_->setDiskDir(dir + "/images");
@@ -797,6 +831,39 @@ void App::rebaseStream(const PlayerState& st) {
   if (paused) pauseOnLoad_ = true;
 }
 
+void App::refreshWebStream(const PlayerState& st) {
+  if (webExpires_ <= 0 || webRefreshing_ || !playback_ || !repo_ || mode_ != Mode::Play || !st.loaded) return;
+  int64_t now = int64_t(std::time(nullptr));
+  // Ten minutes ahead of time while paused; at once when the stream fails
+  // after the time.
+  bool due = now > webExpires_ - 600;
+  bool failing = !st.error.empty() || (st.buffering && bufferingSince_ >= 0 && time_ - bufferingSince_ > 5);
+  if (!due || !(st.paused || failing)) return;
+  webRefreshing_ = true;
+  media::Item item = playback_->playable().item;
+  double at = st.position;
+  bool paused = st.paused;
+  LOGI("web stream: addresses expire, asking yt-dlp again at %.1f s", at);
+  repo_->forgetResolve(item.id);
+  repo_->playable(item, [this, id = item.id, at, paused](const media::Result<media::Playable>& r) {
+    if (!playback_ || playback_->playable().item.id != id || mode_ != Mode::Play) return;
+    if (!r.ok) {
+      LOGW("web stream: could not resolve again (%s)", r.error.c_str());
+      webRefreshing_ = false;
+      webExpires_ = int64_t(std::time(nullptr)) + 120;  // try again in a while
+      return;
+    }
+    streamLoad_.headers = r.value.headers;
+    streamLoad_.audioFile = r.value.audioUrl;
+    streamUrl_ = r.value.url;
+    video_->load(streamUrl_, at, streamLoad_);
+    if (paused) pauseOnLoad_ = true;
+    webExpires_ = webStreamExpiry(streamUrl_);
+    webRefreshing_ = false;
+    LOGI("web stream: opened again at %.1f s%s", at, paused ? ", paused" : "");
+  });
+}
+
 browse::BrowserHost::Addresses App::addresses() const {
   Addresses out;
   if (!repo_) return out;
@@ -904,6 +971,8 @@ void App::signOut() {
     store_.close();
     session_ = {};
     textures_->clear();
+    // Downloads and YouTube stay usable.
+    openLocalRepository();
     browser_->showSignIn();
   });
 }
@@ -955,10 +1024,14 @@ void App::play(const media::Item& item, bool fromStart) {
   browser_->setLoading(true);
   browser_->setBlackout(0.92f);
   std::string id = item.id;
+  playErrorId_.clear();
+  playError_.clear();
   repo_->playable(item, [this, id](const media::Result<media::Playable>& r) {
     if (pendingPlay_ != id || mode_ != Mode::Starting) return;
     if (!r.ok) {
       LOGW("cannot play: %s", r.error.c_str());
+      playErrorId_ = id;
+      playError_ = r.error.empty() ? "Could not play this" : r.error;
       stopPlayback();
       return;
     }
@@ -992,6 +1065,15 @@ bool App::saveScreen(const std::string& path) {
 
 void App::scriptOpen(const std::string& id, bool playIt) {
   if (!repo_) return;
+  if (!playIt && (media::isYoutubeId(id) || media::isYoutubeChannelId(id))) {
+    media::Item it;
+    it.id = id;
+    it.kind = media::isYoutubeId(id) ? media::ItemKind::Video : media::ItemKind::Channel;
+    if (it.kind == media::ItemKind::Channel) it.channelId = id.substr(4);
+    else it.webUrl = media::youtubeWatchUrl(media::youtubeIdOf(id));
+    browser_->openItem(it);
+    return;
+  }
   auto finished = std::make_shared<bool>(false);
   repo_->item(id, [this, playIt, finished](const media::Result<media::Item>& r) {
     if (*finished || !r.ok) return;
@@ -1054,6 +1136,10 @@ void App::startPlayback(media::Playable p) {
   video_->load(p.url, p.startPosition, lo);
   streamUrl_ = p.local ? std::string() : p.url;
   streamLoad_ = lo;
+  webExpires_ = 0;
+  webRefreshing_ = false;
+  if (!p.local && media::isWebId(p.item.id) && p.item.id.rfind("web:url:", 0) != 0)
+    webExpires_ = webStreamExpiry(p.url);
   streamBase_ = repo_ ? repo_->serverBaseUrl() : std::string();
   rebaseTo_.clear();
   bufferingSince_ = -1;
@@ -1303,11 +1389,14 @@ void App::update(const InputFrame& in) {
   }
 
   rebaseStream(st);
+  refreshWebStream(st);
 
   // Starting: the browser shows until the first frame of the new file.
   if (mode_ == Mode::Starting) {
     if (!st.error.empty() && !pendingPlay_.empty() && playback_) {
       LOGW("playback failed to start");
+      playErrorId_ = pendingPlay_;
+      playError_ = "Could not open the stream";
       stopPlayback();
     } else if (st.loaded && st.videoWidth > 0 && videoFrameShown_) {
       mode_ = Mode::Play;

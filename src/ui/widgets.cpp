@@ -300,6 +300,22 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       }
       p.arc(c, 6.6f * u, 3.4f * u, 0, kPi, col);
       break;
+    case Icon::Comment:
+      // A speech bubble with its tail at the lower left.
+      p.stroke({c.x - 10 * u, c.y - 9 * u, 20 * u, 14.5f * u}, 4 * u, stroke * 0.9f, col);
+      p.triangle(P(-6, 4.5f), P(-6, 10), P(-0.5f, 4.5f), col, 0.4f * u);
+      break;
+    case Icon::Heart:
+      p.circle(P(-4.3f, -2.6f), 5.2f * u, col);
+      p.circle(P(4.3f, -2.6f), 5.2f * u, col);
+      p.triangle(P(-9.3f, -1), P(9.3f, -1), P(0, 9.5f), col, 0.6f * u);
+      break;
+    case Icon::Like:
+      // A thumb up over its cuff.
+      p.rect({c.x - 10 * u, c.y - 1 * u, 4.5f * u, 10.5f * u}, 1.2f * u, col);
+      p.rect({c.x - 4 * u, c.y - 2 * u, 13 * u, 11.5f * u}, 2.5f * u, col);
+      p.triangle(P(-4, -1), P(0.5f, -10), P(3.5f, -1), col, 1.2f * u);
+      break;
   }
 }
 
@@ -339,6 +355,7 @@ void Label::ensureShaped(FontSystem& fonts) {
   TextLayout tl = layoutText(fonts, text_, px_, weight_, maxWidth_, maxLines_);
   lines_ = std::move(tl.lines);
   textWidth_ = tl.width;
+  truncated_ = tl.truncated;
   shaped_ = true;
 }
 

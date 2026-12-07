@@ -27,6 +27,10 @@
 
 namespace mt::media {
 
+// A picture size a video can be downloaded at, with the bytes of the
+// streams formatSpec(height) picks for it.
+using WebQuality = VideoQuality;
+
 // What yt-dlp says about one video, with the streams it chose.
 struct WebVideo {
   Item item;  // id (yt:..., web:...), title, channel, length, thumbnail, page
@@ -36,6 +40,7 @@ struct WebVideo {
   std::vector<std::string> headers;  // "Name: value", for both streams
   int64_t size = 0;  // bytes of both streams, 0 when unknown
   bool live = false;
+  std::vector<WebQuality> qualities;  // 1080p and down, largest first
 };
 
 namespace ytdlp {
@@ -50,9 +55,17 @@ std::vector<std::string> downloadArgs(const std::vector<std::string>& base, cons
                                       const std::string& format, const std::string& outPath);
 // Reads `yt-dlp -J` output. False if it is not a single video.
 bool parseInfo(const std::string& json, WebVideo& out);
+// The cap on picture height a download row asks for ("ytdlp:720"), else
+// `fallback`.
+int rowHeight(const std::string& source, int fallback);
 // A progress line from downloadArgs ("MTP <done> <total> <estimate>
 // <speed>", NA for unknown).
 bool parseProgress(const std::string& line, int64_t& done, int64_t& total, double& rate);
+// The size of the whole download during one file's progress: the chosen
+// formats' sizes summed (`expected`, 0 when unknown), else the last file's
+// own total once it reports one, never less than what arrived (`before`
+// bytes of earlier files plus `done` of this one). 0 while unknown.
+int64_t overallTotal(int64_t expected, int64_t before, int64_t done, int64_t partTotal, bool lastPart);
 // From yt-dlp's error output: a short message for the UI and whether
 // trying again later can help.
 bool retryable(const std::string& err, std::string& message);
@@ -63,7 +76,7 @@ bool retryable(const std::string& err, std::string& message);
 class YtdlpSource : public WebSource {
  public:
   explicit YtdlpSource(MediaTools* tools) : tools_(tools) {}
-  int maxHeight = 1080;
+  int maxHeight = 1080;  // for playing, and downloads that do not say
   // Resolves a page address. `error` is a short message on failure.
   bool resolve(const std::string& url, WebVideo& out, std::string& error,
                const std::shared_ptr<std::atomic<bool>>& cancel = nullptr);

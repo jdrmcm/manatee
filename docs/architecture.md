@@ -12,7 +12,8 @@ src/
   media/                repository interface, Jellyfin client, Seerr client,
                         local store, image loader, playback reporting,
                         downloads, offline library, progress sync, media
-                        addresses and yt-dlp (no GL, no UI)
+                        addresses, yt-dlp, YouTube's InnerTube API (no GL,
+                        no UI)
   net/                  HTTP over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses
@@ -39,7 +40,9 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         stabiliser, pinned placement and mode switches,
                         accent options, input and playback rules, track
                         choice, page stack, media addresses, yt-dlp and
-                        Deno handling, subprocesses
+                        Deno handling, subprocesses, InnerTube parsing,
+                        the YouTube repository and download queue
+tests/innertube/        trimmed InnerTube answers the parsers are tested on
 tools/                  test clip generator, fake Jellyfin and Seerr
                         servers, network shim for offline tests, CJK font
                         subset, aarch64 cross build
@@ -474,13 +477,18 @@ for any one show.
 
 | Screen | File | Contents |
 |---|---|---|
-| Home | `home_screen.cpp` | tab bar (search, home, libraries, requests, downloads, offline, sign in when signed out, settings), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
+| Home | `home_screen.cpp` | tab bar (search, home, libraries, YouTube, requests, downloads, offline, sign in when signed out, settings), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
 | Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
 | Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
-| Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find), then a Quick Connect code and polling |
-| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season |
+| Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find; YouTube, which needs no server), then a Quick Connect code and polling |
+| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season, a YouTube video its page |
+| YouTube | `youtube_screen.cpp` | bar (search, YouTube, Paste URL, Downloads, Jellyfin when signed out, Settings), a notice while yt-dlp or Deno is missing, hero over the video's picture, rows: Continue watching, Downloaded, Watched, Channels; offline ("Downloads only"): Continue watching, Recently added, a row per channel |
+| YouTube search | `youtube_search_screen.cpp` | the search page's keyboard and field, videos and channels as a two-column grid of video cards, more as it scrolls; offline it searches the downloads |
+| Video | `youtube_video_screen.cpp` | the video's picture behind, title, channel picture, name and subscribers, views, date, length, description, Play or Resume (progress), Start over, Download (a size list, then the download state), Channel, Comments with the count (offline: only when kept with the download), why Play failed with Get or Update yt-dlp, related videos (offline: the channel's other downloads) |
+| Comments | `youtube_comments_screen.cpp` | left: the video's picture, the count, its title, Top and Newest; right: the comments with picture, name (the video's channel in the accent), time, pinned, likes, the creator's heart, text cut after 4 lines (picking the comment opens it in full, or opens the replies of a short one) and "N replies", which opens the same page for the thread with the comment on top; more load as the list nears its end; offline, the page kept with the download and a note |
+| Channel | `youtube_channel_screen.cpp` | banner, picture, name, handle, subscribers, number of videos, description, Latest, Popular and Oldest, a four-column grid of the channel's videos, more as it scrolls; offline its downloads |
 | Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
@@ -488,7 +496,9 @@ for any one show.
 | Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). A section for the YouTube downloader goes under Playback |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
-state: a check when played, a count of unplayed episodes on shows, a
+state (YouTube pages use a video card: a 16:9 picture with its length in
+the corner, two lines of title, the channel, then views and age; a channel
+shows as a round picture in the same place): a check when played, a count of unplayed episodes on shows, a
 progress bar when started. A small disc in the top left shows download
 state (see below). Continue Watching and Next Up use the show's
 landscape art rather than the episode still (servers can blur unwatched
@@ -577,6 +587,9 @@ stop report or a watched toggle).
 
 Search results are `SearchResult`s with a source (library or request); a
 request service result carries its state in `item.request`.
+
+`youtube()` gives the YouTube pages their own answers (see Videos by
+address and YouTube); it exists with or without a Jellyfin session.
 
 Request calls (`requestsLinked`, `canRequest`, `discover`, `requests`,
 `requestAccess`, `requestView`, `request`) have defaults that do nothing,
@@ -670,6 +683,9 @@ saved as typed and used once they prove themselves.
 3. The result comes back through `MainQueue`; `TextureCache::update` uploads
    at most 4 ms worth per frame into sRGB textures with mipmaps.
 4. Loads nobody asked for in 0.75 s are cancelled (the transfer aborts).
+   A load that gave no picture is marked failed for 30 s
+   (`TextureCache::failed`), so a page can show another picture instead
+   (YouTube's large picture does not exist for every video).
    Textures stay up to 384 MB, least recently used out first. The disk
    cache is trimmed to 1 GB, oldest first, at startup.
 
@@ -753,13 +769,22 @@ removed when nothing refers to it.
 
 With no session (never signed in, signed out, or the token expired) the
 app opens the store named by `library.key` in the settings file, so
-downloads still open and play.
+downloads still open and play, or a store named `local` before the first
+sign-in, which then moves to the library's name (see youtube.md, Without
+Jellyfin). Downloads and the YouTube tab work either way.
 
 ### Download engine
 
 - Movie or episode: one row. Season or show: the episode list comes from
   the server (`isMissing=false`) and each episode becomes a row. Rows run
-  in the order they were added, two at a time.
+  in the order they were added, two at a time; rows that go through
+  yt-dlp (YouTube) one at a time, 5 s apart. A yt-dlp row's total is the
+  sum of the chosen formats' sizes, set as soon as yt-dlp has resolved,
+  and its progress counts across the picture and sound files once (see
+  youtube.md). The worker updates a copy of the row; the total, title and
+  pictures go to the manager's copy as they arrive, since that is what
+  the views read. A row whose size is unknown shows only the bytes so far
+  and counts as no progress, not as done.
 - Each download first fetches fresh metadata, the show and season
   metadata, artwork at the widths the pages use (posters 720 px, backdrops
   1920, logos 800, thumbs 960, cast 240), external subtitles and trickplay
@@ -952,8 +977,24 @@ address: a media file directly, a page (YouTube and the other sites
 yt-dlp reads) through yt-dlp, which the app runs as a subprocess and keeps
 up to date on its own, with Deno for YouTube's player challenges. Such
 videos get ids of their own (`yt:`, `web:`), never reach Jellyfin, and
-download into the same store and volumes as library items. The design,
-including the planned YouTube section, sign-in and the cast target, is in
+download into the same store and volumes as library items.
+
+The YouTube tab browses YouTube through its own JSON API (InnerTube,
+`media/innertube.*`) with the web client and no account: search, video
+pages with related videos and comments, channel pages with their sorts.
+`YoutubeRepository` (`media/youtube_repository.*`), owned by the library
+repository and reached through `Repository::youtube()`, answers the pages
+from the local store first and then InnerTube, or from the downloads
+alone when YouTube is out of reach; it needs no Jellyfin session. Videos
+play and download through yt-dlp as above, with a size choice for
+downloads (`Repository::videoQualities`, `downloadVideo`). Progress stays
+on the device. A stream whose addresses are about to expire is resolved
+again and reopened at the same position (`App::refreshWebStream`). A
+finished YouTube download keeps the first page of its comments in its
+folder: `DownloadManager::setWebExtras` runs `YoutubeRepository::saveComments`
+on the download thread after the files and pictures, and
+`DownloadManager::folderOf` finds that folder again offline. The
+design, comments, sign-in and the cast target are in
 [youtube.md](youtube.md).
 
 ## Seerr

@@ -191,6 +191,9 @@ class App : public browse::BrowserHost {
   void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) override;
   media::MediaTools* mediaTools() override { return tools_.get(); }
   std::string clipboardText() override { return opts_.clipboard ? opts_.clipboard() : std::string(); }
+  std::string playError(const std::string& itemId) const override {
+    return itemId == playErrorId_ ? playError_ : std::string();
+  }
   Prefs prefs() const override;
   uint64_t prefsVersion() const override { return prefsVersion_; }
   // Sets the accent everywhere at once and remembers it (ui.accent).
@@ -250,8 +253,14 @@ class App : public browse::BrowserHost {
   Vec2 browserPx(Vec2 local) const;
   bool scrollBrowserAt(Vec2 px, Vec2 delta);
 
-  // `key` names the local store when there is no session (offline only).
+  // `key` names the local store when there is no session (downloads and
+  // YouTube only).
   void openRepository(const media::Session& s, const std::string& key = {});
+  // With no session: the store of the last library used, else "local".
+  void openLocalRepository();
+  // The first page with no session: home over library downloads, the
+  // YouTube tab once YouTube was used, else sign-in.
+  void showStartPage();
   void repositoryModeChanged();
   void startPlayback(media::Playable p);
   void stopPlayback();
@@ -328,6 +337,13 @@ class App : public browse::BrowserHost {
   double bufferingSince_ = -1;
   void addressChanged();
   void rebaseStream(const PlayerState& st);
+  // Web videos: stream addresses expire (YouTube: after about six hours).
+  // A paused or failing stream near that time is resolved again and
+  // reopened at the same position.
+  void refreshWebStream(const PlayerState& st);
+  int64_t webExpires_ = 0;      // Unix seconds, 0: not a web stream
+  bool webRefreshing_ = false;
+  std::string playErrorId_, playError_;  // the last Play that failed, and why
   bool devSession_ = false;
   std::string sessionPath_, seerrPath_, deviceId_, cacheRoot_, dataRoot_;
   bool devSeerr_ = false;  // the Seerr session came from the development file

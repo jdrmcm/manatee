@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "browse/screens.h"
+#include "media/media_url.h"
 
 namespace mt::browse {
 
@@ -177,6 +178,8 @@ void Browser::showHome() { reset(makeHomeScreen(*this)); }
 void Browser::showSignIn() { reset(makeSignInScreen(*this)); }
 void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
+  if (media::isYoutubeId(item.id)) return openVideo(item);
+  if (media::isYoutubeChannelId(item.id)) return openChannel(item);
   push(makeDetailScreen(*this, item));
 }
 void Browser::replaceItem(const media::Item& item) { replaceTop(makeDetailScreen(*this, item)); }
@@ -216,6 +219,13 @@ void Browser::openMediaUrl() { push(makeMediaUrlScreen(*this)); }
 
 void Browser::openServer() { push(makeServerScreen(*this)); }
 void Browser::openSettings() { push(makeSettingsScreen(*this)); }
+void Browser::openYoutube() { push(makeYoutubeScreen(*this)); }
+void Browser::openYoutubeSearch() { push(makeYoutubeSearchScreen(*this)); }
+void Browser::openVideo(const media::Item& v) { push(makeYoutubeVideoScreen(*this, v)); }
+void Browser::openChannel(const media::Item& c) { push(makeYoutubeChannelScreen(*this, c)); }
+void Browser::openComments(const media::Item& v, const media::YtCommentsInfo& info) {
+  push(makeYoutubeCommentsScreen(*this, v, info));
+}
 
 Node* Browser::focusRoot() const {
   Screen* t = top();

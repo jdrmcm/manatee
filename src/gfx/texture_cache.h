@@ -33,6 +33,9 @@ class TextureCache {
   // The texture if it is ready (check `id`), else null. Starts or keeps
   // alive the load either way.
   const CachedTexture* get(const media::ImageRequest& r);
+  // The load was tried and gave no picture (for a page to fall back to
+  // another one). Forgotten 30 s after the last ask.
+  bool failed(const media::ImageRequest& r) const;
 
   // Once per frame, main thread, GL current: uploads finished images within
   // a small time budget, cancels stale loads, evicts. True if a texture

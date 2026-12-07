@@ -1,6 +1,7 @@
 // Sign-in: type the server address on the on-screen keyboard, then approve
 // a Quick Connect code from another signed-in device. No password typing.
 // Advanced adds an optional local address (see media/server_address.h).
+// YouTube opens the YouTube tab, which needs no server.
 #include <cmath>
 
 #include "browse/screens.h"
@@ -78,6 +79,10 @@ class SignInScreen : public Screen {
     find_ = more->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
     find_->onActivate = [this] { findLocal(); };
     find_->setVisible(false);
+    // YouTube works without a server.
+    youtube_ = more->add<ActionButton>(Icon::Play, "YouTube", ActionButton::Kind::Secondary);
+    youtube_->onActivate = [this] { b_.openYoutube(); };
+    youtube_->setVisible(repo() && repo()->youtube());
     kb_ = urlStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096"});
     kb_->onText = [this](const std::string& s) { typing_->insert(s); };
     kb_->onErase = [this] { typing_->erase(); };
@@ -307,7 +312,7 @@ class SignInScreen : public Screen {
   Node *urlStep_ = nullptr, *codeStep_ = nullptr;
   TextField *field_ = nullptr, *local_ = nullptr, *typing_ = nullptr;
   Node* localCol_ = nullptr;
-  ActionButton *advanced_ = nullptr, *find_ = nullptr;
+  ActionButton *advanced_ = nullptr, *find_ = nullptr, *youtube_ = nullptr;
   bool finding_ = false;
   Keyboard* kb_ = nullptr;
   Label *status_ = nullptr, *server_ = nullptr, *code_ = nullptr, *waitText_ = nullptr;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/tasks.h"
+#include "media/innertube.h"
 #include "media/media_tools.h"
 #include "media/repository.h"
 #include "media/seerr.h"
@@ -64,6 +65,9 @@ class BrowserHost {
   virtual media::MediaTools* mediaTools() { return nullptr; }
   // The system clipboard's text, empty when there is none (XR).
   virtual std::string clipboardText() { return {}; }
+  // Why the last try to play `itemId` failed, empty if it did not (or it
+  // was not the last thing played).
+  virtual std::string playError(const std::string& itemId) const { return {}; }
 
   // What the Settings page shows and changes. Each is remembered.
   struct Prefs {
@@ -181,6 +185,14 @@ class Browser : public ui::NodeObserver {
   // Play or download a pasted address (from the downloads view).
   void openMediaUrl();
   void openSettings();
+  // YouTube: the tab, its search, a video's page, a channel's page.
+  // openItem() opens the last two for "yt:" and "ytc:" ids.
+  void openYoutube();
+  void openYoutubeSearch();
+  void openVideo(const media::Item& video);
+  void openChannel(const media::Item& channel);
+  // A video's comments; `info` from its page (empty: asks YouTube).
+  void openComments(const media::Item& video, const media::YtCommentsInfo& info = {});
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);

@@ -33,6 +33,8 @@
 #include "media/media_tools.h"
 #include "media/media_url.h"
 #include "media/ytdlp.h"
+#include "media/innertube.h"
+#include "media/youtube_repository.h"
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
 #include "media/offline_store.h"
@@ -1800,6 +1802,579 @@ static void testAccents() {
   CHECK(ui::accentId() == ui::kDefaultAccent);
 }
 
+// ---------------------------------------------------------------- YouTube
+
+static std::string fixture(const char* name) {
+  return readFile(std::string(MATINEE_TEST_DATA) + "/innertube/" + name);
+}
+
+// InnerTube answers, trimmed from real ones (December 2026): search with a
+// channel card and a shorts shelf, a video page, a channel's videos with
+// its sorts, and continuations.
+static void testInnertube() {
+  using namespace media;
+  YtFeed feed;
+  CHECK(innertube::parseSearch(fixture("search.json"), feed));
+  CHECK(feed.items.size() == 3 && feed.more == "SEARCH_MORE");  // the shorts shelf is left out
+  if (feed.items.size() == 3) {
+    const Item& ch = feed.items[0];
+    CHECK(ch.kind == ItemKind::Channel && ch.id == "ytc:UCHnyfMqiRRG1u-2MsSQLbXA" && ch.name == "Veritasium");
+    CHECK(ch.views == "21.5M subscribers" && ch.published == "557 videos" && ch.tagline == "@veritasium");
+    CHECK(ch.primary.valid() && ch.primary.tag.rfind("https://yt3.", 0) == 0);  // "//yt3..." made absolute
+    const Item& v = feed.items[1];
+    CHECK(v.id == "yt:vS0TuIPoeBs" && v.kind == ItemKind::Video && isPlayable(v));
+    CHECK(v.name == "The Stickiest *Non-Sticky* Substance" && v.runtime == 799);
+    CHECK(v.channel == "Veritasium" && v.channelId == "UCHnyfMqiRRG1u-2MsSQLbXA" && v.channelThumb.valid());
+    CHECK(v.views == "7.9M views" && v.published == "3 years ago");
+    CHECK(v.thumb.itemId == "web" && v.thumb.tag.find("i.ytimg.com/vi/vS0TuIPoeBs/") != std::string::npos);
+    CHECK(v.webUrl == "https://www.youtube.com/watch?v=vS0TuIPoeBs");
+  }
+  CHECK(innertube::visitorData(fixture("search.json")) == "CgtWSVNJVE9SX0lE");
+  CHECK(!innertube::parseSearch("not json", feed) && !innertube::parseSearch("{}", feed));
+
+  YtVideoPage page;
+  CHECK(innertube::parseNext(fixture("next.json"), page));
+  CHECK(page.video.id == "yt:jNQXAC9IVRw" && page.video.name == "Me at the zoo");
+  CHECK(page.video.views == "450,435,682 views" && page.video.published == "Apr 23, 2005");
+  CHECK(!page.video.overview.empty() && page.video.thumb.valid());
+  CHECK(page.channel.id == "ytc:UC4QobU6STFB0P71PMvOGN5A" && page.channel.name == "jawed");
+  CHECK(page.channel.views == "6.75M subscribers" && page.channel.primary.valid());
+  CHECK(page.video.channel == "jawed" && page.video.channelThumb.valid());
+  CHECK(page.related.size() == 2 && page.more == "RELATED_MORE");
+  if (page.related.size() == 2) {
+    const Item& r = page.related[0];
+    CHECK(r.id == "yt:crH2pS_CZto" && r.runtime == 1162 && r.channel == "ScreenPuff");
+    CHECK(r.channelId == "UC6qAABOkwaI1ImYY6oDbi-A" && r.views == "15M views" && r.published == "3mo ago");
+  }
+
+  YtChannelPage chan;
+  CHECK(innertube::parseChannel(fixture("channel.json"), chan));
+  CHECK(chan.channel.id == "ytc:UCBJycsmduvYEL83R_U4JriQ" && chan.channel.name == "Marques Brownlee");
+  CHECK(chan.channel.tagline == "@mkbhd" && chan.channel.views == "21.5M subscribers");
+  CHECK(chan.channel.published == "1.8K videos" && chan.channel.overview == "Tech reviews.");
+  CHECK(chan.channel.backdrop.valid() && chan.channel.primary.valid());
+  CHECK(chan.sorts.size() == 3 && chan.more == "CHANNEL_MORE" && chan.videos.size() == 2);
+  if (chan.sorts.size() == 3) {
+    CHECK(chan.sorts[0].label == "Latest" && chan.sorts[0].selected && chan.sorts[0].token == "SORT_LATEST");
+    CHECK(chan.sorts[1].label == "Popular" && !chan.sorts[1].selected && chan.sorts[1].token == "SORT_POPULAR");
+  }
+  if (!chan.videos.empty()) {
+    const Item& v = chan.videos[0];
+    CHECK(v.id == "yt:m4sSThxGQL4" && v.runtime == 917 && v.views == "563K views" && v.published == "3 hours ago");
+    CHECK(v.channel == "Marques Brownlee" && v.channelId == "UCBJycsmduvYEL83R_U4JriQ");  // from the page
+  }
+
+  YtFeed more;
+  CHECK(innertube::parseMore(fixture("channel_sorted.json"), more));
+  CHECK(more.items.size() == 1 && more.more == "NEXT_MORE");
+  CHECK(!more.items.empty() && more.items[0].id == "yt:Oy8zSYKkczI" && more.items[0].runtime == 1429);
+  CHECK(innertube::parseMore(fixture("related_more.json"), more));
+  CHECK(more.items.size() == 1 && !more.items.empty() && more.items[0].channel == "hxsain");
+
+  // Kept in the store and read back.
+  YtChannelPage back;
+  CHECK(deserialize(serialize(chan), back) && back.channel.name == chan.channel.name &&
+        back.videos.size() == chan.videos.size() && back.sorts.size() == 3 && back.more == "CHANNEL_MORE");
+  YtVideoPage pageBack;
+  CHECK(deserialize(serialize(page), pageBack) && pageBack.related.size() == 2 && pageBack.video.views == page.video.views);
+
+  // Requests: the client in one place, the visitor id when known.
+  nlohmann::json b = nlohmann::json::parse(innertube::searchBody("me at the zoo", "VIS"));
+  CHECK(b["query"] == "me at the zoo" && b["context"]["client"]["clientName"] == innertube::kWebClient.name);
+  CHECK(b["context"]["client"]["clientVersion"] == innertube::kWebClient.version);
+  CHECK(b["context"]["client"]["visitorData"] == "VIS");
+  CHECK(nlohmann::json::parse(innertube::browseBody("UC1", innertube::kVideosTab, ""))["params"] == innertube::kVideosTab);
+  CHECK(nlohmann::json::parse(innertube::continuationBody("TOK", ""))["continuation"] == "TOK");
+  auto h = innertube::headers("VIS");
+  CHECK(std::find(h.begin(), h.end(), "X-Goog-Visitor-Id: VIS") != h.end());
+  CHECK(std::find(h.begin(), h.end(), "X-YouTube-Client-Name: 1") != h.end());
+  CHECK(innertube::endpointUrl("next") == "https://www.youtube.com/youtubei/v1/next?prettyPrint=false");
+
+  CHECK(innertube::parseClock("0:19") == 19 && innertube::parseClock("1:02:03") == 3723);
+  CHECK(innertube::parseClock("LIVE") == 0 && innertube::parseClock("12") == 0 && innertube::parseClock("") == 0);
+  CHECK(innertube::viewsText(1234567) == "1.2M views" && innertube::viewsText(15000) == "15K views");
+  CHECK(innertube::viewsText(999) == "999 views" && innertube::viewsText(1) == "1 view");
+  CHECK(innertube::viewsText(1.05e9) == "1B views" && innertube::viewsText(0).empty());
+  CHECK(innertube::dateText("20050423") == "Apr 23, 2005" && innertube::dateText("2005").empty());
+
+  // Ids and stream lifetimes.
+  CHECK(youtubeIdOf("yt:abc") == "abc" && youtubeIdOf("web:x:1").empty());
+  CHECK(isYoutubeChannelId("ytc:UC1") && !isWebId("ytc:UC1") && youtubeChannelItemId("UC1") == "ytc:UC1");
+  CHECK(streamExpiry("https://rr1.googlevideo.com/videoplayback?expire=1796600000&ei=x", 5) == 1796600000);
+  CHECK(streamExpiry("https://m.googlevideo.com/videoplayback/expire/1796600001/ei/x", 5) == 1796600001);
+  CHECK(streamExpiry("https://cdn.example/v.mp4?noexpire=1796600000", 100) == 100 + 6 * 3600);
+}
+
+// Comments: where they start in a video's answer, a page of threads with
+// its entities, a page of replies, the older commentRenderer shape, and
+// the stored copy.
+static void testComments() {
+  using namespace media;
+  YtVideoPage page;
+  CHECK(innertube::parseNext(fixture("next.json"), page));
+  CHECK(page.comments.token == "COMMENTS_TOP" && page.comments.count == "10M" && page.comments.message.empty());
+  CHECK(page.comments.sorts.size() == 2);
+  if (page.comments.sorts.size() == 2) {
+    CHECK(page.comments.sorts[0].label == "Top" && page.comments.sorts[0].selected);
+    CHECK(page.comments.sorts[1].label == "Newest" && page.comments.sorts[1].token == "COMMENTS_NEWEST");
+  }
+  CHECK(page.related.size() == 2 && page.more == "RELATED_MORE");  // the comments token is not taken for related
+  YtVideoPage off;
+  CHECK(innertube::parseNext(fixture("comments_off.json"), off));
+  CHECK(off.comments.token.empty() && off.comments.message == "Comments are turned off.");
+
+  YtComments c;
+  CHECK(innertube::parseComments(fixture("comments.json"), c));
+  CHECK(c.items.size() == 4 && c.more == "COMMENTS_MORE");
+  if (c.items.size() == 4) {
+    const YtComment& a = c.items[0];
+    CHECK(a.id == "UgzuC3zzpRZkjc5Qzsd4AaABAg" && a.author == "@SanDiegoZoo" && a.verified && !a.byCreator);
+    CHECK(a.authorId == "UCC5NfQ6Mf0dq_eEwv4P_hWA" && a.avatar.valid() && a.avatar.tag.rfind("https://yt3.", 0) == 0);
+    CHECK(a.published == "6 years ago" && a.likes == "4.8M" && a.replies == "985" && a.repliesToken == "REPLIES_1");
+    CHECK(a.pinned == "Pinned by @jawed" && a.heart == "@jawed");
+    CHECK(a.text.find("first ever YouTube video") != std::string::npos);
+    CHECK(c.items[1].text.find('\n') != std::string::npos && c.items[1].heart.empty() && c.items[1].pinned.empty());
+    CHECK(c.items[2].author == "@jawed" && c.items[2].byCreator);
+    CHECK(c.items[3].replies.empty() && c.items[3].repliesToken.empty() && c.items[3].likes == "7");
+  }
+  YtComments r;
+  CHECK(innertube::parseComments(fixture("replies.json"), r));
+  CHECK(r.items.size() == 2 && r.more == "REPLIES_MORE");
+  if (r.items.size() == 2) {
+    CHECK(r.items[0].author == "@TheGreekPianist" && r.items[0].published == "6 years ago (edited)");
+    CHECK(r.items[1].text == "Very cool!" && r.items[1].likes == "71K" && r.items[1].repliesToken.empty());
+  }
+  // Older answers: the comment in one commentRenderer.
+  std::string old = R"({"responseContext":{},"onResponseReceivedEndpoints":[{"appendContinuationItemsAction":{"continuationItems":[
+    {"commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"Ug1","authorText":{"simpleText":"@old"},
+      "authorThumbnail":{"thumbnails":[{"url":"https://yt3.ggpht.com/a=s88","width":88}]},
+      "authorEndpoint":{"browseEndpoint":{"browseId":"UCold"}},"contentText":{"runs":[{"text":"line one\n"},{"text":"line two"}]},
+      "publishedTimeText":{"runs":[{"text":"2 years ago"}]},"voteCount":{"simpleText":"12"},"replyCount":3,
+      "authorIsChannelOwner":true,"pinnedCommentBadge":{"pinnedCommentBadgeRenderer":{"label":{"runs":[{"text":"Pinned by @old"}]}}},
+      "actionButtons":{"commentActionButtonsRenderer":{"creatorHeart":{"creatorHeartRenderer":{"isHearted":true}}}}}},
+      "replies":{"commentRepliesRenderer":{"contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"OLD_REPLIES"}}}}]}}}},
+    {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"OLD_MORE"}}}}]}}]})";
+  YtComments o;
+  CHECK(innertube::parseComments(old, o) && o.items.size() == 1 && o.more == "OLD_MORE");
+  if (o.items.size() == 1) {
+    const YtComment& x = o.items[0];
+    CHECK(x.author == "@old" && x.authorId == "UCold" && x.text == "line one\nline two" && x.likes == "12");
+    CHECK(x.replies == "3" && x.repliesToken == "OLD_REPLIES" && x.byCreator && x.pinned == "Pinned by @old");
+    CHECK(!x.heart.empty() && x.avatar.valid() && x.published == "2 years ago");
+  }
+  CHECK(!innertube::parseComments("nope", o) && !innertube::parseComments("{}", o));
+
+  // Stored: a page of comments, and where a video's comments start.
+  c.saved = true;
+  c.items[0].avatarFile = "comments/0.img";
+  YtComments back;
+  CHECK(deserialize(serialize(c), back) && back.items.size() == 4 && back.saved && back.more == "COMMENTS_MORE");
+  CHECK(!back.items.empty() && back.items[0].avatarFile == "comments/0.img" && back.items[0].heart == "@jawed" &&
+        back.items[0].avatar.tag == c.items[0].avatar.tag && back.items[0].verified);
+  YtVideoPage pageBack;
+  CHECK(deserialize(serialize(page), pageBack) && pageBack.comments.token == "COMMENTS_TOP" &&
+        pageBack.comments.sorts.size() == 2 && pageBack.comments.count == "10M");
+}
+
+// yt-dlp's format list to the sizes offered, and the height a download
+// row asks for.
+static void testVideoQualities() {
+  using namespace media;
+  std::string info = R"({"id":"q","extractor_key":"Youtube","title":"Q","duration":100,
+    "requested_formats":[{"format_id":"137","vcodec":"avc1","acodec":"none","url":"https://v","ext":"mp4"},
+                         {"format_id":"140","vcodec":"none","acodec":"mp4a.40.2","url":"https://a","ext":"m4a"}],
+    "formats":[
+      {"format_id":"140","vcodec":"none","acodec":"mp4a.40.2","abr":128,"protocol":"https","filesize":100000},
+      {"format_id":"251","vcodec":"none","acodec":"opus","abr":160,"protocol":"https","filesize":120000},
+      {"format_id":"137","vcodec":"avc1.640028","acodec":"none","height":1080,"protocol":"https","filesize":1000000},
+      {"format_id":"248","vcodec":"vp9","acodec":"none","height":1080,"protocol":"https","filesize":900000},
+      {"format_id":"136","vcodec":"avc1.4d401f","acodec":"none","height":720,"protocol":"https","filesize":500000},
+      {"format_id":"135","vcodec":"avc1.4d401e","acodec":"none","height":480,"protocol":"https","tbr":1000},
+      {"format_id":"hls","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"m3u8_native","tbr":700}]})";
+  WebVideo v;
+  CHECK(ytdlp::parseInfo(info, v));
+  CHECK(v.qualities.size() == 3);
+  if (v.qualities.size() == 3) {
+    CHECK(v.qualities[0].height == 1080 && v.qualities[0].bytes == 1100000);
+    CHECK(v.qualities[1].height == 720 && v.qualities[1].bytes == 600000);
+    CHECK(v.qualities[2].height == 480 && v.qualities[2].bytes == 12500000 + 100000);  // from the bitrate
+  }
+  CHECK(v.size == 0);  // the chosen formats carry no size
+  // The chosen formats' sizes summed: filesize, filesize_approx, else the
+  // bitrate over the length.
+  std::string sized = R"({"id":"s","extractor_key":"Youtube","title":"S","duration":100,
+    "requested_formats":[{"format_id":"137","vcodec":"avc1","acodec":"none","url":"https://v","ext":"mp4","filesize_approx":800000},
+                         {"format_id":"140","vcodec":"none","acodec":"mp4a.40.2","url":"https://a","ext":"m4a","tbr":128}]})";
+  WebVideo s;
+  CHECK(ytdlp::parseInfo(sized, s) && s.size == 800000 + 1600000);
+  CHECK(!s.item.sources.empty() && s.item.sources[0].size == s.size);
+  // One count across the picture and the sound file.
+  CHECK(ytdlp::overallTotal(1000, 0, 100, 900, false) == 1000);
+  CHECK(ytdlp::overallTotal(1000, 900, 50, 100, true) == 1000);
+  CHECK(ytdlp::overallTotal(1000, 900, 300, 300, true) == 1200);  // more came than expected
+  CHECK(ytdlp::overallTotal(0, 0, 100, 900, false) == 0);         // unknown until the last file
+  CHECK(ytdlp::overallTotal(0, 900, 50, 100, true) == 1000);
+  CHECK(ytdlp::rowHeight("ytdlp:720", 1080) == 720 && ytdlp::rowHeight("ytdlp", 1080) == 1080);
+  CHECK(ytdlp::rowHeight("direct", 480) == 480);
+}
+
+// Stands in for yt-dlp: writes a small file after a short wait and notes
+// how many ran at once and when each started and ended.
+class FakeWebSource : public media::WebSource {
+ public:
+  std::mutex mu;
+  int running = 0, most = 0;
+  std::vector<std::pair<double, double>> spans;  // start, end (steady seconds)
+  std::vector<std::string> sources;
+  static double now() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+  }
+  Result fetch(Job& job, std::string& error) override {
+    double t0 = now();
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      most = std::max(most, ++running);
+      sources.push_back(job.row->source);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    std::ofstream(job.dir + "/media.mp4") << "video";
+    job.row->file = "media.mp4";
+    job.row->total = 5;
+    std::lock_guard<std::mutex> lock(mu);
+    --running;
+    spans.push_back({t0, now()});
+    return Result::Done;
+  }
+};
+
+// YouTube downloads run one at a time with a pause between them; library
+// rules (two at once) do not apply to them.
+static void testYoutubeQueue() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-ytqueue");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  FakeTransport t;
+  FakeWebSource web;
+  std::vector<Item> items;
+  for (const char* id : {"aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"}) {
+    Item it;
+    it.id = std::string("yt:") + id;
+    it.kind = ItemKind::Video;
+    it.webUrl = youtubeWatchUrl(id);
+    it.name = id;
+    items.push_back(it);
+  }
+  {
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
+    dm.ytdlpGap = 0.25;
+    dm.setWebSource(&web);
+    dm.setWebAllowed(true);
+    dm.add(items[0], 720);
+    dm.add(items[1]);
+    dm.add(items[2]);
+    for (int i = 0; i < 1500; ++i) {
+      bool all = true;
+      for (auto& it : items) all &= dm.info(it).state == DownloadState::Done;
+      if (all) break;
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    for (auto& it : items) CHECK(dm.info(it).state == DownloadState::Done);
+    dm.setWebSource(nullptr);
+  }
+  CHECK(web.most == 1 && web.spans.size() == 3);
+  for (size_t i = 1; i < web.spans.size(); ++i) CHECK(web.spans[i].first - web.spans[i - 1].second >= 0.24);
+  CHECK(web.sources.size() == 3 && web.sources[0] == "ytdlp:720" && web.sources[1] == "ytdlp");
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// Stands in for yt-dlp and holds the download open until released: with
+// `total` it reports the size at once, as YtdlpSource does after its
+// resolve; without, only bytes.
+class HeldWebSource : public media::WebSource {
+ public:
+  int64_t total = 0;
+  std::atomic<bool> started{false}, release{false};
+  Result fetch(Job& job, std::string&) override {
+    if (total > 0) job.row->total = total;
+    if (job.progress) job.progress(300, total, 0);
+    started = true;
+    for (int i = 0; i < 2000 && !release; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::ofstream(job.dir + "/media.mp4") << "video";
+    job.row->file = "media.mp4";
+    job.row->total = 5;
+    return Result::Done;
+  }
+};
+
+// A yt-dlp download shows its size while it runs (the views read the
+// manager's copy, not the worker's), and an unknown size reads as no
+// progress rather than done.
+static void testWebDownloadSize() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-websize");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  FakeTransport t;
+  for (int64_t total : {int64_t(9090245), int64_t(0)}) {
+    HeldWebSource web;
+    web.total = total;
+    Item it;
+    it.id = total > 0 ? "yt:aaaaaaaaaaa" : "yt:bbbbbbbbbbb";
+    it.kind = ItemKind::Video;
+    it.webUrl = youtubeWatchUrl(youtubeIdOf(it.id));
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
+    dm.setWebSource(&web);
+    dm.setWebAllowed(true);
+    dm.add(it, 720);
+    for (int i = 0; i < 2000 && !web.started; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::vector<DownloadEntry> e = dm.entries();
+    auto row = std::find_if(e.begin(), e.end(), [&](const DownloadEntry& x) { return x.item.id == it.id; });
+    CHECK(web.started && row != e.end());
+    if (row != e.end()) CHECK(row->done == 300 && row->total == total);
+    DownloadInfo info = dm.info(it);
+    CHECK(info.state == DownloadState::Downloading);
+    CHECK(total > 0 ? std::fabs(info.progress - 300.f / float(total)) < 1e-4f : info.progress == 0.f);
+    web.release = true;
+    for (int i = 0; i < 2000 && dm.info(it).state != DownloadState::Done; ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(dm.info(it).state == DownloadState::Done);
+    dm.setWebSource(nullptr);
+  }
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// Answers InnerTube requests from the fixtures and counts them.
+class FakeYoutube : public net::Transport {
+ public:
+  std::atomic<int> calls{0};
+  std::string lastUrl, lastBody;
+  std::mutex mu;
+  net::Response send(const net::Request& r) override {
+    ++calls;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      lastUrl = r.url;
+      lastBody = r.body;
+    }
+    net::Response res;
+    res.status = 200;
+    if (r.url.find("/search") != std::string::npos) res.body = fixture("search.json");
+    else if (r.url.find("/next") != std::string::npos)
+      res.body = fixture(r.body.find("\"continuation\"") != std::string::npos ? "comments.json" : "next.json");
+    else if (r.url.rfind("https://yt3.ggpht.com/", 0) == 0) res.body = "avatar";
+    else if (r.url.find("/browse") != std::string::npos) res.body = fixture("channel.json");
+    else res.status = 404;
+    return res;
+  }
+};
+
+// The YouTube pages' data: store first then InnerTube online; offline only
+// downloads, grouped by channel, and no request at all.
+static void testYoutubeRepository() {
+  using namespace media;
+  CacheStore store;
+  CHECK(store.open(":memory:"));
+  MainQueue main;
+  FakeYoutube t;
+  auto entry = [](const char* id, const char* name, const char* channel, int64_t added) {
+    DownloadEntry e;
+    e.item.id = std::string("yt:") + id;
+    e.item.kind = ItemKind::Video;
+    e.item.name = name;
+    e.item.channel = channel;
+    e.item.channelId = std::string("UC") + channel;
+    e.item.runtime = 100;
+    e.state = DownloadState::Done;
+    e.added = added;
+    return e;
+  };
+  std::vector<DownloadEntry> downloads = {entry("a", "Zoo trip", "jawed", 10), entry("b", "Magnets", "Veritasium", 30),
+                                          entry("c", "Zoo again", "jawed", 20)};
+  DownloadEntry queued = entry("d", "Not yet", "jawed", 40);
+  queued.state = DownloadState::Queued;
+  downloads.push_back(queued);
+  bool online = false;
+  YoutubeRepository::Hooks hooks;
+  hooks.downloads = [&] { return downloads; };
+  hooks.offlineByChoice = [&] { return !online; };
+  hooks.route = [] { return true; };
+  YoutubeRepository yt(&store, &t, &main, true, hooks);
+  auto drain = [&](const std::function<bool()>& done) {
+    for (int i = 0; i < 2000 && !done(); ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+
+  // Offline.
+  CHECK(!yt.online());
+  std::vector<Row> rows;
+  bool got = false;
+  yt.home([&](const Result<std::vector<Row>>& r) {
+    rows = r.value;
+    got = true;
+  });
+  drain([&] { return got; });
+  CHECK(rows.size() == 3);  // Recently added, Veritasium, jawed
+  if (rows.size() == 3) {
+    CHECK(rows[0].id == "added" && rows[0].items.size() == 3 && rows[0].items[0].id == "yt:b");
+    CHECK(rows[1].title == "Veritasium" && rows[2].title == "jawed" && rows[2].items.size() == 2);
+    CHECK(!rows[2].items.empty() && rows[2].items[0].id == "yt:c");  // newest first
+  }
+  YtFeed found;
+  got = false;
+  yt.search("zoo", [&](const Result<YtFeed>& r) {
+    found = r.value;
+    got = r.final;
+  });
+  drain([&] { return got; });
+  CHECK(found.items.size() == 2);
+  YtVideoPage page;
+  got = false;
+  yt.video("a", [&](const Result<YtVideoPage>& r) {
+    page = r.value;
+    got = r.final && r.ok;
+  });
+  drain([&] { return got; });
+  CHECK(got && page.video.name == "Zoo trip" && page.related.size() == 1 && page.channel.name == "jawed");
+  CHECK(t.calls == 0);
+
+  // Online: InnerTube, then the stored answer first next time.
+  online = true;
+  CHECK(yt.online());
+  int answers = 0;
+  bool cachedFirst = false;
+  yt.search("veritasium", [&](const Result<YtFeed>& r) {
+    found = r.value;
+    ++answers;
+  });
+  drain([&] { return answers >= 1; });
+  CHECK(answers == 1 && found.items.size() == 3 && t.calls == 1);
+  {
+    std::lock_guard<std::mutex> lock(t.mu);
+    CHECK(t.lastUrl.find("/youtubei/v1/search") != std::string::npos &&
+          t.lastBody.find("\"query\":\"veritasium\"") != std::string::npos);
+  }
+  answers = 0;
+  yt.search("Veritasium", [&](const Result<YtFeed>& r) {
+    if (answers++ == 0) cachedFirst = r.cached && !r.final && r.value.items.size() == 3;
+  });
+  drain([&] { return answers >= 2; });
+  CHECK(cachedFirst && t.calls == 2);
+  // The visitor id from the first answer goes with later requests.
+  {
+    std::lock_guard<std::mutex> lock(t.mu);
+    CHECK(t.lastBody.find("CgtWSVNJVE9SX0lE") != std::string::npos);
+  }
+  YtChannelPage chan;
+  got = false;
+  yt.channel("UCBJycsmduvYEL83R_U4JriQ", [&](const Result<YtChannelPage>& r) {
+    chan = r.value;
+    got = r.final;
+  });
+  drain([&] { return got; });
+  CHECK(chan.channel.name == "Marques Brownlee" && chan.sorts.size() == 3);
+  // Played and opened here: the tab's rows.
+  yt.remember(page.video);
+  yt.rememberChannel(chan.channel);
+  drain([&] { return !yt.busy(); });
+  got = false;
+  yt.home([&](const Result<std::vector<Row>>& r) {
+    rows = r.value;
+    got = true;
+  });
+  drain([&] { return got; });
+  std::vector<std::string> ids;
+  for (auto& r : rows) ids.push_back(r.id);
+  CHECK((ids == std::vector<std::string>{"downloaded", "watched", "channels"}));
+  CHECK(yt.used());
+
+  // Comments: a page by its token (one request), or the first page asked
+  // by video (the video's answer, then the page).
+  YtComments got2;
+  int before = t.calls;
+  bool done = false;
+  yt.comments("jNQXAC9IVRw", "COMMENTS_TOP", true, [&](const Result<YtComments>& r) {
+    got2 = r.value;
+    done = r.ok;
+  });
+  drain([&] { return done; });
+  CHECK(done && got2.items.size() == 4 && !got2.saved && t.calls == before + 1);
+  done = false;
+  yt.comments("jNQXAC9IVRw", "", true, [&](const Result<YtComments>& r) {
+    got2 = r.value;
+    done = r.ok;
+  });
+  drain([&] { return done; });
+  CHECK(done && got2.items.size() == 4 && got2.sorts.size() == 2 && got2.count == "10M" && t.calls == before + 3);
+}
+
+// The first page of comments kept with a download, with its pictures,
+// and read back offline with no request.
+static void testSavedComments() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-comments");
+  CacheStore store;
+  CHECK(store.open(":memory:"));
+  MainQueue main;
+  FakeYoutube t;
+  bool online = true;
+  YoutubeRepository::Hooks hooks;
+  hooks.offlineByChoice = [&] { return !online; };
+  hooks.route = [] { return true; };
+  hooks.downloadDir = [&](const std::string& id) { return id == "yt:jNQXAC9IVRw" ? dir : std::string(); };
+  YoutubeRepository yt(&store, &t, &main, true, hooks);
+  CHECK(yt.online() && !yt.hasSavedComments("jNQXAC9IVRw"));
+  auto cancel = std::make_shared<std::atomic<bool>>(false);
+  CHECK(yt.saveComments("jNQXAC9IVRw", dir, cancel));
+  CHECK(t.calls == 2 + 4);  // the video, the page, four pictures
+  CHECK(yt.hasSavedComments("jNQXAC9IVRw"));
+  CHECK(yt.saveComments("jNQXAC9IVRw", dir, cancel) && t.calls == 6);  // already there
+  online = false;
+  CHECK(!yt.online());
+  YtComments c;
+  bool done = false;
+  std::string error;
+  yt.comments("jNQXAC9IVRw", "", true, [&](const Result<YtComments>& r) {
+    c = r.value;
+    done = r.ok;
+  });
+  for (int i = 0; i < 2000 && !done; ++i) {
+    main.drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(done && c.saved && c.items.size() == 4 && c.more.empty() && t.calls == 6);
+  if (!c.items.empty()) {
+    CHECK(c.items[0].avatarFile == dir + "/comments/0.img" && c.items[0].repliesToken.empty());
+    CHECK(c.items[0].replies == "985");  // the count stays, the thread needs YouTube
+  }
+  // A video without saved comments, offline.
+  done = false;
+  yt.comments("aaaaaaaaaaa", "", true, [&](const Result<YtComments>& r) {
+    error = r.error;
+    done = !r.ok;
+  });
+  for (int i = 0; i < 2000 && !done; ++i) {
+    main.drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(done && !error.empty());
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -1829,6 +2404,13 @@ int main() {
   testWebMedia();
   testWebStore();
   testDirectDownload();
+  testInnertube();
+  testVideoQualities();
+  testComments();
+  testYoutubeQueue();
+  testWebDownloadSize();
+  testYoutubeRepository();
+  testSavedComments();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

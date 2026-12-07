@@ -14,6 +14,10 @@ These exist but have not been proven on real hardware or servers.
 - yt-dlp and Deno inside matinee on the Frame: an update from Settings,
   and a YouTube video streamed and downloaded there. The aarch64 builds
   themselves run on the Frame and resolve 1080p60 H.264 with AAC.
+- The YouTube pages on the Frame, and a stream left paused for hours (the
+  reopening has only run with addresses made to expire early).
+- YouTube comments on the Frame with the stick and the pointer, and the
+  Downloads tab's size for a YouTube download there.
 
 ## Travel
 
@@ -62,21 +66,26 @@ These exist but have not been proven on real hardware or servers.
 
 ## YouTube
 
-The design and the reasons are in [youtube.md](youtube.md). Phase 1
-(yt-dlp and Deno as an updatable part, Paste media URL) exists; the
-rest does not.
+The design and the reasons are in [youtube.md](youtube.md). Phases 1 to
+3 exist: yt-dlp and Deno as an updatable part, Paste media URL, the
+YouTube tab (also without Jellyfin), search, video and channel pages,
+playback, downloads with a size choice, comments (the first page kept
+with a download) and the offline pages.
 
-- Phase 2: search, video and channel pages, related videos, online
-  playback; open the stream again when its URL expires during a long
-  pause.
-- Phase 3: a download button on video pages with a quality choice,
-  YouTube downloads one at a time, offline pages by channel and date
-  added, search over downloads.
 - Phase 4: sign-in with a TV code (yt.be/activate on the phone); home
   feed, subscriptions, Watch Later, playlists, history. Cookies from
   Firefox on the Frame for videos that need an account.
 - Phase 5: Link with TV code, so the phone's YouTube app can send videos.
 - A daily check for a new yt-dlp while online.
+- Channel and playlist downloads ("the last 5 from this channel"), still
+  one at a time.
+- Playlists and the channel's Shorts and Live tabs; recent searches.
+- Subtitles and chapters for YouTube videos (yt-dlp has both).
+- Comments: emoji (the bundled fonts have none, so they are left out),
+  links and timestamps in comment text that seek the video, and the
+  comment count kept with a download for the offline Comments button.
+- Remember the channel's subscribers and banner with its downloads, for
+  the offline channel page.
 
 ## Browsing
 

@@ -30,6 +30,7 @@
 #include "media/server_address.h"
 #include "media/sync.h"
 #include "media/volumes.h"
+#include "media/youtube_repository.h"
 #include "media/ytdlp.h"
 
 namespace mt::media {
@@ -53,7 +54,7 @@ class LibraryRepository : public Repository {
 
   // Decides the starting mode and checks the server. Main thread.
   void start();
-  bool busy() const;
+  bool busy() const;  // the Jellyfin, Seerr and YouTube parts
   void flush(int ms);
   // Main thread, after a server check: new subtitle preferences.
   std::function<void(const SubtitlePrefs&)> onPrefs;
@@ -102,6 +103,14 @@ class LibraryRepository : public Repository {
   void search(const std::string& text, Callback<std::vector<SearchResult>> cb) override;
   void playable(const Item& item, Callback<Playable> cb) override;
   void lookupUrl(const std::string& text, Callback<Item> cb) override;
+  void downloadVideo(const Item& item, int maxHeight) override;
+  void videoQualities(const Item& item, Callback<std::vector<VideoQuality>> cb) override;
+  // The next playable() of this web video asks yt-dlp again (its stream
+  // addresses expired).
+  void forgetResolve(const std::string& id);
+  // Downloads of library items (not videos by address).
+  bool hasLibraryDownloads() const;
+  YoutubeRepository* youtube() override { return youtube_.get(); }
   ImageRequest image(const ImageRef& ref, int maxWidth) const override;
   ImageRequest trickplayTile(const Playable& p, int tile) const override;
   void reportStart(const Playable& p, double position, bool paused) override;
@@ -162,6 +171,7 @@ class LibraryRepository : public Repository {
   void overlay(Item& it) const { states_->apply(it, true); }
   void finishPlayable(Playable& p, bool fromServer);
   void webPlayable(const Item& item, Callback<Playable> cb);
+  void waitStreamReady(const WebVideo& v);  // worker thread
   // A video yt-dlp resolved in the last few minutes, so Play after a
   // lookup does not ask again.
   bool cachedWeb(const std::string& id, WebVideo& out);
@@ -181,6 +191,7 @@ class LibraryRepository : public Repository {
   std::unique_ptr<JellyfinRepository> online_;
   std::unique_ptr<SeerrRepository> seerr_;
   std::unique_ptr<YtdlpSource> ytdlp_;
+  std::unique_ptr<YoutubeRepository> youtube_;  // after downloads_ and states_: its hooks use them
   std::mutex webMu_;
   std::map<std::string, std::pair<int64_t, WebVideo>> webCache_;  // id -> (steady ms, video)
   std::shared_ptr<ServerBase> jfBase_;

@@ -1,0 +1,105 @@
+{
+ "responseContext": {
+  "visitorData": "CgtWSVNJVE9SX0lE"
+ },
+ "onResponseReceivedActions": [
+  {
+   "reloadContinuationItemsCommand": {
+    "continuationItems": [
+     {
+      "richItemRenderer": {
+       "content": {
+        "lockupViewModel": {
+         "contentImage": {
+          "thumbnailViewModel": {
+           "image": {
+            "sources": [
+             {
+              "url": "https://i.ytimg.com/vi/Oy8zSYKkczI/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLD8FAIjFjoeV-QSqyPpWHDQi0DjWA",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "overlays": [
+            {
+             "thumbnailBottomOverlayViewModel": {
+              "badges": [
+               {
+                "thumbnailBadgeViewModel": {
+                 "text": "23:49",
+                 "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                 "rendererContext": {
+                  "accessibilityContext": {
+                   "label": "23 minutes, 49 seconds"
+                  }
+                 }
+                }
+               }
+              ]
+             }
+            },
+            {},
+            {}
+           ]
+          }
+         },
+         "metadata": {
+          "lockupMetadataViewModel": {
+           "title": {
+            "content": "Retro Tech: Game Boy"
+           },
+           "metadata": {
+            "contentMetadataViewModel": {
+             "metadataRows": [
+              {
+               "metadataParts": [
+                {
+                 "text": {
+                  "content": "40M views"
+                 }
+                },
+                {
+                 "text": {
+                  "content": "7 years ago"
+                 },
+                 "accessibilityLabel": "7 years ago"
+                }
+               ]
+              }
+             ],
+             "delimiter": " • "
+            }
+           }
+          }
+         },
+         "contentId": "Oy8zSYKkczI",
+         "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+         "rendererContext": {
+          "accessibilityContext": {
+           "label": "Retro Tech: Game Boy 23 minutes"
+          },
+          "commandContext": {
+           "onTap": {}
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "continuationItemRenderer": {
+       "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+       "continuationEndpoint": {
+        "continuationCommand": {
+         "token": "NEXT_MORE",
+         "request": "CONTINUATION_REQUEST_TYPE_BROWSE"
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -66,6 +66,8 @@ add_library(matinee_media STATIC
   src/media/media_url.cpp
   src/media/media_tools.cpp
   src/media/ytdlp.cpp
+  src/media/innertube.cpp
+  src/media/youtube_repository.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
 target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -115,6 +117,12 @@ add_library(matinee_core STATIC
   src/browse/seerr_link_screen.cpp
   src/browse/server_screen.cpp
   src/browse/media_url_screen.cpp
+  src/browse/youtube_look.cpp
+  src/browse/youtube_screen.cpp
+  src/browse/youtube_search_screen.cpp
+  src/browse/youtube_video_screen.cpp
+  src/browse/youtube_channel_screen.cpp
+  src/browse/youtube_comments_screen.cpp
 )
 target_include_directories(matinee_core PUBLIC src)
 
@@ -168,5 +176,7 @@ if(MATINEE_TESTS)
   enable_testing()
   add_executable(matinee_tests tests/tests.cpp)
   target_link_libraries(matinee_tests PRIVATE matinee_core)
+  # Trimmed InnerTube answers the YouTube parsers are tested on.
+  target_compile_definitions(matinee_tests PRIVATE MATINEE_TEST_DATA="${CMAKE_SOURCE_DIR}/tests")
   add_test(NAME matinee_tests COMMAND matinee_tests)
 endif()

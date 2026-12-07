@@ -8,6 +8,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -107,6 +108,18 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
     downloads_->setWebSource(ytdlp_.get());
   }
   downloads_->setWebAllowed(opts_.networkAllowed);
+  YoutubeRepository::Hooks hooks;
+  hooks.downloads = [this] { return downloads_->entries(); };
+  hooks.overlay = [this](Item& it) { states_->apply(it, false); };
+  hooks.offlineByChoice = [this] { return offline_ && manual_; };
+  hooks.route = [] { return hasNetworkRoute(); };
+  hooks.downloadDir = [this](const std::string& id) { return downloads_->folderOf(id); };
+  youtube_ = std::make_unique<YoutubeRepository>(store_, transport_, main_, opts_.networkAllowed, std::move(hooks));
+  // A YouTube download keeps its first page of comments.
+  downloads_->setWebExtras([this](const Item& item, const std::string& dir,
+                                  const std::shared_ptr<std::atomic<bool>>& cancel) {
+    if (isYoutubeId(item.id)) youtube_->saveComments(youtubeIdOf(item.id), dir, cancel);
+  });
   if (opts_.session.valid()) {
     jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
     online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
@@ -135,6 +148,9 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
 }
 
 LibraryRepository::~LibraryRepository() {
+  youtube_->stop();
+  downloads_->setWebExtras(nullptr);
+  youtube_.reset();
   downloads_->setWebSource(nullptr);
   seerrKeeper_.reset();
   jfKeeper_.reset();
@@ -763,6 +779,8 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
     if (!offline_ && online_) local.item.user = item.user;
     local.playSessionId = randomHex(32);
     finishPlayable(local, false);
+    // YouTube videos played here make the YouTube tab's Watched row.
+    if (isYoutubeId(item.id) && youtube_) youtube_->remember(local.item);
     Result<Playable> r;
     r.ok = true;
     r.value = std::move(local);
@@ -777,6 +795,11 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
   online_->playable(item, guard<Playable>(cb, [this](Playable& p) { finishPlayable(p, true); }));
 }
 
+void LibraryRepository::forgetResolve(const std::string& id) {
+  std::lock_guard<std::mutex> lock(webMu_);
+  webCache_.erase(id);
+}
+
 bool LibraryRepository::cachedWeb(const std::string& id, WebVideo& out) {
   std::lock_guard<std::mutex> lock(webMu_);
   auto it = webCache_.find(id);
@@ -784,6 +807,31 @@ bool LibraryRepository::cachedWeb(const std::string& id, WebVideo& out) {
   if (it == webCache_.end() || steadyMs() - it->second.first > 10 * 60 * 1000) return false;
   out = it->second.second;
   return true;
+}
+
+// YouTube answers 403 to a stream address for the first second or two
+// after yt-dlp got it (seen December 2026), and mpv does not try again on
+// a 403. Ask for its first byte until it answers, for up to 8 s.
+void LibraryRepository::waitStreamReady(const WebVideo& v) {
+  if (v.videoUrl.find("googlevideo.com/") == std::string::npos) return;
+  int64_t t0 = steadyMs();
+  for (int i = 0; i < 16 && !stop_; ++i) {
+    net::Request r;
+    r.url = v.videoUrl;
+    r.headers = v.headers;
+    r.headers.push_back("Range: bytes=0-0");
+    r.connectTimeoutMs = 3000;
+    r.timeoutMs = 5000;
+    r.cancel = cancel_;
+    net::Response res = transport_->send(r);
+    if (res.ok()) {
+      if (i > 0) LOGI("yt-dlp: stream answers after %lld ms", (long long)(steadyMs() - t0));
+      return;
+    }
+    if (res.status != 403) return;  // something else: let the player say
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  }
+  LOGW("yt-dlp: the stream still refuses after %lld ms", (long long)(steadyMs() - t0));
 }
 
 void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
@@ -801,7 +849,15 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
     } else {
       WebVideo v;
       std::string error;
-      if (cachedWeb(item.id, v) || ytdlp_->resolve(item.webUrl, v, error, cancel_)) {
+      bool cached = cachedWeb(item.id, v);
+      if (cached || ytdlp_->resolve(item.webUrl, v, error, cancel_)) {
+        if (!cached) {
+          {
+            std::lock_guard<std::mutex> lock(webMu_);
+            webCache_[item.id] = {steadyMs(), v};
+          }
+          waitStreamReady(v);
+        }
         p.url = v.videoUrl;
         p.audioUrl = v.audioUrl;
         p.headers = v.headers;
@@ -809,6 +865,19 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
         p.item = v.item;
         p.item.id = id;
         r.ok = true;
+        if (isYoutubeId(id) && youtube_) {
+          // The page's copy (its pictures, channel) with what yt-dlp knows
+          // better (the length).
+          Item seen = item;
+          if (seen.runtime <= 0) seen.runtime = v.item.runtime;
+          if (seen.name.empty()) seen.name = v.item.name;
+          if (seen.channel.empty()) seen.channel = v.item.channel;
+          if (seen.channelId.empty()) seen.channelId = v.item.channelId;
+          if (!seen.thumb.valid()) seen.thumb = v.item.thumb;
+          if (seen.views.empty()) seen.views = v.item.views;
+          if (seen.published.empty()) seen.published = v.item.published;
+          youtube_->remember(seen);
+        }
       } else {
         r.error = error;
       }
@@ -871,6 +940,32 @@ void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
       cb(r);
     });
   });
+}
+
+void LibraryRepository::videoQualities(const Item& item, Callback<std::vector<VideoQuality>> cb) {
+  if (!opts_.networkAllowed) return fail(cb, "Network is off");
+  if (!ytdlp_ || !opts_.tools->ready()) return fail(cb, "yt-dlp is not installed");
+  if (item.webUrl.empty() || item.id.rfind("web:url:", 0) == 0) return fail(cb, "No sizes for this address");
+  std::weak_ptr<bool> alive = alive_;
+  bg_.post([this, alive, item, cb] {
+    Result<std::vector<VideoQuality>> r;
+    WebVideo v;
+    if (cachedWeb(item.id, v) || ytdlp_->resolve(item.webUrl, v, r.error, cancel_)) {
+      r.ok = true;
+      r.value = v.qualities;
+      std::lock_guard<std::mutex> lock(webMu_);
+      webCache_[item.id] = {steadyMs(), v};
+    }
+    main_->post([alive, cb, r] {
+      if (auto a = alive.lock(); a && *a) cb(r);
+    });
+  });
+}
+
+bool LibraryRepository::hasLibraryDownloads() const {
+  for (auto& e : downloads_->entries())
+    if (!isWebId(e.item.id)) return true;
+  return false;
 }
 
 ImageRequest LibraryRepository::image(const ImageRef& ref, int maxWidth) const {
@@ -946,7 +1041,8 @@ uint64_t LibraryRepository::userDataVersion() const {
 bool LibraryRepository::reachable() const { return !offline_ && online_ && online_->reachable(); }
 
 bool LibraryRepository::busy() const {
-  return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || !bg_.idle();
+  return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || (youtube_ && youtube_->busy()) ||
+         !bg_.idle();
 }
 
 void LibraryRepository::flush(int ms) {
@@ -959,9 +1055,11 @@ bool LibraryRepository::canDownload() const {
   return online_ && sessionOk_ && opts_.networkAllowed && serverOk_ && (!offline_ || manual_);
 }
 
-void LibraryRepository::download(const Item& item) {
+void LibraryRepository::download(const Item& item) { downloadVideo(item, 0); }
+
+void LibraryRepository::downloadVideo(const Item& item, int maxHeight) {
   if (isWebId(item.id)) {
-    if (opts_.networkAllowed) downloads_->add(item);
+    if (opts_.networkAllowed) downloads_->add(item, maxHeight);
     return;
   }
   if (canDownload()) downloads_->add(item);

@@ -6,7 +6,9 @@ TV-style pages and controls that stay out of the way. Movies and shows
 download to internal storage or a microSD card and play with no network,
 from the same pages. With Seerr linked, search, discovery rows and
 requests sit in the same pages as the library. Each library can set a
-default audio and subtitle language (Japanese audio for anime, say).
+default audio and subtitle language (Japanese audio for anime, say). A
+YouTube tab searches, plays and downloads YouTube videos through yt-dlp,
+with or without a Jellyfin server.
 
 Plane mode keeps the screen steady when tracking drifts or drops out in a
 moving vehicle. The screen sits in a void, a small cinema, or the room
@@ -71,6 +73,7 @@ room. The quick bar holds plane mode, the environments and brightness.
 - [docs/steam-frame-deploy.md](docs/steam-frame-deploy.md): building for the headset and what to check on it
 - [docs/youtube.md](docs/youtube.md): YouTube and media URLs through yt-dlp
 - [docs/roadmap.md](docs/roadmap.md): what is planned and what is still unproven
+- [docs/youtube.md](docs/youtube.md): the YouTube tab, yt-dlp and videos by address
 
 ## Licence
 

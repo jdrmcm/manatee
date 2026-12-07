@@ -17,8 +17,8 @@ up with YouTube's changes far faster than the app could.
 | Phase | What | State |
 |---|---|---|
 | 1 | yt-dlp and Deno as an updatable part; Paste media URL on the Downloads tab (play or download any address yt-dlp reads, or a media file); this design | built |
-| 2 | Search, video and channel pages, related videos, online playback | planned |
-| 3 | Download button on video pages, quality choice, YouTube downloads in the download store, offline pages (by channel, by date added, search over downloads) | planned |
+| 2 | YouTube tab (works without Jellyfin), search, video and channel pages, related videos, online playback, streams opened again after they expire | built |
+| 3 | Download button on video pages, quality choice, YouTube downloads in the download store, offline pages (by channel, by date added, search over downloads); comments, with the first page kept with a download | built |
 | 4 | Sign-in with a TV code; home feed, subscriptions, Watch Later, playlists, history | planned |
 | 5 | Link with TV code: the app as a cast target for the phone's YouTube app | planned |
 
@@ -36,15 +36,27 @@ Built in phase 1:
 | `media/library_repository.*` | `lookupUrl`, web playback, web downloads; keeps web ids away from Jellyfin (no reports, no sync) |
 | `browse/media_url_screen.cpp` | the Media URL page: address field, keyboard, Paste, Play, Download, yt-dlp and Deno versions, Update yt-dlp |
 
+Built in phases 2 and 3:
+
+| File | Job |
+|---|---|
+| `media/innertube.*` | InnerTube request bodies and headers, the WEB client's name and version, and the mapping of its answers (search, `next`, channel `browse`, continuations, comments) to items and comments; pure functions with tests on trimmed answers in `tests/innertube/` |
+| `media/youtube_repository.*` | answers for the YouTube pages: store first, then InnerTube; offline, the downloads alone; the played and opened lists behind the YouTube tab; comments, and the first page kept with a download |
+| `media/ytdlp.*` | adds the sizes a video can be downloaded at (`qualities`) and the height a download row asks for |
+| `media/downloads.*` | yt-dlp downloads one at a time with a pause between; channel pictures kept with the thumbnails |
+| `browse/youtube_screen.cpp` | the YouTube tab: hero, Continue watching, Downloaded, Watched, Channels; offline Recently added and a row per channel |
+| `browse/youtube_search_screen.cpp` | search with the on-screen keyboard, videos and channels in a grid |
+| `browse/youtube_video_screen.cpp` | a video's page: picture, title, channel, views, date, length, description, Play or Resume, Start over, Download with a size choice, Channel, Comments with their count, related videos |
+| `browse/youtube_comments_screen.cpp` | a video's comments: Top and Newest, each comment with its author's picture, name, time, likes and text (long text cut, opened in full when picked), replies on a page of the same kind, more as the list scrolls |
+| `browse/youtube_channel_screen.cpp` | a channel's page: banner, picture, subscribers, description, its videos with Latest, Popular and Oldest |
+| `browse/youtube_look.*` | what the YouTube pages share: the row of video cards, the large picture with its fallback |
+
 Planned:
 
 | File | Job |
 |---|---|
-| `media/innertube.*` | InnerTube requests and JSON mapping (pure functions with tests, like `jellyfin_api`): search, browse (channel, playlist, feeds), next (related), with the WEB client anonymously and the TV client signed in |
-| `media/youtube_repository.*` | answers for the YouTube pages, store first then network, like the Jellyfin repository; offline answers from downloads |
 | `media/youtube_auth.*` | the TV code sign-in and token refresh (phase 4) |
 | `media/lounge.*` | the Lounge cast target (phase 5) |
-| `browse/youtube_*.cpp` | YouTube tab, search, video page, channel page, feeds |
 
 ## yt-dlp and Deno
 
@@ -100,6 +112,12 @@ Every yt-dlp command starts with:
 commands. The address always comes after `--`, so it can never be read as
 an option.
 
+A page that cannot play because yt-dlp or Deno is missing, or fails in a
+way a newer yt-dlp may fix ("yt-dlp failed", YouTube's bot check, "No
+stream to play"), shows the reason under its buttons with Get yt-dlp or
+Update yt-dlp beside it; the YouTube tab says so above its rows while
+either is missing.
+
 Later: check for a new yt-dlp once a day while online (the release list is
 one small request) and update on its own, since a stale yt-dlp is the most
 likely reason YouTube stops working. Phase 1 updates only on request.
@@ -116,8 +134,8 @@ above 360p. The spec (`ytdlp::formatSpec`) asks, in order:
 
 H.264 comes first because the Steam Frame decodes it in hardware; VP9 and
 AV1 decode on the CPU there (see architecture.md, Video). YouTube offers
-H.264 only up to 1080p, so 1440p and 4K mean VP9 or AV1 in software. A
-quality setting in phase 3 can allow them.
+H.264 only up to 1080p, so 1440p and 4K mean VP9 or AV1 in software; the
+download sizes stop at 1080p for that reason.
 
 ### Playing
 
@@ -129,11 +147,38 @@ same format choice for playing and downloading, and errors the app can
 show.
 
 Stream URLs expire after about six hours. A resolve is kept ten minutes,
-so Play after a lookup does not ask YouTube twice. A paused video left for
-hours will fail on resume; phase 2 should resolve again when mpv reports
-HTTP 403 and reopen at the same position.
+so Play after a lookup (or after the size check of a download) does not
+ask YouTube twice.
+
+YouTube answers 403 to a fresh stream address for the first one to three
+seconds after yt-dlp got it (seen in December 2026 with the TV client
+addresses yt-dlp picks), and mpv does not try again after a 403. After a
+resolve the app asks for the first byte of the picture stream every half
+second until it answers 2xx, for at most 8 s, and only then hands the
+address to mpv. It costs about 3 s before the first picture.
+
+Expiry: the app reads the address's `expire` value (in the query or the
+path of googlevideo addresses; six hours when there is none). Ten minutes
+before it, a paused video is resolved again and opened at the same
+position, still paused; a playing one is resolved again once it fails or
+has buffered for 5 s past that time. A failed resolve tries again two
+minutes later. `MATINEE_WEB_EXPIRE_S=N` pretends addresses last N
+seconds, to test this.
 
 ### Downloading and merging
+
+Download on a video page first asks yt-dlp for the video (the same
+resolve Play uses, kept for ten minutes), works out from its format list
+what `formatSpec(h)` would pick for 1080, 720, 480 and 360, and offers the
+heights that differ with their sizes ("1080p, about 9 MB"). The pick is
+kept in the row's source as `ytdlp:<height>` (plain `ytdlp` means 1080),
+so a download that resumes later asks for the same size; no table changed.
+If yt-dlp cannot say, the usual heights are offered without sizes; a
+video that is unavailable or needs an account says so instead.
+
+yt-dlp downloads run one at a time, with 5 s between the end of one and
+the start of the next (`DownloadManager::ytdlpGap`); library and direct
+file downloads keep running two at a time beside them.
 
 A download resolves again (old URLs expire), saves yt-dlp's JSON as
 `info.json` in the download's folder, and runs yt-dlp once per stream with
@@ -141,11 +186,22 @@ A download resolves again (old URLs expire), saves yt-dlp's JSON as
 `.part` files and resumes them on the next try. The folder ends up with:
 
 ```
-media.mp4     picture (or picture and sound)
-audio.m4a     sound, when it came separately
-info.json     yt-dlp's answer, for debugging and future re-reads
-item.json     the app's metadata, as for library downloads
+media.mp4      picture (or picture and sound)
+audio.m4a      sound, when it came separately
+info.json      yt-dlp's answer, for debugging and future re-reads
+item.json      the app's metadata, as for library downloads
+comments.json  the first page of top comments (YouTube), see Comments
+comments/      their authors' pictures
 ```
+
+The size is known from the start. The resolve's JSON gives each chosen
+format a `filesize` (or `filesize_approx`; failing both, the bitrate
+`tbr` times the length), and their sum becomes the row's total before the
+first byte arrives. yt-dlp then reports each file's progress on its own;
+the app adds the bytes of the files before it, so the bar runs from 0 to
+the total once across picture and sound. With no size at all, the row
+shows only what has arrived, never "of 0". A download picked from the
+size list has the size offered there as its total while it waits.
 
 The two files are not merged. mpv plays them together exactly as it plays
 the two streams online, seeking included, so a merged file would add
@@ -179,6 +235,7 @@ Web videos have ids of their own (`media/media_url.h`):
 | Id | What |
 |---|---|
 | `yt:<video id>` | a YouTube video |
+| `ytc:<channel id>` | a YouTube channel (pages only; never downloaded or played) |
 | `web:<extractor>:<id>` | a video on another site yt-dlp reads (`web:vimeo:76979871`) |
 | `web:url:<hash>` | a media file or playlist by its address (FNV-1a of the address) |
 
@@ -186,10 +243,14 @@ The repository keeps them away from Jellyfin: no playback reports, no
 watched state sent, no sync, no library lookup. Their progress is saved in
 `user_state` like any other item but never marked dirty, so the sync pass
 never sees them. The offline library (home rows, Movies, Shows) leaves
-them out; in phase 1 they show only in the downloads view, where a row
-plays the video (there is no video page yet).
+them out; they show in the downloads view, where a YouTube row opens its video
+page (other sites' rows play at once), and on the YouTube tab.
 
-Item fields added for them: `webUrl` (the page), `channel` and `channelId`.
+Item fields added for them: `webUrl` (the page), `channel` and `channelId`,
+and in phase 2 `channelThumb` (the channel's picture), `views` and
+`published` (as YouTube words them: "1.2M views", "3 years ago"; for a
+channel, its subscribers and number of videos). Items made from yt-dlp's
+JSON fill `views` and `published` from `view_count` and `upload_date`.
 Artwork refs use the item id `web` and the image address as the tag; a
 download keeps a copy in `offline-art/` (long addresses become a hash in
 the file name), and online the address is fetched as it is.
@@ -209,22 +270,139 @@ queue order cover them with no special cases. Downloads by address use the
 network only when it is allowed (`--offline` blocks them) and do not wait
 for the Jellyfin server.
 
-Phase 3 adds:
+Phase 3 added:
 
-- YouTube downloads from video pages, a quality choice (720p, 1080p,
-  best), and the H.264 rule above as the default.
-- Offline YouTube pages from the download rows: by channel (from
-  `item.channel`), by date added, and search over titles and channels. The
-  rows are already in memory (`DownloadManager` loads them all), so no new
-  table or index is needed at this size.
-- YouTube jobs one at a time with a pause of a few seconds between them,
-  to stay well under YouTube's rate limits (see Sign-in, risks).
-- InnerTube answers stored in the `entries` table under `yt/...` keys,
-  like Jellyfin answers, so pages open at once from the last answer.
+- Downloads from video pages with a size choice (see Downloading).
+- Offline YouTube pages from the download rows: the tab shows Recently
+  added (newest first), then a row per channel (from `item.channel`, the
+  channel with the newest download first); search matches every word
+  against titles and channels; a video page comes from its download, with
+  the channel's other downloads as its row; a channel page lists the
+  channel's downloads. The rows are already in memory (`DownloadManager`
+  loads them all), so no new table or index is needed at this size.
+- Pictures for offline use: the card picture, the large picture
+  (`maxresdefault`, when YouTube has one) and the channel's picture go to
+  `offline-art/` with the download, as library artwork does. The download
+  keeps the pictures and channel of the page it came from; yt-dlp has no
+  channel picture.
 
-Offline behaviour, all phases: with no network, `--offline` or the Offline
-tab, the YouTube tab lists only downloaded videos, search covers only
-them, and nothing calls InnerTube or yt-dlp.
+Offline behaviour: YouTube counts as offline with `--offline`, with the
+Offline tab on, with no network route, or for 20 s after a request to
+YouTube got no answer (then it tries again). The Jellyfin server plays no
+part: YouTube works while Jellyfin is out of reach. Offline, the YouTube
+tab lists only downloaded videos, search covers only them, and nothing
+calls InnerTube or yt-dlp.
+
+## InnerTube
+
+Pages call `https://www.youtube.com/youtubei/v1/<endpoint>?prettyPrint=false`
+with a POST of `{"context": {"client": ...}, ...}`, no API key, through the
+app's own HTTP stack:
+
+| Page | Endpoint | Body |
+|---|---|---|
+| search, as you type (0.5 s after the last key) | `search` | `query` |
+| video page and related videos | `next` | `videoId` |
+| channel page, Videos tab | `browse` | `browseId` (the channel id), `params` `EgZ2aWRlb3PyBgQKAjoA` |
+| more results, more related, more videos, another sort | the same endpoint | `continuation` (a token from the last answer) |
+| comments, a sort of them, more, a thread's replies | `next` | `continuation` (see Comments) |
+
+The client is WEB, version `2.20261203.03.00`, language `en` and region
+`US`, with a desktop Firefox User-Agent, `X-YouTube-Client-Name: 1` and
+`X-YouTube-Client-Version`. All of it sits in `innertube::kWebClient`;
+when YouTube stops answering an old version, bump it there (the current
+one is `INNERTUBE_CLIENT_VERSION` in the source of www.youtube.com). The
+first answer carries an anonymous visitor id (`responseContext.visitorData`);
+it is stored (`yt/visitor`) and sent with every later request, in the body
+and as `X-Goog-Visitor-Id`, as the web site does.
+
+The parser walks each answer for the pieces it knows, wherever they sit:
+`videoRenderer` (search), `lockupViewModel` with a video content type
+(related videos, channel grids), `compactVideoRenderer` and
+`gridVideoRenderer` (older layouts), `channelRenderer` and the channel
+card (`officialCardViewModel` with a `pageHeaderViewModel`) for channels,
+and `continuationItemRenderer` for the next token. Shorts, playlists,
+mixes, ads and menus are skipped. A video page takes its title, views and
+date from `videoPrimaryInfoRenderer`, the channel and description from
+`videoSecondaryInfoRenderer`; a channel page its name, handle,
+subscribers, picture and banner from the `pageHeaderViewModel`, the
+description from `channelMetadataRenderer`, and the sorts (Latest,
+Popular, Oldest, each with its token) from the chips above the grid.
+`next` gives no length: the page keeps the one of the card it was opened
+from, or takes it from a download or from yt-dlp after playing.
+
+### Comments
+
+The video page's `next` answer says where the comments start. The
+comments panel (`engagementPanelSectionListRenderer` with the panel id
+`engagement-panel-comments-section`) has the count ("10M", its
+`contextualInfo`), the sort menu (`sortFilterSubMenuRenderer`: Top and
+Newest, each with its own continuation token) and the first page's token;
+the comments section under the video (`itemSectionRenderer` with
+`sectionIdentifier` `comment-item-section`) has a token too, or a
+`messageRenderer` ("Comments are turned off.") when there are none to
+show. A page of comments is `next` with that token, the same anonymous WEB
+client as everything else.
+
+Current answers split each comment in two. The list holds
+`commentThreadRenderer`s with a `commentViewModel` that carries only keys
+(`commentKey`, `toolbarStateKey`), the pinned text ("Pinned by @name") and
+the thread's replies token. The comment itself sits in
+`frameworkUpdates.entityBatchUpdate.mutations`: a `commentEntityPayload`
+under `commentKey` with the text (line breaks kept), the time, the author
+(name, channel id, picture, verified, the video's own channel) and the
+toolbar (likes, replies, who hearted it), and an
+`engagementToolbarStateEntityPayload` under `toolbarStateKey` whose
+`heartState` says whether the creator hearted it. The parser maps the
+entities by key and walks the list. Older answers put everything in one
+`commentRenderer` (author, text runs, vote count, reply count, pinned
+badge, creator heart); that shape reads too. A page of replies is
+`next` with a thread's token and holds `commentViewModel`s directly; its
+"Show more replies" token sits in a button.
+
+The comments page shows 20 at a time and asks for the next page when the
+list comes within about 1400 panel pixels of its end, one request at a
+time. Switching sort starts the list again with that sort's token.
+Nothing about comments is stored online; each page is one request.
+
+When a YouTube video finishes downloading, the download thread asks
+YouTube for the video's `next` answer and the first page of top comments
+(two requests), fetches the authors' pictures (88 px, a few KB each) and
+writes `comments.json` (the app's own JSON, at most 20 comments, no
+tokens) and `comments/<n>.img` into the download's folder. It goes when
+the download goes. A failure here does not fail the download. Offline, or
+when YouTube does not answer, the comments page for a downloaded video
+shows that saved page with a note saying so; reply counts show without
+the replies.
+
+### Stored answers
+
+Answers are stored in the local store under `yt/search/<query>`,
+`yt/video/<id>` and `yt/channel/<id>`, as the app's own JSON, so a page
+opens at once from the last answer and refreshes behind; continuations
+are not stored. The played list (`yt/recent`, 60) and the opened channels
+(`yt/channels`, 30) live there too.
+
+Traffic: one request per search (after typing stops), per video page, per
+channel page, per page of comments or replies and per scroll past the end
+of a list; two more (and the pictures) per downloaded video, for its
+comments. Pictures come from
+`i.ytimg.com` and `yt3.ggpht.com` through the image cache.
+
+## Without Jellyfin
+
+The YouTube tab needs no Jellyfin session. With none (a fresh install,
+signed out, or never signed in), the app opens a local store: the last
+library's (for its downloads) or one of its own named `local`. The first
+page is home when library downloads exist, the YouTube tab when YouTube
+was used here before (something played, opened or downloaded), and the
+sign-in page otherwise; the sign-in page has a YouTube button, and the
+YouTube tab a Jellyfin button for signing in later. On the first sign-in
+the `local` store (with its downloads, played list and stored answers)
+moves to the signed-in library's name, so nothing made before is lost;
+download folders keep their place on disk, since rows store them in
+full. Signing out opens the local store again, so downloads and YouTube
+keep working.
 
 ## Sign-in
 
@@ -357,7 +535,22 @@ end. Sent videos play through the same path as the YouTube pages.
 
 ## Testing
 
-Unit tests (no network): address classification and YouTube ids, item
+Unit tests (no network): InnerTube parsing of trimmed real answers
+(search with a channel card and a shorts shelf, a video page with related
+videos and where its comments start, a video with comments turned off, a
+page of comments with its entities, a page of replies, a channel's videos
+with its sorts, two continuations), the older comment shape, request
+bodies and headers, lengths, view counts and dates, the stored answer
+round trip, stream expiry from an address, the download sizes from a
+format list, the download's total from the chosen formats (size, rough
+size, bitrate) and one count across both files, yt-dlp downloads one at a
+time with the pause between, the total shown while a download runs and
+no progress for an unknown size, and the YouTube repository against a
+fake InnerTube (offline rows by date and channel, offline search, no
+request offline, store first then network, the visitor id sent back, the
+played and opened rows, comments by token and by video, comments kept
+with a download and read back offline with no request). From phase 1:
+address classification and YouTube ids, item
 ids, version parsing, version comparison, sums files, SHA-256, the zip
 reader, finding programs on `PATH`, yt-dlp command lines, its JSON for
 split and single streams and playlists, progress lines, error messages,
@@ -367,7 +560,35 @@ splitting, timeout, a missing program), the store migration from version
 file download with no Jellyfin server.
 
 Scripted runs: `tools`, `tools-update`, `wait-tools`, `play-url`,
-`download-url` and `open-media-url` (see testing.md). Checked on x86_64 in
+`download-url`, `open-media-url`, and for the YouTube pages `open-youtube`,
+`open-youtube-search`, `open-video`, `open-channel`, `open-comments`,
+`download-video`, `youtube` and `sign-in` (see testing.md).
+
+Checked on x86_64 in December 2026, headless, against YouTube, with no
+Jellyfin session: search ("veritasium": a channel card and 20 videos),
+the pages of "Me at the zoo" and "Veritasium Trailer" with related
+videos, the Marques Brownlee channel page with its sorts, playing both
+(the trailer as 1080p H.264 with separate sound, after the 403 wait), the
+trailer paused with `MATINEE_WEB_EXPIRE_S=605` (resolved again and opened
+at 3.0 s, still paused, then played on to 6.0 s), downloading both from
+their pages (240p, 0.7 MB; 720p, 3.7 MB; one after the other), and then
+`--offline`: the tab with Continue watching, Recently added and a row per
+channel, search over the downloads, both pages from their downloads, the
+channel page from its downloads, and playing from disk, with no request
+made. Signing in to the fake Jellyfin afterwards moved the `local` store
+over and kept both downloads. Without yt-dlp the tab and the video page
+say so and offer Get yt-dlp; an unknown video says "Video unavailable".
+
+Comments, checked on x86_64 in December 2026, headless, against YouTube:
+"Me at the zoo" from its page (Comments · 10M), the pinned and hearted
+comment first, Newest, the next page while scrolling, a thread's replies
+with more replies loading; a video with comments turned off says so. The
+Veritasium trailer downloaded at 1080p (two files) kept 20 comments and
+their pictures, and with `--offline` its comments page showed them with
+the note. The Downloads tab showed "0 MB of 9 MB" as soon as yt-dlp had
+resolved and "55 MB of 168 MB" halfway through a 168 MB download.
+
+From phase 1, checked on x86_64 in
 December 2026: update fetched yt-dlp 2026.12.06 and Deno 2.9.8 with their
 sums; "Me at the zoo" (19 s) resolved, streamed with separate sound,
 downloaded as `media.mp4` and `audio.m4a`, and played from disk, online

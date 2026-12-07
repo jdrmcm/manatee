@@ -1,0 +1,57 @@
+{
+ "responseContext": {
+  "visitorData": "CgtWSVNJVE9SX0lE"
+ },
+ "currentVideoEndpoint": {
+  "watchEndpoint": {
+   "videoId": "e_04ZrNroTo"
+  }
+ },
+ "contents": {
+  "twoColumnWatchNextResults": {
+   "results": {
+    "results": {
+     "contents": [
+      {
+       "videoPrimaryInfoRenderer": {
+        "title": {
+         "runs": [
+          {
+           "text": "Wheels on the Bus | @CoComelon Nursery Rhymes & Kids Songs"
+          }
+         ]
+        }
+       }
+      },
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "messageRenderer": {
+           "text": {
+            "runs": [
+             {
+              "text": "Comments are turned off. "
+             },
+             {
+              "text": "Learn more",
+              "navigationEndpoint": {
+               "urlEndpoint": {
+                "url": "https://support.google.com/youtube/answer/9706180?hl=en"
+               }
+              }
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "sectionIdentifier": "comment-item-section"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

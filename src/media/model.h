@@ -10,7 +10,9 @@
 
 namespace mt::media {
 
-enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video };
+// Video: a web video (YouTube, a page yt-dlp reads, a media file address).
+// Channel: a YouTube channel.
+enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video, Channel };
 enum class ImageKind { Primary, Backdrop, Thumb, Logo };
 
 // An image in repository terms. The repository turns it into something
@@ -114,8 +116,13 @@ struct Item {
   RequestInfo request;
   std::string libraryId;  // the server library it is in, when known
   // Items from other sites (media/media_url.h): the page address, and the
-  // channel or uploader.
+  // channel or uploader with its picture.
   std::string webUrl, channel, channelId;
+  ImageRef channelThumb;
+  // As the site words them. Videos: views ("1.2M views") and when it came
+  // out ("3 years ago", "Apr 23, 2005"). Channels: subscribers and the
+  // number of videos.
+  std::string views, published;
 };
 
 // Titles from the request service that are not in the library have ids
@@ -209,6 +216,13 @@ struct TrackPrefs {
 // Languages (ISO 639-2 codes) seen in a library's files, most common first.
 struct LibraryLanguages {
   std::vector<std::string> audio, subtitles;
+};
+
+// A picture height a web video can be downloaded at, and about how many
+// bytes that takes (0 when unknown).
+struct VideoQuality {
+  int height = 0;
+  int64_t bytes = 0;
 };
 
 // Everything the player needs to start an item.

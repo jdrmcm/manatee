@@ -1,5 +1,5 @@
 // Home: a hero banner over a featured backdrop, a tab bar (search, home,
-// libraries, requests, downloads, offline, settings), then rows: Continue
+// libraries, YouTube, requests, downloads, offline, settings), then rows: Continue
 // Watching, Next Up, Recently Added and one row per library ending in a
 // "see all" card. With Seerr linked, discovery rows (Trending, Popular
 // Movies, Popular Shows, Upcoming) follow; they load after the library rows
@@ -81,6 +81,8 @@ class HomeScreen : public Screen {
     libTabs_ = tabs_->add<Node>();
     libTabs_->axis = Axis::Row;
     libTabs_->gap = 10;
+    youtubeTab_ = tabs_->add<ActionButton>(Icon::None, "YouTube", ActionButton::Kind::Tab);
+    youtubeTab_->onActivate = [this] { b_.openYoutube(); };
     tabs_->add<Node>()->grow = 1;
     // Seerr requests; before Seerr is linked, the link step.
     requestsTab_ = tabs_->add<ActionButton>(Icon::None, "Requests", ActionButton::Kind::Tab);
@@ -438,7 +440,7 @@ class HomeScreen : public Screen {
 
   Backdrop* hero_ = nullptr;
   TopFade* fade_ = nullptr;
-  ActionButton *signIn_ = nullptr, *settingsTab_ = nullptr;
+  ActionButton *signIn_ = nullptr, *settingsTab_ = nullptr, *youtubeTab_ = nullptr;
   ActionButton *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr;
   std::vector<media::Row> discover_;
   bool discoverAsked_ = false, discoverLogged_ = false, pendingDiscoverReady_ = false;

@@ -5,9 +5,11 @@
 //   yt:<video id>              a YouTube video
 //   web:<extractor>:<id>       another site yt-dlp knows
 //   web:url:<hash>             a direct media file or stream
+//   ytc:<channel id>           a YouTube channel (not playable)
 // The repository keeps them away from the server (no reports, no sync).
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace mt::media {
@@ -36,6 +38,16 @@ std::string youtubeVideoId(const std::string& url);
 
 bool isWebId(const std::string& id);
 bool isYoutubeId(const std::string& id);
+// The YouTube video id of a "yt:" item id, else empty.
+std::string youtubeIdOf(const std::string& itemId);
+bool isYoutubeChannelId(const std::string& id);
+std::string youtubeChannelItemId(const std::string& channelId);  // "UC..." -> "ytc:UC..."
+// The watch page of a YouTube video id.
+std::string youtubeWatchUrl(const std::string& videoId);
+// When a stream address stops working, in Unix seconds: its "expire"
+// value (YouTube's googlevideo addresses carry one, in the query or the
+// path), else six hours after `now`.
+int64_t streamExpiry(const std::string& url, int64_t now);
 // Id for an item from yt-dlp's extractor name and its own id.
 std::string webItemId(const std::string& extractor, const std::string& id);
 // Id for a direct file or stream address.

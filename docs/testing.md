@@ -38,7 +38,16 @@ and the Up Next lead from chapters. Videos by address: address
 classification, item ids, yt-dlp and Deno versions, sums files, SHA-256,
 the zip reader, yt-dlp command lines and JSON, progress lines, the
 subprocess runner, the store migration to version 4, and a direct file
-download with no server. They run in about 0.5 s and need no GPU or
+download with no server. YouTube: InnerTube parsing of trimmed real
+answers in `tests/innertube/` (search, a video page, a channel page with
+its sorts, continuations, a page of comments, a page of replies, comments
+turned off), the older comment shape, request bodies, lengths, view
+counts and dates, stream expiry, download sizes from yt-dlp's format
+list, a download's total from the chosen formats and one count across
+its two files, the total shown while a yt-dlp download runs, yt-dlp
+downloads one at a time with the pause between, and the YouTube
+repository against a fake InnerTube, online and offline, with comments
+kept with a download and read back offline. They run in about 0.5 s and need no GPU or
 network.
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
@@ -93,6 +102,12 @@ Commands, separated by `;` or new lines:
 | `link-seerr` | open the Link Seerr step |
 | `open-server` | open the Server page |
 | `open-media-url` | open the Media URL page |
+| `open-youtube`, `open-youtube-search` | open the YouTube tab, or its search |
+| `open-video ID`, `open-channel ID` | open a YouTube video's page (`yt:` optional) or a channel's (`UC...`, `ytc:` optional); `open yt:ID` works too |
+| `open-comments ID` | open a YouTube video's comments (two requests: the video's answer, then the first page; from the video page's Comments button it is one) |
+| `download-video ID [HEIGHT]` | download a YouTube video, picture no taller than HEIGHT (default 1080) |
+| `youtube` | print a `YOUTUBE` line: online, used before, number of YouTube downloads |
+| `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
 | `tools-update`, `tools-refresh` | fetch the latest yt-dlp and Deno; look for them again |
@@ -138,6 +153,10 @@ Commands, separated by `;` or new lines:
 | `rss` | print the process's resident memory |
 | `quit` | exit |
 
+`MATINEE_WEB_EXPIRE_S=N` makes web video stream addresses count as
+expiring N seconds after they were resolved; with N a little over 600 a
+paused video is resolved again and reopened after a few seconds.
+
 With `--headless` there is no clipboard; `MATINEE_CLIPBOARD=TEXT` stands in
 for it, so the Media URL page opens with that address filled in.
 
@@ -160,6 +179,56 @@ compositor renders (someone wears the headset).
 ``` `--no-passthrough` makes the desktop act as a runtime without
 `ALPHA_BLEND`. `MATINEE_NO_SYSTEM_FONTS=1` ignores installed CJK fonts, as
 on a headset without them.
+
+## YouTube runs
+
+These talk to YouTube for real; keep them short and few (a search, a
+page or two, a short video). yt-dlp and Deno must be in the config dir's
+`data/tools` (`tools-update` fetches them once; reuse that config dir).
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait-idle 10; open-youtube-search; type veritasium; wait 1; wait-idle 15; shot-screen /tmp/mt-yt/search.png; \
+            open-video jNQXAC9IVRw; wait-idle 15; key accept; wait-loaded; wait 3; tracks; quit"
+./build/matinee --headless --mute --config-dir /tmp/mt-yt \
+  --script "wait-idle 10; download-video jNQXAC9IVRw 360; wait-downloads 120; downloads; quit"
+./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt \
+  --script "wait-idle 10; youtube; shot-screen /tmp/mt-yt/offline.png; quit"
+```
+
+Comments, from the video page by keys (Play, then right three times to
+Comments), the replies of the first comment, then Newest; offline, the
+page kept with the download:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait-idle 10; open-video jNQXAC9IVRw; wait-idle 15; key right; key right; key right; key accept; \
+            wait 1; wait-idle 15; shot-screen /tmp/mt-yt/comments.png; key down; key accept; wait 1; wait-idle 15; \
+            shot-screen /tmp/mt-yt/replies.png; key back; wait 1; key left; key right; key accept; wait 1; wait-idle 15; \
+            shot-screen /tmp/mt-yt/newest.png; quit"
+./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt \
+  --script "wait-idle 10; open-comments 5THOUSvpCKk; wait 1; wait-idle 10; shot-screen /tmp/mt-yt/saved.png; quit"
+```
+
+The comments page loads the next page when its last comment comes near
+the view, so a `wait-idle` there ends quickly; scrolling with `key down`
+or `wheel` loads more. Each page is one request: keep these runs short.
+The log says `youtube: comments, N` per page and `youtube: kept N
+comments with the download`.
+
+A download's size shows on the Downloads tab as soon as yt-dlp has
+resolved; `downloads` prints it (`total=`) while it runs:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt \
+  --script "wait-idle 10; open-downloads; download-video 5THOUSvpCKk 1080; wait 6; downloads; \
+            shot-screen /tmp/mt-yt/size.png; wait-downloads 120; downloads; quit"
+```
+
+With no Jellyfin session and YouTube used before, the app opens on the
+YouTube tab. The log names the formats yt-dlp picked and the YouTube
+client the streams are for (`yt-dlp: resolved, formats 137+140, client
+TVHTML5`), and how long the stream refused before it answered.
 
 ## Pointer runs
 

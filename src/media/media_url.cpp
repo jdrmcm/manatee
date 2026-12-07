@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace mt::media {
 
@@ -120,6 +122,26 @@ MediaUrl classifyUrl(const std::string& text) {
 bool isWebId(const std::string& id) { return id.rfind("web:", 0) == 0 || id.rfind("yt:", 0) == 0; }
 
 bool isYoutubeId(const std::string& id) { return id.rfind("yt:", 0) == 0; }
+
+std::string youtubeIdOf(const std::string& itemId) { return isYoutubeId(itemId) ? itemId.substr(3) : std::string(); }
+
+bool isYoutubeChannelId(const std::string& id) { return id.rfind("ytc:", 0) == 0; }
+
+std::string youtubeChannelItemId(const std::string& channelId) { return "ytc:" + channelId; }
+
+int64_t streamExpiry(const std::string& url, int64_t now) {
+  for (const char* key : {"expire=", "/expire/"}) {
+    size_t at = url.find(key);
+    if (at == std::string::npos) continue;
+    // "expire=" must start a query parameter.
+    if (key[0] == 'e' && (at == 0 || (url[at - 1] != '?' && url[at - 1] != '&'))) continue;
+    int64_t v = std::strtoll(url.c_str() + at + std::strlen(key), nullptr, 10);
+    if (v > 1000000000) return v;
+  }
+  return now + 6 * 3600;
+}
+
+std::string youtubeWatchUrl(const std::string& videoId) { return "https://www.youtube.com/watch?v=" + videoId; }
 
 std::string webItemId(const std::string& extractor, const std::string& id) {
   std::string e = lower(extractor);

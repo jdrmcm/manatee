@@ -11,6 +11,8 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "media/media_url.h"
+#include "media/youtube_repository.h"
 
 namespace mt {
 
@@ -172,6 +174,42 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       toolsDeadline_ = now + f(0, 600);
     } else if (c.op == "play-url" || c.op == "download-url") {
       if (!c.args.empty()) app.scriptUrl(c.args[0], c.op == "download-url");
+    } else if (c.op == "open-youtube") {
+      if (app.browser()) app.browser()->openYoutube();
+    } else if (c.op == "open-youtube-search") {
+      if (app.browser()) app.browser()->openYoutubeSearch();
+    } else if (c.op == "open-video" || c.op == "open-channel" || c.op == "download-video" || c.op == "open-comments") {
+      // A YouTube video or channel id, with or without "yt:" / "ytc:".
+      if (app.browser() && !c.args.empty()) {
+        media::Item it;
+        std::string id = c.args[0];
+        if (c.op == "open-channel") {
+          it.kind = media::ItemKind::Channel;
+          it.channelId = media::isYoutubeChannelId(id) ? id.substr(4) : id;
+          it.id = media::youtubeChannelItemId(it.channelId);
+          app.browser()->openChannel(it);
+        } else {
+          it.kind = media::ItemKind::Video;
+          it.id = media::isYoutubeId(id) ? id : "yt:" + id;
+          it.webUrl = media::youtubeWatchUrl(media::youtubeIdOf(it.id));
+          if (c.op == "open-video")
+            app.browser()->openVideo(it);
+          else if (c.op == "open-comments")
+            app.browser()->openComments(it);
+          else if (auto* lib = app.library())
+            lib->downloadVideo(it, c.args.size() > 1 ? std::atoi(c.args[1].c_str()) : 0);
+        }
+      }
+    } else if (c.op == "sign-in") {
+      app.signIn();
+    } else if (c.op == "youtube") {
+      media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
+      if (y)
+        std::printf("YOUTUBE online=%d used=%d downloaded=%zu\n", int(y->online()), int(y->used()),
+                    y->downloaded().size());
+      else
+        std::printf("YOUTUBE none\n");
+      std::fflush(stdout);
     } else if (c.op == "open-media-url") {
       if (app.browser()) app.browser()->openMediaUrl();
     } else if (c.op == "open-server") {

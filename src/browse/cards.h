@@ -1,6 +1,9 @@
 // Artwork cards for rows and grids: poster, landscape (episodes, continue
-// watching) and person. Each shows watched state: a check when played, a
-// count of unplayed episodes for shows, a progress bar when started.
+// watching), person, and web video (a 16:9 picture with its length, two
+// lines of title, then the channel, views and age; a YouTube channel shows
+// as a round picture in the same cell). Each shows watched state: a check
+// when played, a count of unplayed episodes for shows, a progress bar when
+// started.
 #pragma once
 
 #include <string>
@@ -13,7 +16,7 @@ namespace mt::browse {
 
 class Card : public ui::Node {
  public:
-  enum class Style { Poster, Landscape, Person, More };
+  enum class Style { Poster, Landscape, Person, More, Video };
   // `cellWidth` > image width centers the image and gives text more room.
   Card(Style style, Vec2 imageSize, float cellWidth = 0);
   // Node size for a card with this image size.
@@ -38,6 +41,9 @@ class Card : public ui::Node {
   }
   // Replaces the line under the title (the requests view shows the state).
   void setSubtitle(const std::string& s) { setTexts(title_, s); }
+  // Video cards: leave the channel out of the line under the title (on the
+  // channel's own page).
+  bool showChannel = true;
 
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
@@ -56,6 +62,11 @@ class Card : public ui::Node {
   bool marked_ = false;
   std::string title_, subtitle_;
   ShapedText titleShaped_, subtitleShaped_;
+  std::vector<ShapedText> titleLines_;  // Video: up to two lines
+  std::string extra_;                   // Video: views and age, under the channel
+  ShapedText extraShaped_;
+  ShapedText lengthShaped_;             // Video: "12:34" on the picture
+  std::string length_;
   bool shaped_ = false;
   std::string fallbackText_;  // shown on the placeholder when there is no artwork
   ShapedText fallbackShaped_;

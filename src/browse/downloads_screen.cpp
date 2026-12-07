@@ -455,8 +455,10 @@ class DownloadsScreen : public Screen {
       std::string status;
       switch (e.state) {
         case DownloadState::Downloading:
-          status = join({std::to_string(int(k * 100)) + "%", bytesText(e.done) + " of " + bytesText(e.total),
-                         e.rate > 0 ? bytesText(int64_t(e.rate)) + "/s" : ""});
+          // Size unknown: only what has arrived.
+          status = e.total > 0 ? join({std::to_string(int(k * 100)) + "%", bytesText(e.done) + " of " + bytesText(e.total),
+                                       e.rate > 0 ? bytesText(int64_t(e.rate)) + "/s" : ""})
+                               : join({bytesText(e.done), e.rate > 0 ? bytesText(int64_t(e.rate)) + "/s" : ""});
           break;
         case DownloadState::Queued: {
           status = e.error.empty() ? "Queued" : e.error + ", trying again";
@@ -466,7 +468,9 @@ class DownloadsScreen : public Screen {
           else if (r && !r->canDownload() && !media::isWebId(it.id)) status = "Waiting for the server";
           break;
         }
-        case DownloadState::Paused: status = "Paused  \xC2\xB7  " + std::to_string(int(k * 100)) + "%"; break;
+        case DownloadState::Paused:
+          status = e.total > 0 ? "Paused  \xC2\xB7  " + std::to_string(int(k * 100)) + "%" : "Paused";
+          break;
         case DownloadState::Failed: status = e.error.empty() ? "Failed" : e.error; break;
         default: break;
       }
@@ -474,7 +478,7 @@ class DownloadsScreen : public Screen {
       progress = e.state == DownloadState::Downloading || e.done > 0 ? k : -1.f;
       dim = e.state != DownloadState::Downloading;
       if (e.state == DownloadState::Failed) badge.state = DownloadState::Failed;
-      size = bytesText(e.total);
+      size = e.total > 0 ? bytesText(e.total) : "";
     } else if (l.kind == Line::Kind::Show) {
       title = it.name;
       std::map<std::string, int> seasons;
@@ -576,8 +580,8 @@ class DownloadsScreen : public Screen {
     row->onActivate = [this, item, kind] {
       if (kind == Line::Kind::Show) {
         b_.openDownloads(&item);
-      } else if (kind == Line::Kind::Item && media::isWebId(item.id)) {
-        b_.host().play(item, false);  // no page of its own yet
+      } else if (kind == Line::Kind::Item && media::isWebId(item.id) && !media::isYoutubeId(item.id)) {
+        b_.host().play(item, false);  // other sites have no page of their own
       } else if (kind == Line::Kind::Item) {
         b_.openItem(item);
       }

@@ -1,0 +1,376 @@
+{
+ "responseContext": {
+  "visitorData": "CgtWSVNJVE9SX0lE"
+ },
+ "header": {
+  "pageHeaderRenderer": {
+   "content": {
+    "pageHeaderViewModel": {
+     "title": {
+      "dynamicTextViewModel": {
+       "text": {
+        "content": "Marques Brownlee"
+       },
+       "maxLines": 2,
+       "rendererContext": {
+        "accessibilityContext": {
+         "label": "Marques Brownlee, Verified"
+        }
+       }
+      }
+     },
+     "image": {
+      "decoratedAvatarViewModel": {
+       "avatar": {
+        "avatarViewModel": {
+         "image": {
+          "sources": [
+           {
+            "url": "https://yt3.googleusercontent.com/qu4TmIaYUlS41-dJ9gZ7DUR3nilvmB5_11i6OKSdvNnBNiyOusZP1bMN6ICnuxtjFBb6ioKgRQ=s160-c-k-c0x00ffffff-no-rj",
+            "width": 160,
+            "height": 160
+           }
+          ],
+          "processor": {
+           "borderImageProcessor": {
+            "circular": true
+           }
+          }
+         },
+         "avatarImageSize": "AVATAR_SIZE_XL"
+        }
+       }
+      }
+     },
+     "metadata": {
+      "contentMetadataViewModel": {
+       "metadataRows": [
+        {
+         "metadataParts": [
+          {
+           "text": {
+            "content": "@mkbhd"
+           },
+           "enableTruncation": true
+          }
+         ]
+        },
+        {
+         "metadataParts": [
+          {
+           "text": {
+            "content": "21.5M subscribers"
+           },
+           "accessibilityLabel": "21.5 million subscribers"
+          },
+          {
+           "text": {
+            "content": "1.8K videos"
+           }
+          }
+         ]
+        }
+       ],
+       "delimiter": "•",
+       "rendererContext": {}
+      }
+     },
+     "banner": {
+      "imageBannerViewModel": {
+       "image": {
+        "sources": [
+         {
+          "url": "https://yt3.googleusercontent.com/zi_48HwHU4s0Hnb6tZuvRzTfCPHrLEnrtIMDLzMauDEyDmURh9JZ4wrNd3lKr7m9uVnT4YjYKw=w2560-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+          "width": 2560,
+          "height": 424
+         }
+        ]
+       },
+       "style": "IMAGE_BANNER_STYLE_INSET",
+       "rendererContext": {}
+      }
+     }
+    }
+   }
+  }
+ },
+ "metadata": {
+  "channelMetadataRenderer": {
+   "title": "Marques Brownlee",
+   "description": "Tech reviews.",
+   "externalId": "UCBJycsmduvYEL83R_U4JriQ",
+   "avatar": {
+    "thumbnails": [
+     {
+      "url": "https://yt3.googleusercontent.com/qu4TmIaYUlS41-dJ9gZ7DUR3nilvmB5_11i6OKSdvNnBNiyOusZP1bMN6ICnuxtjFBb6ioKgRQ=s900-c-k-c0x00ffffff-no-rj",
+      "width": 900,
+      "height": 900
+     }
+    ]
+   }
+  }
+ },
+ "contents": {
+  "twoColumnBrowseResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "title": "Home",
+      "selected": false
+     }
+    },
+    {
+     "tabRenderer": {
+      "title": "Videos",
+      "selected": true,
+      "content": {
+       "richGridRenderer": {
+        "header": {
+         "chipBarViewModel": {
+          "chips": [
+           {
+            "chipViewModel": {
+             "text": "Latest",
+             "selected": true,
+             "displayType": "CHIP_VIEW_MODEL_DISPLAY_TYPE_UNSPECIFIED",
+             "tapCommand": {
+              "innertubeCommand": {
+               "continuationCommand": {
+                "token": "SORT_LATEST",
+                "request": "CONTINUATION_REQUEST_TYPE_BROWSE",
+                "command": {}
+               }
+              }
+             },
+             "accessibilityLabel": "Latest"
+            }
+           },
+           {
+            "chipViewModel": {
+             "text": "Popular",
+             "selected": false,
+             "displayType": "CHIP_VIEW_MODEL_DISPLAY_TYPE_UNSPECIFIED",
+             "tapCommand": {
+              "innertubeCommand": {
+               "continuationCommand": {
+                "token": "SORT_POPULAR",
+                "request": "CONTINUATION_REQUEST_TYPE_BROWSE",
+                "command": {}
+               }
+              }
+             },
+             "accessibilityLabel": "Popular"
+            }
+           },
+           {
+            "chipViewModel": {
+             "text": "Oldest",
+             "selected": false,
+             "displayType": "CHIP_VIEW_MODEL_DISPLAY_TYPE_UNSPECIFIED",
+             "tapCommand": {
+              "innertubeCommand": {
+               "continuationCommand": {
+                "token": "SORT_OLDEST",
+                "request": "CONTINUATION_REQUEST_TYPE_BROWSE",
+                "command": {}
+               }
+              }
+             },
+             "accessibilityLabel": "Oldest"
+            }
+           }
+          ]
+         }
+        },
+        "contents": [
+         {
+          "richItemRenderer": {
+           "content": {
+            "lockupViewModel": {
+             "contentImage": {
+              "thumbnailViewModel": {
+               "image": {
+                "sources": [
+                 {
+                  "url": "https://i.ytimg.com/vi/m4sSThxGQL4/hq720.jpg?sqp=-oaymwEgCNAFEJQDSFXyq4qpAxIIARUAAIhCGAFwAcABBrgC8xg=&rs=AOn4CLBQutBSXfbhVKQIB6gZvHCLhu71DA",
+                  "width": 720,
+                  "height": 404
+                 }
+                ]
+               },
+               "overlays": [
+                {
+                 "thumbnailBottomOverlayViewModel": {
+                  "badges": [
+                   {
+                    "thumbnailBadgeViewModel": {
+                     "text": "15:17",
+                     "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                     "rendererContext": {
+                      "accessibilityContext": {
+                       "label": "15 minutes, 17 seconds"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                {},
+                {}
+               ]
+              }
+             },
+             "metadata": {
+              "lockupMetadataViewModel": {
+               "title": {
+                "content": "Is Motorola... Back?"
+               },
+               "metadata": {
+                "contentMetadataViewModel": {
+                 "metadataRows": [
+                  {
+                   "metadataParts": [
+                    {
+                     "text": {
+                      "content": "563K views"
+                     }
+                    },
+                    {
+                     "text": {
+                      "content": "3 hours ago"
+                     },
+                     "accessibilityLabel": "3 hours ago"
+                    }
+                   ]
+                  }
+                 ],
+                 "delimiter": " • "
+                }
+               }
+              }
+             },
+             "contentId": "m4sSThxGQL4",
+             "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+             "rendererContext": {
+              "accessibilityContext": {
+               "label": "Is Motorola... Back? 15 minutes"
+              },
+              "commandContext": {
+               "onTap": {}
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "richItemRenderer": {
+           "content": {
+            "lockupViewModel": {
+             "contentImage": {
+              "thumbnailViewModel": {
+               "image": {
+                "sources": [
+                 {
+                  "url": "https://i.ytimg.com/vi/ZvqYNSnsIDY/hq720.jpg?sqp=-oaymwEgCNAFEJQDSFXyq4qpAxIIARUAAIhCGAFwAcABBrgC8xg=&rs=AOn4CLBo5C7O8kChMhJa76A4H-VZRXaVZw",
+                  "width": 720,
+                  "height": 404
+                 }
+                ]
+               },
+               "overlays": [
+                {
+                 "thumbnailBottomOverlayViewModel": {
+                  "badges": [
+                   {
+                    "thumbnailBadgeViewModel": {
+                     "text": "30:22",
+                     "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                     "rendererContext": {
+                      "accessibilityContext": {
+                       "label": "30 minutes, 22 seconds"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                {},
+                {}
+               ]
+              }
+             },
+             "metadata": {
+              "lockupMetadataViewModel": {
+               "title": {
+                "content": "Welcome to MKBHQ! The Ultimate Video Studio Tour"
+               },
+               "metadata": {
+                "contentMetadataViewModel": {
+                 "metadataRows": [
+                  {
+                   "metadataParts": [
+                    {
+                     "text": {
+                      "content": "Marques Brownlee and The Studio"
+                     }
+                    }
+                   ]
+                  },
+                  {
+                   "metadataParts": [
+                    {
+                     "text": {
+                      "content": "5M views"
+                     }
+                    },
+                    {
+                     "text": {
+                      "content": "9 days ago"
+                     },
+                     "accessibilityLabel": "9 days ago"
+                    }
+                   ]
+                  }
+                 ],
+                 "delimiter": " • "
+                }
+               }
+              }
+             },
+             "contentId": "ZvqYNSnsIDY",
+             "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+             "rendererContext": {
+              "accessibilityContext": {
+               "label": "Welcome to MKBHQ! The Ultimate Video Studio Tour 30 minutes"
+              },
+              "commandContext": {
+               "onTap": {}
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "continuationItemRenderer": {
+           "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+           "continuationEndpoint": {
+            "continuationCommand": {
+             "token": "CHANNEL_MORE",
+             "request": "CONTINUATION_REQUEST_TYPE_BROWSE"
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

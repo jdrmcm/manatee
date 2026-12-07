@@ -19,6 +19,8 @@
 
 namespace mt::media {
 
+class YoutubeRepository;
+
 template <class T>
 struct Result {
   T value{};
@@ -105,6 +107,16 @@ class Repository {
   // Makes an item from a typed or pasted address: a media file at once,
   // a page through yt-dlp (title, channel, length, thumbnail).
   virtual void lookupUrl(const std::string& text, Callback<Item> cb) {}
+  // Downloads a web video with its picture no taller than `maxHeight`
+  // (0: the default, 1080).
+  virtual void downloadVideo(const Item& item, int maxHeight) { download(item); }
+  // The sizes a web video can be downloaded at (asks yt-dlp; the answer
+  // also makes Play start sooner).
+  virtual void videoQualities(const Item& item, Callback<std::vector<VideoQuality>> cb) {}
+
+  // ---- YouTube pages (media/youtube_repository.h), with or without a
+  // Jellyfin session. Null when there is none.
+  virtual YoutubeRepository* youtube() { return nullptr; }
 
   // ---- Audio and subtitle choice (media/tracks.h), kept on this device
   // per server. `scope` comes from libraryScope() or ownScope().

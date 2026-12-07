@@ -1,0 +1,260 @@
+{
+ "responseContext": {
+  "visitorData": "CgtWSVNJVE9SX0lE"
+ },
+ "onResponseReceivedEndpoints": [
+  {
+   "appendContinuationItemsAction": {
+    "continuationItems": [
+     {
+      "commentViewModel": {
+       "commentKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICgoAQ%3D%3D",
+       "toolbarStateKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICwoAQ%3D%3D",
+       "commentId": "UgzuC3zzpRZkjc5Qzsd4AaABAg.958xaQsh63D958yN1-HDaK"
+      }
+     },
+     {
+      "commentViewModel": {
+       "commentKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICgoAQ%3D%3D",
+       "toolbarStateKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICwoAQ%3D%3D",
+       "commentId": "UgzuC3zzpRZkjc5Qzsd4AaABAg.958xaQsh63D959Rh74Nkgr"
+      }
+     },
+     {
+      "continuationItemRenderer": {
+       "button": {
+        "buttonRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "Show more replies"
+           }
+          ]
+         },
+         "icon": {
+          "iconType": "SUBDIRECTORY_ARROW_RIGHT"
+         },
+         "command": {
+          "continuationCommand": {
+           "token": "REPLIES_MORE",
+           "request": "CONTINUATION_REQUEST_TYPE_WATCH_NEXT"
+          }
+         }
+        }
+       }
+      }
+     }
+    ],
+    "targetId": "comment-replies-item-UgzuC3zzpRZkjc5Qzsd4AaABAg"
+   }
+  }
+ ],
+ "frameworkUpdates": {
+  "entityBatchUpdate": {
+   "mutations": [
+    {
+     "entityKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICgoAQ%3D%3D",
+     "type": "ENTITY_MUTATION_TYPE_REPLACE",
+     "payload": {
+      "commentEntityPayload": {
+       "key": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICgoAQ%3D%3D",
+       "properties": {
+        "commentId": "UgzuC3zzpRZkjc5Qzsd4AaABAg.958xaQsh63D958yN1-HDaK",
+        "content": {
+         "content": "San Diego Zoo That’s so awesome! I’m so glad the first YouTube video featured cute animals in it! 😊🐘",
+         "attachmentRuns": [
+          {
+           "startIndex": 98,
+           "length": 2,
+           "element": {
+            "type": {
+             "imageType": {
+              "image": {
+               "sources": [
+                {
+                 "url": "https://www.youtube.com/s/gaming/emoji/7ff574f2/emoji_u1f60a.png",
+                 "width": 16,
+                 "height": 16
+                }
+               ]
+              },
+              "playbackState": "IMAGE_PLAYBACK_STATE_STOPPED"
+             }
+            },
+            "properties": {
+             "layoutProperties": {
+              "height": {
+               "value": 16,
+               "unit": "DIMENSION_UNIT_POINT"
+              },
+              "width": {
+               "value": 16,
+               "unit": "DIMENSION_UNIT_POINT"
+              },
+              "margin": {
+               "left": {
+                "value": 2,
+                "unit": "DIMENSION_UNIT_POINT"
+               },
+               "right": {
+                "value": 2,
+                "unit": "DIMENSION_UNIT_POINT"
+               }
+              }
+             },
+             "accessibilityProperties": {
+              "label": "😊"
+             }
+            }
+           },
+           "alignment": "ALIGNMENT_VERTICAL_CENTER"
+          },
+          {
+           "startIndex": 100,
+           "length": 2,
+           "element": {
+            "type": {
+             "imageType": {
+              "image": {
+               "sources": [
+                {
+                 "url": "https://www.youtube.com/s/gaming/emoji/7ff574f2/emoji_u1f418.png",
+                 "width": 16,
+                 "height": 16
+                }
+               ]
+              },
+              "playbackState": "IMAGE_PLAYBACK_STATE_STOPPED"
+             }
+            },
+            "properties": {
+             "layoutProperties": {
+              "height": {
+               "value": 16,
+               "unit": "DIMENSION_UNIT_POINT"
+              },
+              "width": {
+               "value": 16,
+               "unit": "DIMENSION_UNIT_POINT"
+              },
+              "margin": {
+               "left": {
+                "value": 2,
+                "unit": "DIMENSION_UNIT_POINT"
+               },
+               "right": {
+                "value": 2,
+                "unit": "DIMENSION_UNIT_POINT"
+               }
+              }
+             },
+             "accessibilityProperties": {
+              "label": "🐘"
+             }
+            }
+           },
+           "alignment": "ALIGNMENT_VERTICAL_CENTER"
+          }
+         ]
+        },
+        "publishedTime": "6 years ago (edited)",
+        "replyLevel": 1,
+        "authorButtonA11y": "@TheGreekPianist",
+        "toolbarStateKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICwoAQ%3D%3D"
+       },
+       "author": {
+        "channelId": "UC8h3BHk1Pk1_-VH9PRIxtgg",
+        "displayName": "@TheGreekPianist",
+        "avatarThumbnailUrl": "https://yt3.ggpht.com/_1g5ojtlLhI7DNw4LVNHLdcKlc3epv6-liZsICtcWvLg0CiJvI2LGm-qSIJiJsaX-qCR0ycQ=s88-c-k-c0x00ffffff-no-rj",
+        "isVerified": false,
+        "isCurrentUser": false,
+        "isCreator": false,
+        "isArtist": false,
+        "channelCommand": {
+         "innertubeCommand": {
+          "browseEndpoint": {
+           "browseId": "UC8h3BHk1Pk1_-VH9PRIxtgg"
+          }
+         }
+        }
+       },
+       "toolbar": {
+        "likeCountLiked": "206K",
+        "likeCountNotliked": "206K",
+        "replyCount": "",
+        "likeCountA11y": "206K likes",
+        "replyCountA11y": "8 replies",
+        "heartActiveTooltip": "❤ by @jawed"
+       }
+      }
+     }
+    },
+    {
+     "entityKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICwoAQ%3D%3D",
+     "type": "ENTITY_MUTATION_TYPE_REPLACE",
+     "payload": {
+      "engagementToolbarStateEntityPayload": {
+       "key": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OHlOMS1IRGFLICwoAQ%3D%3D",
+       "likeState": "TOOLBAR_LIKE_STATE_INDIFFERENT",
+       "heartState": "TOOLBAR_HEART_STATE_UNHEARTED"
+      }
+     }
+    },
+    {
+     "entityKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICgoAQ%3D%3D",
+     "type": "ENTITY_MUTATION_TYPE_REPLACE",
+     "payload": {
+      "commentEntityPayload": {
+       "key": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICgoAQ%3D%3D",
+       "properties": {
+        "commentId": "UgzuC3zzpRZkjc5Qzsd4AaABAg.958xaQsh63D959Rh74Nkgr",
+        "content": {
+         "content": "Very cool!"
+        },
+        "publishedTime": "6 years ago",
+        "replyLevel": 1,
+        "authorButtonA11y": "@twitchgraal9030",
+        "toolbarStateKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICwoAQ%3D%3D"
+       },
+       "author": {
+        "channelId": "UC6WBs7IXu_4yoeditiJtnHA",
+        "displayName": "@twitchgraal9030",
+        "avatarThumbnailUrl": "https://yt3.ggpht.com/ytc/AIdro_mWsaoTPCWa3BT90sOxLtCf0z-j1Uifi0Kp8r8LFjZOkg=s88-c-k-c0x00ffffff-no-rj",
+        "isVerified": false,
+        "isCurrentUser": false,
+        "isCreator": false,
+        "isArtist": false,
+        "channelCommand": {
+         "innertubeCommand": {
+          "browseEndpoint": {
+           "browseId": "UC6WBs7IXu_4yoeditiJtnHA"
+          }
+         }
+        }
+       },
+       "toolbar": {
+        "likeCountLiked": "71K",
+        "likeCountNotliked": "71K",
+        "replyCount": "",
+        "likeCountA11y": "71K likes",
+        "replyCountA11y": "0 replies",
+        "heartActiveTooltip": "❤ by @jawed"
+       }
+      }
+     }
+    },
+    {
+     "entityKey": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICwoAQ%3D%3D",
+     "type": "ENTITY_MUTATION_TYPE_REPLACE",
+     "payload": {
+      "engagementToolbarStateEntityPayload": {
+       "key": "EjFVZ3p1QzN6enBSWmtqYzVRenNkNEFhQUJBZy45NTh4YVFzaDYzRDk1OVJoNzROa2dyICwoAQ%3D%3D",
+       "likeState": "TOOLBAR_LIKE_STATE_INDIFFERENT",
+       "heartState": "TOOLBAR_HEART_STATE_UNHEARTED"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

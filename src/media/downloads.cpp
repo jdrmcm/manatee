@@ -110,9 +110,11 @@ void syncDir(const std::string& dir) {
 }
 
 // Artwork an item's offline pages show.
+bool viaYtdlp(const DownloadRow& r) { return r.source.rfind("ytdlp", 0) == 0; }
+
 std::vector<std::pair<ImageRef, bool>> artRefs(const Item& it) {
   std::vector<std::pair<ImageRef, bool>> out;
-  for (const ImageRef* r : {&it.primary, &it.backdrop, &it.thumb, &it.logo, &it.seriesPrimary})
+  for (const ImageRef* r : {&it.primary, &it.backdrop, &it.thumb, &it.logo, &it.seriesPrimary, &it.channelThumb})
     if (r->valid()) out.push_back({*r, false});
   int cast = 0;
   for (auto& p : it.people)
@@ -295,9 +297,11 @@ void DownloadManager::control() {
       std::lock_guard<std::mutex> lock(mu_);
       if (stopping_) break;
       double now = steadyNow(), next = 0;
-      for (auto& [id, j] : jobs_)
-        if (j->row.state == DownloadState::Queued && !j->running && j->retryAt > now && canRun(*j))
-          next = next == 0 ? j->retryAt : std::min(next, j->retryAt);
+      for (auto& [id, j] : jobs_) {
+        if (j->row.state != DownloadState::Queued || j->running || !canRun(*j)) continue;
+        double at = std::max(j->retryAt, viaYtdlp(j->row) ? ytdlpNextAt_ : 0.0);
+        if (at > now) next = next == 0 ? at : std::min(next, at);
+      }
       if (next > 0) timeoutMs = int(std::ceil((next - now) * 1000)) + 5;
     }
     pollfd fds[2] = {{wakeFd_, POLLIN, 0}, {mountsFd, POLLPRI, 0}};
@@ -315,16 +319,20 @@ void DownloadManager::control() {
       refreshVolumes();
     }
     std::lock_guard<std::mutex> lock(mu_);
-    pump();
+    pump(true);
   }
   if (mountsFd >= 0) ::close(mountsFd);
 }
 
-void DownloadManager::pump() {
+void DownloadManager::pump(bool fromControl) {
   if (stopping_) return;
   double now = steadyNow();
   std::vector<std::shared_ptr<Job>> order;
-  for (auto& [id, j] : jobs_) order.push_back(j);
+  bool ytdlpRunning = false;
+  for (auto& [id, j] : jobs_) {
+    order.push_back(j);
+    ytdlpRunning |= j->running && viaYtdlp(j->row);
+  }
   std::sort(order.begin(), order.end(), [](auto& a, auto& b) { return a->row.order < b->row.order; });
   bool retryLater = false;
   for (auto& j : order) {
@@ -335,6 +343,15 @@ void DownloadManager::pump() {
       continue;
     }
     if (!mounted_.count(j->row.volume)) continue;  // card out: wait for it
+    if (viaYtdlp(j->row)) {
+      // One at a time, with a pause after each.
+      if (ytdlpRunning) continue;
+      if (ytdlpNextAt_ > now) {
+        retryLater = true;
+        continue;
+      }
+      ytdlpRunning = true;
+    }
     j->running = true;
     j->pauseReq = j->removeReq = false;
     *j->cancel = false;
@@ -343,22 +360,24 @@ void DownloadManager::pump() {
     ++running_;
     pool_.post([this, j] { run(j); });
   }
-  if (retryLater) kick();
+  // The control thread works out when to look again; anyone else wakes it.
+  if (retryLater && !fromControl) kick();
 }
 
 // ---------------------------------------------------------------- adding
 
-void DownloadManager::add(const Item& item) {
+void DownloadManager::add(const Item& item, int maxHeight) {
   if (item.kind == ItemKind::Series || item.kind == ItemKind::Season) {
     Item copy = item;
     io_.post([this, copy] { addGroup(copy); });
     return;
   }
   if (!isPlayable(item) && !isWebId(item.id)) return;
-  addOne(item);
+  addOne(item, maxHeight);
 }
 
-void DownloadManager::addOne(const Item& item) {
+void DownloadManager::addOne(const Item& item, int maxHeight) {
+  std::string ytdlpSource = maxHeight > 0 ? "ytdlp:" + std::to_string(maxHeight) : std::string("ytdlp");
   {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = jobs_.find(item.id);
@@ -366,6 +385,7 @@ void DownloadManager::addOne(const Item& item) {
       Job& j = *it->second;
       // Failed or paused: try again.
       if (j.row.state == DownloadState::Failed || j.row.state == DownloadState::Paused) {
+        if (viaYtdlp(j.row) && maxHeight > 0) j.row.source = ytdlpSource;
         j.row.state = DownloadState::Queued;
         j.row.error.clear();
         j.retryAt = 0;
@@ -391,7 +411,7 @@ void DownloadManager::addOne(const Item& item) {
       r.item = item;
       if (!item.sources.empty()) r.total = item.sources[0].size;
       if (isWebId(item.id)) {
-        r.source = item.id.rfind("web:url:", 0) == 0 ? "direct" : "ytdlp";
+        r.source = item.id.rfind("web:url:", 0) == 0 ? "direct" : ytdlpSource;
         r.sourceUrl = item.webUrl;
       }
       jobs_[item.id] = j;
@@ -602,9 +622,11 @@ DownloadInfo DownloadManager::info(const Item& item) const {
     if (!match) continue;
     ++out.items;
     DownloadState s = shownState(*j);
-    int64_t total = std::max<int64_t>(j->row.total, 1);
+    bool complete = j->row.state == DownloadState::Done;
+    // A download of unknown size counts for nothing until it is done.
+    int64_t total = complete ? std::max<int64_t>(j->row.total, 1) : std::max<int64_t>(j->row.total, 0);
     out.total += total;
-    out.bytes += j->row.state == DownloadState::Done ? total : std::min(j->live.load(), total);
+    out.bytes += complete ? total : std::min(j->live.load(), total);
     switch (s) {
       case DownloadState::Done: ++out.done; break;
       case DownloadState::Unavailable: ++out.done, ++unavailable; break;
@@ -720,6 +742,20 @@ bool DownloadManager::localPlayable(const std::string& itemId, Playable& out, st
   out.trickplay = r.files.trickplayDir.empty() ? TrickplayInfo{} : r.item.trickplay;
   out.audioUrl = r.files.audioFile.empty() ? std::string() : dir + "/" + r.files.audioFile;
   return true;
+}
+
+std::string DownloadManager::folderOf(const std::string& itemId) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = jobs_.find(itemId);
+  if (it == jobs_.end() || it->second->row.state != DownloadState::Done) return {};
+  auto v = mounted_.find(it->second->row.volume);
+  if (v == mounted_.end()) return {};
+  return v->second.path + "/" + it->second->row.folder;
+}
+
+void DownloadManager::setWebExtras(WebExtras f) {
+  std::lock_guard<std::mutex> lock(extrasMu_);
+  webExtras_ = std::move(f);
 }
 
 std::string DownloadManager::artPath(const ImageRef& ref) const {
@@ -1073,10 +1109,19 @@ DownloadManager::Transfer DownloadManager::fetchWeb(DownloadRow& row, Job& job, 
   wj.dir = dir;
   wj.cancel = job.cancel;
   double rateT = 0;
+  bool shared = false;
   wj.progress = [&](int64_t done, int64_t total, double rate) {
     job.live = done;
     job.rate = rate;
     if (total > 0) row.total = total;
+    if (total > 0 || !shared) {
+      // `row` is the worker's copy: the views read the job's (the total,
+      // and the title and pictures yt-dlp found for an address).
+      std::lock_guard<std::mutex> lock(mu_);
+      if (total > 0) job.row.total = total;
+      if (!shared) job.row.item = row.item;
+      shared = true;
+    }
     double now = steadyNow();
     if (now - rateT > 5) {
       rateT = now;
@@ -1102,6 +1147,10 @@ DownloadManager::Transfer DownloadManager::fetchWeb(DownloadRow& row, Job& job, 
   for (auto& [ref, person] : artRefs(row.item)) {
     std::string path = artDir_ + "/" + artName(ref);
     if (::access(path.c_str(), R_OK) != 0 && ref.tag.rfind("https://", 0) == 0) fetchFile(ref.tag, path, none, job);
+  }
+  {
+    std::lock_guard<std::mutex> lock(extrasMu_);
+    if (webExtras_ && !*job.cancel) webExtras_(row.item, dir, job.cancel);
   }
   row.files.extrasDone = true;
   row.done = row.total;
@@ -1208,6 +1257,7 @@ void DownloadManager::run(std::shared_ptr<Job> jp) {
     DownloadRow& r = job.row;
     bool moved = job.moveReq;
     job.moveReq = false;
+    if (viaYtdlp(r) && result != Transfer::Stopped) ytdlpNextAt_ = steadyNow() + ytdlpGap;
     if (job.removeReq) {
       removed = true;
     } else if (result == Transfer::Stopped && moved && !job.pauseReq) {

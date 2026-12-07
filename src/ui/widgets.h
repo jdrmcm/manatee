@@ -15,7 +15,7 @@ enum class Icon {
   Curved, Flat, Recenter, Check, Minus, Plus, Up, Down, Back, Move,
   Search, Home, Grid, Erase, Space, Restart, Star, Sort, Filter, Close, Next, Right,
   Download, Trash, Card, Plane, Warning, Clock,
-  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe, Pin, Gear
+  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe, Pin, Gear, Comment, Heart, Like
 };
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);
@@ -40,6 +40,8 @@ class Label : public Node {
   const std::string& text() const { return text_; }
   void setSize(int px) { if (px != px_) { px_ = px; shaped_ = false; invalidateLayout(); } }
   void setWrap(float maxWidth, int maxLines);
+  // The wrapped text was cut at maxLines (known after layout).
+  bool truncated() const { return truncated_; }
   Color color = theme().text;
   // Draw in the accent instead of `color` (follows a change of accent).
   bool accentColor = false;
@@ -58,6 +60,7 @@ class Label : public Node {
   std::vector<ShapedText> lines_;
   float textWidth_ = 0;
   bool shaped_ = false;
+  bool truncated_ = false;
 };
 
 // One image drawn from the texture cache, with a fade-in when it arrives

@@ -27,5 +27,13 @@ std::unique_ptr<Screen> makeServerScreen(Browser& b);
 std::unique_ptr<Screen> makeMediaUrlScreen(Browser& b);
 // Appearance, screen placement, server and playback settings.
 std::unique_ptr<Screen> makeSettingsScreen(Browser& b);
+// YouTube (see media/youtube_repository.h): the tab, search, a video's
+// page and a channel's page. Offline they show downloads only.
+std::unique_ptr<Screen> makeYoutubeScreen(Browser& b);
+std::unique_ptr<Screen> makeYoutubeSearchScreen(Browser& b);
+std::unique_ptr<Screen> makeYoutubeVideoScreen(Browser& b, const media::Item& video);
+std::unique_ptr<Screen> makeYoutubeChannelScreen(Browser& b, const media::Item& channel);
+std::unique_ptr<Screen> makeYoutubeCommentsScreen(Browser& b, const media::Item& video,
+                                                  const media::YtCommentsInfo& info);
 
 }  // namespace mt::browse

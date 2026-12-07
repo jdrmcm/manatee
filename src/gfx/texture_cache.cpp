@@ -43,6 +43,11 @@ void TextureCache::clear() {
   pendingCount_ = 0;
 }
 
+bool TextureCache::failed(const media::ImageRequest& r) const {
+  auto it = entries_.find(r.key);
+  return it != entries_.end() && it->second.tex.failed;
+}
+
 const CachedTexture* TextureCache::get(const media::ImageRequest& r) {
   if (!r.valid()) return nullptr;
   auto it = entries_.find(r.key);
@@ -101,6 +106,7 @@ bool TextureCache::update(double now) {
     --pendingCount_;
     if (!r.image || r.image->width <= 0) {
       e.tex.failed = true;
+      any = true;  // pages may show something else in its place
       continue;
     }
     upload(e, *r.image);

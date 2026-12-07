@@ -34,6 +34,7 @@ Card::Card(Style style, Vec2 imageSize, float cellWidth)
 
 Vec2 Card::sizeFor(Style style, Vec2 img) {
   float text = style == Style::More ? 0 : kTextGap + kTitlePx * 1.3f + kSubPx * 1.3f;
+  if (style == Style::Video) text += kTitlePx * 1.3f + kSubPx * 1.3f;  // a second title line, views and age
   return {img.x, std::ceil(img.y + text)};
 }
 
@@ -59,7 +60,38 @@ void Card::bindItem(const media::Item& it, const media::Repository* repo) {
   enabled = true;
   media::ImageRef ref;
   std::string title = it.name, sub;
-  if (style_ == Style::Poster) {
+  length_.clear();
+  lengthShaped_ = {};
+  std::string extra;
+  if (style_ == Style::Video) {
+    // The channel, then "1.2M views · 3 years ago"; a channel: its
+    // subscribers.
+    auto add = [&](const std::string& part) {
+      if (part.empty()) return;
+      extra += (extra.empty() ? "" : "  \xC2\xB7  ") + part;
+    };
+    if (it.kind == ItemKind::Channel) {
+      ref = it.primary;
+      sub = it.views;
+    } else {
+      ref = it.thumb.valid() ? it.thumb : it.backdrop.valid() ? it.backdrop : it.primary;
+      add(it.views);
+      add(it.published);
+      if (showChannel) sub = it.channel;
+      else sub.swap(extra);
+      if (it.runtime > 0) {
+        int t = int(it.runtime + 0.5);
+        char buf[32];
+        if (t >= 3600)
+          std::snprintf(buf, sizeof buf, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
+        else
+          std::snprintf(buf, sizeof buf, "%d:%02d", t / 60, t % 60);
+        length_ = buf;
+      } else if (it.published == "Live") {
+        length_ = "LIVE";
+      }
+    }
+  } else if (style_ == Style::Poster) {
     ref = it.primary;
     if (it.kind == ItemKind::Episode) {
       ref = it.seriesPrimary.valid() ? it.seriesPrimary : it.primary;
@@ -97,11 +129,17 @@ void Card::bindItem(const media::Item& it, const media::Repository* repo) {
   image_.set(repo ? repo->image(ref, look::bucketWidth(imageSize_.x * scale)) : media::ImageRequest{});
   fallbackText_ = ref.valid() ? "" : title;
   fallbackShaped_ = {};
+  if (extra != extra_) {
+    extra_ = extra;
+    shaped_ = false;
+  }
   setTexts(title, sub);
   invalidate();
 }
 
 void Card::bindPerson(const media::Person& p, const media::Repository* repo) {
+  extra_.clear();
+  length_.clear();
   repo_ = nullptr;
   dl_ = {};
   hasItem_ = false;
@@ -120,6 +158,8 @@ void Card::bindPerson(const media::Person& p, const media::Repository* repo) {
 }
 
 void Card::bindPlaceholder() {
+  extra_.clear();
+  length_.clear();
   repo_ = nullptr;
   dl_ = {};
   hasItem_ = false;
@@ -132,6 +172,8 @@ void Card::bindPlaceholder() {
 }
 
 void Card::bindMore(const std::string& label) {
+  extra_.clear();
+  length_.clear();
   repo_ = nullptr;
   dl_ = {};
   hasItem_ = false;
@@ -189,8 +231,14 @@ void Card::drawSelf(Painter& p) {
   const Theme& th = theme();
   float f = focusAnim, h = hoverAnim, pr = pressAnim;
   float grow = 1.0f + 0.075f * f + 0.02f * h * (1 - f) - 0.03f * pr;
-  bool round = style_ == Style::Person;
+  bool channel = style_ == Style::Video && hasItem_ && item_.kind == ItemKind::Channel;
+  bool round = style_ == Style::Person || channel;
   Rect base{frame.x + (frame.w - imageSize_.x) * 0.5f, frame.y, imageSize_.x, imageSize_.y};
+  if (channel) {
+    // A round picture in the middle of the video's place.
+    float d = std::round(imageSize_.y * 0.92f);
+    base = {base.center().x - d * 0.5f, base.y + (imageSize_.y - d) * 0.5f, d, d};
+  }
   Vec2 c = base.center();
   Rect r{c.x - base.w * 0.5f * grow, c.y - base.h * 0.5f * grow, base.w * grow, base.h * grow};
   float radius = round ? r.w * 0.5f : 14 * grow;
@@ -239,6 +287,16 @@ void Card::drawSelf(Painter& p) {
   }
   if (hasItem_ && dl_.state != media::DownloadState::None)
     drawDownloadBadge(p, {r.x + 24 * grow, r.y + 24 * grow}, 17 * grow, dl_);
+  // A video's length, bottom right on the picture (above the progress bar).
+  if (!length_.empty() && !channel) {
+    if (lengthShaped_.glyphs.empty()) lengthShaped_ = p.fonts().shape(length_, 19, FontWeight::SemiBold);
+    float s = grow, padX = 9 * s, bh = 28 * s;
+    bool started = item_.user.inProgress() && item_.runtime > 0;
+    float bottom = r.bottom() - (started ? 30 : 10) * s;
+    Rect b{r.right() - 10 * s - lengthShaped_.width * s - 2 * padX, bottom - bh, lengthShaped_.width * s + 2 * padX, bh};
+    p.rect(b, 7 * s, Color::hex(0x000000C8));
+    p.text(lengthShaped_, {std::round(b.x + padX), std::round(b.center().y + 7 * s)}, Color::hex(0xF2F4F7FF));
+  }
   // Request state where library items show watched state; titles from the
   // request service have none.
   if (hasItem_ && item_.request.status != media::RequestStatus::None && !item_.user.played)
@@ -252,20 +310,41 @@ void Card::drawSelf(Painter& p) {
 
   // Title and subtitle.
   if (!title_.empty() || !subtitle_.empty()) {
+    bool video = style_ == Style::Video;
     if (!shaped_) {
-      titleShaped_ = oneLine(p.fonts(), title_, int(kTitlePx), FontWeight::Medium, cellWidth_);
+      titleLines_.clear();
+      if (video) {
+        titleLines_ = layoutText(p.fonts(), title_, int(kTitlePx), FontWeight::Medium, cellWidth_, 2).lines;
+      } else {
+        titleShaped_ = oneLine(p.fonts(), title_, int(kTitlePx), FontWeight::Medium, cellWidth_);
+      }
       subtitleShaped_ = oneLine(p.fonts(), subtitle_, int(kSubPx), FontWeight::Regular, cellWidth_);
+      extraShaped_ = oneLine(p.fonts(), extra_, int(kSubPx), FontWeight::Regular, cellWidth_);
       shaped_ = true;
     }
-    float ty = base.bottom() + kTextGap + 6 * f;
+    // Video cards keep their text under the 16:9 place, also for channels.
+    float imageBottom = video ? frame.y + imageSize_.y : base.bottom();
+    float ty = imageBottom + kTextGap + 6 * f;
     float cx = round ? base.center().x : base.x;
     auto at = [&](const ShapedText& t, float y) {
       float x = round ? cx - t.width * 0.5f : cx;
       return Vec2{std::round(x), std::round(y)};
     };
     Color titleCol = mix(Color::hex(0xD5DAE1FF), th.text, std::max<float>(f, h));
-    p.text(titleShaped_, at(titleShaped_, ty + kTitlePx), titleCol);
-    p.text(subtitleShaped_, at(subtitleShaped_, ty + kTitlePx * 1.3f + kSubPx), th.textDim);
+    float y = ty + kTitlePx;
+    if (video) {
+      for (auto& line : titleLines_) {
+        p.text(line, at(line, y), titleCol);
+        y += kTitlePx * 1.3f;
+      }
+      if (titleLines_.empty()) y += kTitlePx * 1.3f;
+      y += kSubPx - kTitlePx;
+    } else {
+      p.text(titleShaped_, at(titleShaped_, y), titleCol);
+      y += kTitlePx * 1.3f + kSubPx - kTitlePx;
+    }
+    p.text(subtitleShaped_, at(subtitleShaped_, y), video && !extra_.empty() ? Color::hex(0xB9C0CAFF) : th.textDim);
+    if (video && !extra_.empty()) p.text(extraShaped_, at(extraShaped_, y + kSubPx * 1.3f), th.textDim);
   }
 }
 
