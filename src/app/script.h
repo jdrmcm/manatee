@@ -69,6 +69,8 @@ class ScriptRunner {
   double castDeadline_ = 0;
   std::string waitingJf_;  // a Jellyfin cast state to wait for
   double jfDeadline_ = 0;
+  std::string waitingAirplay_;  // an AirPlay state to wait for
+  double airplayDeadline_ = 0;
   double toolsDeadline_ = 0;
   double downloadsDeadline_ = 0;
   // Animated pointer move

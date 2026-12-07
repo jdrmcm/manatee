@@ -18,8 +18,10 @@ BUNDLE=1 tools/build-aarch64.sh
 |---|---|
 | `dist-aarch64/bin/matinee` | aarch64 ELF, needs glibc 2.38 or later |
 | `dist-aarch64/share/matinee/` | fonts (Noto Sans, the CJK subset, licences) |
-| `dist-aarch64/lib/` | with `BUNDLE=1`: 200 libraries (mpv, FFmpeg, curl, SQLite, ...), 200 MB |
-| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, and the Apache licence for `video/q10c/` |
+| `dist-aarch64/lib/` | with `BUNDLE=1`: 214 libraries (mpv, FFmpeg, curl, SQLite, GStreamer for UxPlay, ...), 198 MB |
+| `dist-aarch64/lib/gstreamer-1.0/` | with `BUNDLE=1`: the 11 GStreamer plugins UxPlay uses, 2.6 MB |
+| `dist-aarch64/libexec/uxplay` | UxPlay 1.73.7, the AirPlay receiver (GPL-3, a separate program), 460 KB |
+| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence |
 | `dist-aarch64/matinee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
 With `BUNDLE=1` the script also downloads the FFmpeg release that matches
@@ -29,6 +31,25 @@ Debian's. The build is cached in `build-aarch64/ffmpeg-VERSION/` and redone
 when the patches change. Debian's libavcodec also has decoders that only
 come through outside libraries (teletext, ARIB captions, JPEG XL images);
 the rebuilt one leaves those out.
+
+The script also builds UxPlay (AirPlay, see architecture.md) from its
+1.73.7 release archive, checked against a SHA-256 in the script, without
+X11 (`-DNO_X11_DEPS=ON`), cached in `build-aarch64/uxplay-1.73.7/`. The
+container adds Debian's libplist, OpenSSL, the Avahi `dns_sd` layer and
+GStreamer with its base, good, bad and libav plugins. With `BUNDLE=1` the
+eleven plugins UxPlay uses (coreelements, app, audioconvert,
+audioresample, volume, playback, autodetect, rtp, udp, videoparsersbad,
+libav) go to `lib/gstreamer-1.0/`, and their libraries and UxPlay's join
+the walk into `lib/`. The app runs the bundled UxPlay with GStreamer
+pointed at that folder alone (`GST_PLUGIN_SYSTEM_PATH_1_0`, an empty
+`GST_PLUGIN_PATH_1_0`), a registry of its own in the cache folder and no
+plugin scanner process, so SteamOS's GStreamer 1.28 and its plugins are
+never mixed in. UxPlay talks to the headset's avahi-daemon over D-Bus for
+Bonjour (libdbus comes from the device, as for the rest). The firewall's
+public zone already lets in UDP and TCP 1024 to 65535 and mDNS, which
+AirPlay needs; nothing is changed on the headset. The bundle grew from
+201 MB to 211 MB with UxPlay; the aarch64 UxPlay has not run on the
+Frame yet.
 
 `lib/libmatinee_q10c.so` is the 10-bit converter (`src/video/q10c/`,
 built with `-DMATINEE_Q10C=ON`; the container adds Debian's Vulkan headers
@@ -416,6 +437,34 @@ gives the old release for comparison.
 - Plane mode on a real trip.
 
 ## Checks that need a person in the headset
+
+0. **AirPlay.** In Settings turn AirPlay on: the status says Ready, the log
+   says `airplay: UxPlay 1.73.7` and `airplay: ready`, and `avahi-browse
+   -rt _airplay._tcp` on another machine lists `matinee`. If the status
+   says Not running, `airplay.log` beside `matinee.log` has UxPlay's
+   reason (a missing GStreamer part shows as `Required gstreamer plugin`).
+   Then, on an iPhone on the same Wi-Fi:
+   - Control Center, Screen Mirroring: `matinee` is listed. Pick it from
+     the home page and from a film playing: the notice says "<phone>
+     connected", the phone's screen shows within a second or two, sound
+     plays from the headset, and the phone's volume buttons change it.
+   - The delay: tap the phone and watch the headset; say roughly how far
+     behind it is, whether sound and picture match (a video in Safari),
+     and whether motion is smooth (jerky or jumping motion would mean the
+     phone reorders pictures, and the decoder's `low_delay` flag must go).
+   - A still phone screen for a minute: the picture stays and the sound
+     does not crackle (crackle: raise the 30 ms sound buffer).
+   - Turn the phone: the screen narrows to a portrait shape keeping its
+     height, and widens again; say whether the picture is pillarboxed
+     inside a wide frame instead (older iOS did that).
+   - Stop mirroring on the phone: the page before comes back. Mirror
+     again, then press Back (or Close on the controls): the phone shows
+     mirroring has stopped; it can connect again.
+   - Take the headset off while mirroring: the phone is let go.
+   - Netflix or Apple TV while mirroring: black, as the Settings note says.
+   - Leave matinee hidden for five minutes: `matinee` leaves the phone's
+     list; show it again and it comes back.
+   - Optional: a second iPhone mirroring while the first does takes over.
 
 1. **Buttons.** Each hand alone: trigger selects (press and drag scrolls),
    squeeze grabs the screen, stick moves focus, stick click (tap plays or pauses, hold recenters),

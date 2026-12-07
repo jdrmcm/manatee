@@ -93,8 +93,23 @@ beside a default, small, curved and Bed screen (gap, height, facing the
 viewer), the same place in the screen's frame wherever the anchor is,
 shrinking near the 45 degree limit, over a screen too wide and near
 (inside it, in front of it, within 32 degrees, above the controls), and
-the way back under 41 degrees. They run in about 2.5 s and need no GPU or
-network.
+the way back under 41 degrees. AirPlay: UxPlay's command line and its
+output lines (a device name with brackets of its own, failures), the SDP,
+H.264 in RTP (single units, STAP-A with the SPS second, FU-A, an
+extension header), where UxPlay is found and the bundle's GStreamer
+settings, the session (a mirror opens and closes, a second phone taking
+over before the first ends, a lost phone, UxPlay going away, the app
+letting go), the notice text, the sound fill (silence at once, the phone's
+sound carrying on its numbers, silence after a gap), a child on a
+pseudo-terminal (line by line, its exit code, a stop), the relay against
+local sockets (nothing before the stream, the kept stream handed over with
+one time per picture and numbers in order, renumbered after UxPlay starts
+again, silence for the sound, nothing after detach), and the receiver
+with a stand-in script (started with the relay's ports, events and
+airplay.log, drop, a crash restarted after a second, off, not installed).
+Portrait pictures keep a 16:9 screen's height and resize like any other.
+They run in about 6 s (the receiver's restart waits a second) and need no
+GPU or network.
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -169,6 +184,10 @@ Commands, separated by `;` or new lines:
 | `jf-cast-allow on\|off` | Settings, Server, Casting |
 | `wait-jf STATE [S]` | wait until the Jellyfin cast is `connected` or `disconnected`, or the player is `playing`, `paused`, `loading` or `none` (give up after S, default 60) |
 | `jf-remote TYPE [KEY=VALUE ...]` | the fake phone sends a command through `tools/fake_jellyfin.py` (the session's server): `Play`, `Playstate`, `GeneralCommand` or `drop`, such as `Play ItemIds=A,B StartPositionTicks=200000000` |
+| `airplay` | print an `AIRPLAY` line: available, on, UxPlay found, running, the session's phase, whether the player shows the phone, packets from UxPlay and to mpv, the picture's size, the error |
+| `airplay-allow on\|off` | Settings, AirPlay |
+| `wait-airplay STATE [S]` | wait until AirPlay is `off`, `running`, `stopped`, `ready`, `mirroring` or `viewing` (the player shows the phone; give up after S, default 60) |
+| `airplay-remote NAME [KEY=VALUE ...]` | an order for the fake phone (needs `MATINEE_AIRPLAY_FAKE_URL` and `tools/fake_airplay.py` as UxPlay): `mirror` (`name=`, `size=WxH`, `fps=`, `sound=no`), `size size=WxH`, `stop`, `crash` |
 | `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
@@ -409,6 +428,75 @@ days`, `cast: pairing code ready`, `cast: connected`, and on quit `cast:
 told the phone the screen is going (200)`. A second run with the same
 config dir reuses the screen and token: no `new screen` and no token
 line.
+
+## AirPlay runs
+
+`tools/fake_airplay.py` stands in for UxPlay and an iPhone mirroring to
+it. The app starts it in UxPlay's place (`MATINEE_UXPLAY`) with UxPlay's
+arguments; it prints the lines UxPlay 1.73 prints, never registers on the
+network, and on `airplay-remote mirror` sends what UxPlay sends with
+`-vrtp` and `-artp`: 1080p (or `size=888x1920`, a phone held upright)
+H.264 at 60 pictures a second through UxPlay's own sending pipeline, with
+no times on the pictures, and a quiet 440 Hz tone as L16. Each picture
+carries its number in 16 cells in its top rows, and `FAKE_AIRPLAY_SEND_LOG`
+records when each left. The frame log's `D` lines carry the number and the
+time each was drawn, so the two give the delay
+(the scratch script below). It needs Python with GStreamer (gi, x264enc)
+and numpy.
+
+```sh
+MATINEE_FRAMELOG=1 FAKE_AIRPLAY_SEND_LOG=/tmp/mt-ap/send.log \
+MATINEE_UXPLAY=$PWD/tools/fake_airplay.py MATINEE_AIRPLAY_FAKE_URL=http://127.0.0.1:8098 \
+  ./build/matinee --headless --mute --mpv ao-null-buffer=0.05 --config-dir /tmp/mt-ap --size 1600x900 \
+  --script "wait 1; airplay-allow on; wait-airplay ready 10; shot /tmp/mt-ap/before.png; airplay-remote mirror; \
+            wait-airplay viewing 15; wait 1; shot /tmp/mt-ap/notice.png; wait 5; shot /tmp/mt-ap/view.png; \
+            key menu; wait 1; shot /tmp/mt-ap/controls.png; key back; airplay-remote size size=888x1920; wait 3; \
+            airplay; shot /tmp/mt-ap/portrait.png; airplay-remote stop; wait-airplay ready 10; wait 1; airplay; \
+            shot /tmp/mt-ap/after.png; quit"
+```
+
+```python
+# delay per picture: send.log against frames.log
+send = {int(n): float(t) for n, t in (l.split() for l in open("/tmp/mt-ap/send.log"))}
+first = {}
+for l in open("/tmp/mt-ap/logs/frames.log"):
+    if l.startswith("D "):
+        kv = dict(p.partition("=")[::2] for p in l.split()[2:])
+        c = int(kv["code"])
+        if c in send and c not in first:
+            first[c] = float(kv["ms"]) - send[c]
+print(sorted(first.items())[::40])
+```
+
+`after.png` matches `before.png` (the page comes back) and the others
+differ from each other. `portrait.png` shows a narrow upright screen as
+tall as the wide one. `--mpv ao-null-buffer=0.05` gives the null sound
+output a 50 ms buffer like a sound card's; its default of 200 ms adds that
+much, since the picture follows the sound clock. Results on the
+development PC (RTX 4070 Ti, nvdec, headless at 60 Hz):
+
+| | Delay, settled | First seconds |
+|---|---|---|
+| with sound | 60 ms | 65 to 76 ms |
+| `sound=no` (the relay fills silence) | 71 ms | 80 to 92 ms |
+| no sound track (`--mpv aid=no`) | 40 ms | |
+| before the relay restamped pictures | 4.5 s, A/V desync warnings | |
+
+The first seconds are higher because pictures queue while the decoder
+starts; at 60 Hz they drain only when the notice stops animating and the
+loop waits on mpv instead of the display (architecture.md, AirPlay).
+`wait 8` after `viewing` is enough to see both.
+
+`airplay-remote crash` makes the fake exit: the log says `UxPlay exited
+(status 1), again in 1 s`, the player closes and the fake comes back.
+After `quit`, `pgrep -f fake_airplay` finds nothing.
+
+With the real UxPlay (built anywhere, for example from its release with
+`-DNO_X11_DEPS=ON`), `MATINEE_UXPLAY=/path/to/uxplay` and AirPlay on,
+`avahi-browse -rt _airplay._tcp` lists `matinee` while the app runs and
+not after it quits, nor after `kill -9` of the app (UxPlay gets SIGTERM
+and unregisters). That puts `matinee` on the local network for the
+length of the run. No phone can mirror from a script.
 
 ## Pointer runs
 

@@ -42,6 +42,9 @@ struct ScreenGeometry {
   float curve = 0;      // 0 flat .. 1 fully curved
   float radius = 0;     // cylinder radius when curve > 0
 
+  // `aspect` is the picture's width over height. Wide pictures keep the
+  // placement's width; a portrait one (aspect < 1) keeps the height of a
+  // 16:9 screen that wide and narrows.
   static ScreenGeometry make(const ScreenPlacement& p, const Pose& anchor, float aspect, float curveAmount);
   bool flat() const { return curve < 0.001f; }
   float centralAngle() const { return flat() ? 0 : width / radius; }
@@ -84,6 +87,7 @@ class ScreenManipulator {
   // Resize
   int corner_ = 0;
   Vec2 grabDelta_, half0_;
+  float width0_ = 0;  // the placement width at the press
   ScreenGeometry geom0_;
 };
 

@@ -103,6 +103,10 @@ class PlayerUI {
   ui::Node* commentsButton() const { return comments_; }
   void setCommentsAvailable(bool on);
   void setCommentsOpen(bool on);
+  // A live picture (AirPlay mirroring): no scrub bar or skips, `label`
+  // where the time goes, and the middle button ends it.
+  void setLive(bool on, const std::string& label = {});
+  bool live() const { return live_; }
 
   // Up Next card: next episode's still, its title, Play and close.
   void setUpNext(const std::string& title, const std::string& detail, const media::ImageRequest& image);
@@ -126,6 +130,8 @@ class PlayerUI {
   ui::Label* time_ = nullptr;
   ui::Label* chapter_ = nullptr;
   ui::Button* play_ = nullptr;
+  ui::Button *skipBack_ = nullptr, *skipFwd_ = nullptr;
+  bool live_ = false;
   ui::Button* audio_ = nullptr;
   ui::Button* subs_ = nullptr;
   ui::Button* comments_ = nullptr;

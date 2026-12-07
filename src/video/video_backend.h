@@ -69,6 +69,11 @@ struct LoadOptions {
   // Embedded subtitle language to prefer ("eng"), or subtitles off.
   std::string subtitleLanguage;
   bool subtitlesOff = false;
+  // A live stream from this machine (AirPlay): no cache, frames shown as
+  // soon as they are decoded, sound and picture each as they come.
+  bool live = false;
+  // Seconds of sound mpv buffers for a live stream (audio-buffer).
+  double liveAudioBuffer = 0.03;
   // Bits per sample of the video, from the server; 0 unknown. Lets the
   // decode policy pick software before mpv reads the stream.
   int videoBitDepth = 0;

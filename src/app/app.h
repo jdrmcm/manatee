@@ -22,6 +22,7 @@
 #include "input/gestures.h"
 #include "gfx/texture_cache.h"
 #include "input/input.h"
+#include "media/airplay.h"
 #include "media/cache_store.h"
 #include "media/jellyfin_remote.h"
 #include "media/library_repository.h"
@@ -210,7 +211,8 @@ class App : public browse::BrowserHost {
   void backgroundSeen() override;
   CastStatus castStatus() const override;
   uint64_t castVersion() const override {
-    return castVersion_ + (lounge_ ? lounge_->version() : 0) + (jfRemote_ ? jfRemote_->version() : 0);
+    return castVersion_ + (lounge_ ? lounge_->version() : 0) + (jfRemote_ ? jfRemote_->version() : 0) +
+           (airplay_ ? airplay_->version() : 0);
   }
   media::Lounge* lounge() override { return lounge_.get(); }
   void setCasting(bool on) override;
@@ -225,6 +227,13 @@ class App : public browse::BrowserHost {
   // in a state: connected, playing, paused, loading or none.
   std::string scriptJellyfinCastLine() const;
   bool scriptJellyfinCastIs(const std::string& state) const;
+  AirplayStatus airplayStatus() const override;
+  void setAirplay(bool on) override;
+  // Scripts: AirPlay in one line, and whether it is in a state: off,
+  // running, ready, mirroring, viewing (the player shows the phone),
+  // stopped (not running).
+  std::string scriptAirplayLine() const;
+  bool scriptAirplayIs(const std::string& state) const;
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -330,6 +339,10 @@ class App : public browse::BrowserHost {
   std::vector<media::jfremote::TrackRef> trackRefs(bool audio) const;
   void setVolume(int volume, bool muted);
   bool previewAt(double t, ui::Preview& out);
+  // AirPlay (media/airplay.h): an event from the receiver, and opening the
+  // player on the phone's picture from any page.
+  void airplayEvent(const media::airplay::Event& e);
+  void airplayOpen();
 
   AppOptions opts_;
   SurfaceFactory* surfaces_ = nullptr;
@@ -407,6 +420,12 @@ class App : public browse::BrowserHost {
     std::string itemId;
     int audio = media::jfremote::kUnset, subtitle = media::jfremote::kUnset;
   } jfTracks_;
+  std::unique_ptr<media::AirplayReceiver> airplay_;  // none with --offline
+  media::airplay::Session airplaySession_;
+  bool airplayAllowed_ = false;  // airplay.on
+  bool airplayViewing_ = false;  // the player shows the phone's picture
+  bool airplayAttached_ = false; // the relay hands the stream to mpv
+  double airplayOpenedAt_ = 0;
   net::BlockedTransport* blocked_ = nullptr;  // --offline
   std::unique_ptr<browse::Browser> browser_;
   std::unique_ptr<Surface> browserSurface_;

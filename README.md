@@ -10,6 +10,9 @@ default audio and subtitle language (Japanese audio for anime, say). A
 YouTube tab searches, plays and downloads YouTube videos through yt-dlp,
 with or without a Jellyfin server.
 
+With AirPlay on (Settings), an iPhone or iPad can mirror its screen to
+matinee through UxPlay, which runs as a separate program.
+
 Plane mode keeps the screen steady when tracking drifts or drops out in a
 moving vehicle. The screen sits in a void, a small cinema, or the room
 around you.
@@ -54,7 +57,8 @@ Downloads carry on after matinee closes, in `matinee --download-service`
 (Settings, Downloads turns it off).
 
 The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
-are kept), the download service's to `downloads.log` beside it.
+are kept), the download service's to `downloads.log` beside it, and
+UxPlay's output to `airplay.log`.
 
 Desktop controls: the mouse is the controller ray (left click selects,
 left drag scrolls the library like a finger, left drag on the picture
@@ -80,4 +84,5 @@ room. The quick bar holds plane mode, the environments and brightness.
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The bundled Noto fonts carry their own licences
-in `assets/fonts/`.
+in `assets/fonts/`. The headset build includes UxPlay (GPL-3) as a separate
+program; see [NOTICE](NOTICE).

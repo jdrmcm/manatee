@@ -73,6 +73,7 @@ add_library(matinee_media STATIC
   src/media/youtube_auth.cpp
   src/media/lounge.cpp
   src/media/jellyfin_remote.cpp
+  src/media/airplay.cpp
   src/media/background.cpp
 )
 target_include_directories(matinee_media PUBLIC src)

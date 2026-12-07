@@ -21,3 +21,14 @@ headless device of its own; the compute pass writes P010 into host memory
 for libavcodec instead of storage images for a renderer; no Dolby Vision;
 imports are kept per V4L2 buffer; a check of the first converted pictures.
 The two files carry a header naming the source.
+
+The headset build (tools/build-aarch64.sh) puts UxPlay 1.73.7
+(https://github.com/FDH2/UxPlay), an AirPlay receiver, in libexec/uxplay.
+UxPlay is under the GNU General Public License version 3
+(share/matinee/licenses/LICENSE-UXPLAY); its llhttp part is under the MIT
+License (LICENSE-UXPLAY-LLHTTP). It is built unchanged from the release
+archive https://github.com/FDH2/UxPlay/archive/refs/tags/v1.73.7.tar.gz
+(SHA-256 65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f),
+which is its complete source. matinee starts it as a separate program and
+contains none of its code. The GStreamer libraries and plugins it uses come
+from Debian 13 under the GNU Lesser General Public License.

@@ -36,6 +36,12 @@ std::string assetDir() {
 
 std::string assetPath(const std::string& rel) { return assetDir() + "/" + rel; }
 
+std::string exeDir() {
+  std::error_code ec;
+  fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+  return ec ? std::string() : exe.parent_path().string();
+}
+
 bool ensureDir(const std::string& path) {
   std::error_code ec;
   fs::create_directories(path, ec);

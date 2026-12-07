@@ -38,4 +38,39 @@ struct ProcessResult {
 // so a kill also stops what it started (yt-dlp runs Deno).
 ProcessResult runProcess(const std::vector<std::string>& argv, const ProcessOptions& opts = {});
 
+// A program that runs alongside the app until stopped. Its standard output
+// and error go through a pseudo-terminal, so it prints line by line as it
+// would in a terminal (a pipe would hold its output in a buffer). It gets a
+// process group of its own and SIGTERM when the thread that started it
+// ends, so it never outlives the app. One thread starts, reads and stops it.
+class ChildProcess {
+ public:
+  ChildProcess() = default;
+  ChildProcess(const ChildProcess&) = delete;
+  ChildProcess& operator=(const ChildProcess&) = delete;
+  ~ChildProcess() { stop(0); }
+
+  // argv[0] is the program's path; `env` adds "NAME=value" to this
+  // process's own environment.
+  bool start(const std::vector<std::string>& argv, const std::vector<std::string>& env, std::string* error);
+  bool running() const { return pid_ > 0; }
+  int pid() const { return pid_; }
+  // Poll this for POLLIN; -1 when not running.
+  int fd() const { return master_; }
+  // Reads what is waiting and calls `onLine` for each whole line. Returns
+  // false once the program has ended (then exitCode() tells how).
+  bool read(const std::function<void(const std::string&)>& onLine);
+  // SIGTERM to its group, SIGKILL after `graceMs`. Returns the exit code.
+  int stop(int graceMs = 3000);
+  // The exit status of the last run: its code, or -1 for a signal.
+  int exitCode() const { return exitCode_; }
+
+ private:
+  bool reap(bool wait);
+  int pid_ = -1;
+  int master_ = -1;
+  int exitCode_ = -1;
+  std::string partial_;
+};
+
 }  // namespace mt

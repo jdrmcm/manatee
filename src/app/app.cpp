@@ -76,6 +76,7 @@ struct MarkReader {
     GLsync fence = nullptr;
     uint64_t seq = 0;
     int w = 0, cap = 0;
+    double ms = 0;  // CLOCK_MONOTONIC when drawn
   };
   Slot slots[8];
   int next = 0;
@@ -106,6 +107,9 @@ struct MarkReader {
     s.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     s.seq = seq;
     s.w = w;
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    s.ms = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
   }
   void poll() {
     for (Slot& s : slots)
@@ -129,7 +133,8 @@ struct MarkReader {
       }
       uint32_t sum = 2166136261u;
       for (int i = 0; i < s.w * 8; ++i) sum = (sum ^ px[i]) * 16777619u;
-      frameLog("D %llu code=%lld sum=%08x", (unsigned long long)s.seq, (long long)(clean ? code : -1), sum);
+      frameLog("D %llu code=%lld sum=%08x ms=%.3f", (unsigned long long)s.seq, (long long)(clean ? code : -1), sum,
+               s.ms);
       glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -193,6 +198,11 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
 
   PlayerActions a;
   a.togglePause = [this] {
+    // A mirrored phone cannot pause: the middle button ends it.
+    if (airplayViewing_) {
+      mainQueue_.post([this] { stopPlayback(); });
+      return;
+    }
     const PlayerState& s = video_->state();
     if (s.ended) video_->seek(0, true);
     video_->setPaused(!(s.paused || s.ended) ? true : false);
@@ -339,6 +349,24 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     };
     jfCastAllowed_ = config_.getBool("jellyfin.cast", true);
   }
+  // An AirPlay receiver (UxPlay, a separate program), while the app runs.
+  // Not offline: the phone reaches it over the network.
+  if (!opts.offline) {
+    media::AirplayReceiver::Options ao;
+    const char* over = std::getenv("MATINEE_UXPLAY");
+    const char* path = std::getenv("PATH");
+    ao.program = media::airplay::findUxplay(over ? over : "", exeDir(), path ? path : "");
+    ao.logDir = logDir();
+    ensureDir(cacheRoot_);
+    ao.sdpPath = cacheRoot_ + "/airplay.sdp";
+    ao.env = media::airplay::bundleEnv(ao.program, cacheRoot_);
+    ao.onEvent = [this](const media::airplay::Event& e) { mainQueue_.post([this, e] { airplayEvent(e); }); };
+    ao.onChange = [this] { mainQueue_.post([] {}); };
+    airplayAllowed_ = config_.getBool("airplay.on", false);
+    if (ao.program.empty() && airplayAllowed_) LOGW("airplay: UxPlay not found");
+    airplay_ = std::make_unique<media::AirplayReceiver>(std::move(ao));
+    airplay_->setWanted(airplayAllowed_);
+  }
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -389,6 +417,7 @@ void App::shutdown() {
   browser_.reset();
   lounge_.reset();  // tells a connected phone the screen went
   jfRemote_.reset();
+  airplay_.reset();  // stops UxPlay
   if (comments_) comments_->close();
   repo_.reset();
   youtubeAuth_.reset();
@@ -1043,6 +1072,129 @@ bool App::scriptJellyfinCastIs(const std::string& want) const {
   return line.find(" state=" + want + " ") != std::string::npos;
 }
 
+App::AirplayStatus App::airplayStatus() const {
+  AirplayStatus a;
+  a.available = airplay_ != nullptr;
+  a.allowed = airplayAllowed_;
+  if (!airplay_) return a;
+  media::AirplayReceiver::Status st = airplay_->status();
+  a.installed = st.installed;
+  a.running = st.running;
+  a.error = st.error;
+  a.mirroring = airplaySession_.mirroring();
+  return a;
+}
+
+void App::setAirplay(bool on) {
+  if (airplayAllowed_ == on) return;
+  airplayAllowed_ = on;
+  config_.setBool("airplay.on", on);
+  configDirty_ = true;
+  ++castVersion_;
+  LOGI("airplay: %s", on ? "on" : "off");
+  if (!on && airplayViewing_) stopPlayback();
+  if (airplay_) airplay_->setWanted(on);
+}
+
+void App::airplayEvent(const media::airplay::Event& e) {
+  using media::airplay::Kind;
+  switch (e.kind) {
+    case Kind::Version:
+      if (e.text == media::airplay::kUxplayVersion)
+        LOGI("airplay: UxPlay %s", e.text.c_str());
+      else
+        LOGW("airplay: UxPlay %s (matinee is tested with %s)", e.text.c_str(), media::airplay::kUxplayVersion);
+      break;
+    case Kind::Ready: LOGI("airplay: ready"); break;
+    case Kind::Client: LOGI("airplay: a device asks to connect (%s)", e.model.c_str()); break;
+    case Kind::MirrorStart: LOGI("airplay: mirroring started"); break;
+    case Kind::Picture: LOGI("airplay: the first picture reached UxPlay"); break;
+    case Kind::MirrorStop: LOGI("airplay: mirroring stopped"); break;
+    case Kind::Lost: LOGI("airplay: the device went quiet"); break;
+    case Kind::Failed: LOGW("airplay: UxPlay: %s", e.text.c_str()); break;
+    default: break;
+  }
+  media::airplay::Session::Do d = airplaySession_.event(e);
+  ++castVersion_;
+  if (d == media::airplay::Session::Do::Open) {
+    airplayOpen();
+  } else if (d == media::airplay::Session::Do::Close && airplayViewing_) {
+    LOGI("airplay: back to the page before");
+    stopPlayback();
+  }
+}
+
+void App::airplayOpen() {
+  if (!airplay_) return;
+  if (airplayViewing_) {
+    // Another device took over (UxPlay runs with -nohold); its stream
+    // starts with a key picture, so the player carries on.
+    showNotice(airplaySession_.connectedNotice());
+    return;
+  }
+  if (lifecycle_ == Lifecycle::Hidden) {
+    LOGI("airplay: nobody is watching, dropping the device");
+    airplaySession_.dropped();
+    airplay_->drop();
+    return;
+  }
+  if (mode_ != Mode::Browse) stopPlayback();
+  setQuickBar(false);
+  playErrorId_.clear();
+  playError_.clear();
+  mode_ = Mode::Starting;
+  startingSince_ = time_;
+  browser_->setLoading(true);
+  browser_->setBlackout(0.92f);
+  airplayViewing_ = true;
+  airplayAttached_ = false;
+  airplayOpenedAt_ = time_;
+  videoFrameShown_ = false;
+  streamUrl_.clear();
+  webExpires_ = 0;
+  rebaseTo_.clear();
+  LoadOptions lo;
+  lo.live = true;
+  video_->load(airplay_->sdpPath(), 0, lo);
+  std::string label = airplaySession_.phone().empty() ? "AirPlay" : airplaySession_.phone();
+  ui_->setLive(true, label);
+  ui_->setCommentsAvailable(false);
+  closeComments(false);
+  hasNext_ = false;
+  showUpNext(false);
+  showNotice(airplaySession_.connectedNotice());
+  ++castVersion_;
+  LOGI("airplay: opening the player on the mirrored screen");
+}
+
+std::string App::scriptAirplayLine() const {
+  AirplayStatus a = airplayStatus();
+  std::string line = "AIRPLAY available=" + std::to_string(a.available) + " on=" + std::to_string(a.allowed) +
+                     " installed=" + std::to_string(a.installed) + " running=" + std::to_string(a.running) +
+                     " phase=" + media::airplay::phaseName(airplaySession_.phase()) +
+                     " viewing=" + std::to_string(airplayViewing_) + " playing=" + std::to_string(mode_ == Mode::Play);
+  if (airplay_) {
+    media::AirplayRelay::Stats r = airplay_->relay().stats();
+    line += " video=" + std::to_string(r.videoPackets) + " audio=" + std::to_string(r.audioPackets) +
+            " sent=" + std::to_string(r.sent) + " attached=" + std::to_string(r.attached);
+  }
+  const PlayerState& st = video_->state();
+  if (airplayViewing_) line += " size=" + std::to_string(st.videoWidth) + "x" + std::to_string(st.videoHeight);
+  if (!a.error.empty()) line += " error=\"" + a.error + "\"";
+  return line;
+}
+
+bool App::scriptAirplayIs(const std::string& want) const {
+  AirplayStatus a = airplayStatus();
+  if (want == "off") return !a.allowed;
+  if (want == "running") return a.running;
+  if (want == "stopped") return !a.running;
+  if (want == "ready") return a.running && airplaySession_.phase() == media::airplay::Session::Phase::Ready;
+  if (want == "mirroring") return airplaySession_.mirroring();
+  if (want == "viewing") return airplayViewing_ && mode_ == Mode::Play;
+  return false;
+}
+
 void App::setBackgroundDownloads(bool on) {
   media::background::Settings bg = media::background::loadSettings(config_);
   if (bg.enabled == on) return;
@@ -1140,6 +1292,8 @@ void App::setLifecycle(Lifecycle l) {
   LOGI("lifecycle %s", l == Lifecycle::Focused ? "focused" : l == Lifecycle::Visible ? "visible" : "hidden");
   Lifecycle was = lifecycle_;
   lifecycle_ = l;
+  // A live picture cannot wait for the headset: stop and let the phone go.
+  if (l == Lifecycle::Hidden && airplayViewing_) stopPlayback();
   if (l == Lifecycle::Hidden && video_) {
     // Asleep: pause and save the position now; the loop may not run again
     // for a long time.
@@ -1151,6 +1305,7 @@ void App::setLifecycle(Lifecycle l) {
   if (was == Lifecycle::Hidden && mode_ == Mode::Play) showControls(true);  // awake, paused, controls up
   if (lounge_) lounge_->setHidden(l == Lifecycle::Hidden);
   if (jfRemote_) jfRemote_->setHidden(l == Lifecycle::Hidden);
+  if (airplay_) airplay_->setHidden(l == Lifecycle::Hidden);
   for (auto& p : pointers_) p.router.cancel();
   peekHeld_ = false;
 }
@@ -1765,6 +1920,21 @@ void App::rememberTrack(bool audio, int64_t id) {
 }
 
 void App::stopPlayback() {
+  if (airplayViewing_) {
+    airplayViewing_ = false;
+    airplayAttached_ = false;
+    ui_->setLive(false);
+    if (airplay_) {
+      airplay_->relay().detach();
+      // Still mirroring: the user ended it here, so UxPlay lets the phone go.
+      if (airplaySession_.mirroring()) {
+        LOGI("airplay: stopped watching, dropping the phone");
+        airplaySession_.dropped();
+        airplay_->drop();
+      }
+    }
+    ++castVersion_;
+  }
   media::Item last;
   bool played = false;
   if (playback_) {
@@ -2042,9 +2212,19 @@ void App::update(const InputFrame& in) {
   rebaseStream(st);
   refreshWebStream(st);
 
+  // AirPlay: once mpv listens, the relay hands over the stream.
+  if (airplayViewing_ && !airplayAttached_ && st.loaded && airplay_) {
+    airplay_->relay().attach();
+    airplayAttached_ = true;
+    LOGI("airplay: player ready after %.0f ms", (time_ - airplayOpenedAt_) * 1000);
+  }
   // Starting: the browser shows until the first frame of the new file.
   if (mode_ == Mode::Starting) {
-    if (!st.error.empty() && !pendingPlay_.empty() && playback_) {
+    if (airplayViewing_ && !st.error.empty()) {
+      LOGW("airplay: the player could not open the stream");
+      stopPlayback();
+      showNotice("Could not show the screen");
+    } else if (!st.error.empty() && !pendingPlay_.empty() && playback_) {
       LOGW("playback failed to start");
       playErrorId_ = pendingPlay_;
       playError_ = "Could not open the stream";
@@ -2052,7 +2232,13 @@ void App::update(const InputFrame& in) {
     } else if (st.loaded && st.videoWidth > 0 && videoFrameShown_) {
       mode_ = Mode::Play;
       browser_->setLoading(false);
-      showControls(opts_.showControlsAtStart);
+      if (airplayViewing_) {
+        LOGI("airplay: first picture after %.0f ms, %dx%d", (time_ - airplayOpenedAt_) * 1000, st.videoWidth,
+             st.videoHeight);
+        showControls(false);
+      } else {
+        showControls(opts_.showControlsAtStart);
+      }
       focus_.setFocus(ui_->playButton());
     }
   }
@@ -2631,7 +2817,7 @@ void App::handleKey(NavKey k) {
     case NavKey::Recenter: recenter(); break;
     case NavKey::PlayPause: {
       const PlayerState& s = video_->state();
-      video_->setPaused(!(s.paused || s.ended));
+      if (!airplayViewing_) video_->setPaused(!(s.paused || s.ended));
       showControls(true);
       break;
     }

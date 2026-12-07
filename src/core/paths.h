@@ -11,6 +11,8 @@ std::string cacheDir();   // $XDG_CACHE_HOME/matinee
 std::string dataDir();    // $XDG_DATA_HOME/matinee
 std::string assetDir();   // $MATINEE_ASSETS, <exe>/../share/matinee, or the source tree
 std::string assetPath(const std::string& rel);
+// The folder the running program is in.
+std::string exeDir();
 
 bool ensureDir(const std::string& path);
 

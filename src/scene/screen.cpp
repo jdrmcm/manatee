@@ -79,6 +79,13 @@ ScreenGeometry ScreenGeometry::make(const ScreenPlacement& p, const Pose& anchor
   g.pose = anchor * Pose{p.center, p.orientation};
   g.width = p.width;
   g.height = p.width / std::max(aspect, 0.1f);
+  if (aspect < 1) {
+    // A portrait picture (a phone held upright): the screen keeps the
+    // height a 16:9 screen of this width would have and narrows, instead
+    // of growing taller than the room.
+    g.height = p.width * (9.f / 16.f);
+    g.width = g.height * std::max(aspect, 0.1f);
+  }
   g.curve = clampf(curveAmount, 0, 1);
   if (!g.flat()) {
     float base = std::max(length(p.center), 1.0f);
@@ -194,6 +201,7 @@ void ScreenManipulator::beginResize(const ScreenPlacement& p, const ScreenGeomet
   // radius can follow its width, and hitting the resized surface would
   // feed the resize back into itself.
   geom0_ = g;
+  width0_ = p.width;
   half0_ = {g.width * 0.5f, g.height * 0.5f};
   float sx = (corner == 1 || corner == 2) ? 1.f : -1.f;
   float sy = (corner == 0 || corner == 1) ? 1.f : -1.f;
@@ -209,7 +217,7 @@ void ScreenManipulator::updateResize(ScreenPlacement& p, const ScreenGeometry&, 
   Vec2 q{sx * (h->local.x - grabDelta_.x), sy * (h->local.y - grabDelta_.y)};
   // Project onto the corner diagonal: one scale factor keeps the aspect.
   float s = (q.x * half0_.x + q.y * half0_.y) / (half0_.x * half0_.x + half0_.y * half0_.y);
-  p.width = clampf(2 * half0_.x * s, kMinWidth, kMaxWidth);
+  p.width = clampf(width0_ * s, kMinWidth, kMaxWidth);
 }
 
 }  // namespace mt

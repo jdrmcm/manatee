@@ -3,7 +3,8 @@
 // the cookies fallback), the
 // server (addresses, Seerr, sign out, casting from the Jellyfin apps),
 // playback (each library's default
-// audio and subtitles), and downloads after the app closes. Two columns;
+// audio and subtitles), downloads after the app closes, and AirPlay
+// screen mirroring. Two columns;
 // the page scrolls when the focus moves below the fold.
 // Everything here is also reachable where it is used (the quick bar, a
 // library's page); this is the place to find it all at once.
@@ -135,6 +136,7 @@ class SettingsScreen : public Screen {
     buildServer(right);
     buildPlayback(right);
     buildDownloads(right);
+    buildAirplay(right);
 
     prefsShown_ = b_.host().prefsVersion();
     addressesShown_ = b_.host().addressesVersion();
@@ -304,6 +306,35 @@ class SettingsScreen : public Screen {
       b_.host().setBackgroundDownloads(true);
       b_.host().setFinishOnCharger(true);
     });
+  }
+
+  // AirPlay from an iPhone or iPad, through UxPlay (media/airplay.h).
+  void buildAirplay(Node* col) {
+    heading(col, "AirPlay");
+    Node* r = row(col, "Screen mirroring");
+    airplayOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setAirplay(false); });
+    airplayOn_ = choice(r, Icon::None, "On", [this] { b_.host().setAirplay(true); });
+    airplayText_ = r->add<Label>("", look::kSmall);
+    airplayText_->color = theme().textDim;
+    airplayText_->grow = 1;
+    airplayText_->setWrap(kColumn - kLabelW - 300, 2);
+    note(col, "Mirror an iPhone or iPad from Control Center, Screen Mirroring, matinee. Apps with DRM show black.");
+    syncAirplay();
+  }
+
+  void syncAirplay() {
+    if (!airplayText_) return;
+    BrowserHost::AirplayStatus a = b_.host().airplayStatus();
+    std::string t = !a.available ? "Needs the network"
+                    : !a.allowed ? ""
+                    : !a.installed ? "UxPlay is missing"
+                    : a.mirroring ? "Mirroring"
+                    : a.running ? "Ready"
+                    : a.error.empty() ? "Starting"
+                                      : "Not running";
+    airplayText_->setText(t);
+    airplayOff_->setSelected(!a.allowed);
+    airplayOn_->setSelected(a.allowed);
   }
 
   void buildServer(Node* col) {
@@ -486,6 +517,7 @@ class SettingsScreen : public Screen {
     castForget_->setVisible(c.linked);
     if (confirmForget_ <= 0) castForget_->setLabel("Forget phones");
     syncJellyfinCast();
+    syncAirplay();
   }
 
   void syncJellyfinCast() {
@@ -782,6 +814,8 @@ class SettingsScreen : public Screen {
   Label* jfCastText_ = nullptr;
   ActionButton *jfCastOff_ = nullptr, *jfCastOn_ = nullptr;
   Label* castText_ = nullptr;
+  Label* airplayText_ = nullptr;
+  ActionButton *airplayOff_ = nullptr, *airplayOn_ = nullptr;
   ActionButton *castLink_ = nullptr, *castOff_ = nullptr, *castOn_ = nullptr, *castForget_ = nullptr;
   uint64_t castShown_ = 0;
   float confirmForget_ = 0;

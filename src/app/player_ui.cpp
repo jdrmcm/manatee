@@ -138,6 +138,22 @@ void PlayerUI::setCommentsAvailable(bool on) { comments_->setVisible(on); }
 
 void PlayerUI::setCommentsOpen(bool on) { comments_->setSelected(on); }
 
+void PlayerUI::setLive(bool on, const std::string& label) {
+  live_ = on;
+  scrub_->setVisible(!on);
+  skipBack_->setVisible(!on);
+  skipFwd_->setVisible(!on);
+  audio_->setVisible(!on);
+  subs_->setVisible(!on);
+  chapter_->setVisible(false);
+  if (on) {
+    time_->setText(label);
+    play_->setIcon(Icon::Close);
+  }
+  // Down from the transport still reaches the quick bar.
+  scrub_->navNext[int(Dir::Down)] = play_;
+}
+
 void PlayerUI::setUpNext(const std::string& title, const std::string& detail, const media::ImageRequest& image) {
   upNextTitle_->setText(title);
   upNextDetail_->setText(detail);
@@ -190,12 +206,12 @@ void PlayerUI::buildControls() {
   mid->axis = Axis::Row;
   mid->gap = th.space4;
   mid->align = Align::Center;
-  auto* back = mid->add<Button>(Icon::SkipBack);
+  auto* back = skipBack_ = mid->add<Button>(Icon::SkipBack);
   back->onActivate = [this] { if (act_.skip) act_.skip(-10); };
   play_ = mid->add<Button>(Icon::Pause);
   play_->iconSize = 34;
   play_->onActivate = [this] { if (act_.togglePause) act_.togglePause(); };
-  auto* fwd = mid->add<Button>(Icon::SkipForward);
+  auto* fwd = skipFwd_ = mid->add<Button>(Icon::SkipForward);
   fwd->onActivate = [this] { if (act_.skip) act_.skip(10); };
   row->add<Node>()->grow = 1;
 
@@ -359,25 +375,28 @@ double upNextLead(const std::vector<Chapter>& chapters, double duration, double 
 }
 
 void PlayerUI::sync(const PlayerState& s, bool curved, int activePreset, const ViewState& v) {
-  scrub_->setTimes(s.position, s.duration, s.cachedUntil);
-  if (s.chapters.size() != chapterCount_) {
-    std::vector<double> marks;
-    for (auto& c : s.chapters) marks.push_back(c.time);
-    scrub_->setChapters(marks);
-    chapterCount_ = s.chapters.size();
+  // A live picture has no time, chapters or pause.
+  if (!live_) {
+    scrub_->setTimes(s.position, s.duration, s.cachedUntil);
+    if (s.chapters.size() != chapterCount_) {
+      std::vector<double> marks;
+      for (auto& c : s.chapters) marks.push_back(c.time);
+      scrub_->setChapters(marks);
+      chapterCount_ = s.chapters.size();
+    }
+    double shown = scrub_->displayPosition();
+    time_->setText(formatTime(shown) + " / " + formatTime(s.duration));
+    std::string chap;
+    for (auto& c : s.chapters)
+      if (c.time <= shown + 0.25) chap = c.title;
+    // Some files name chapters by their start time; that says nothing new.
+    if (chap.size() >= 5 && std::isdigit(static_cast<unsigned char>(chap[0])) && chap.find(':') != std::string::npos &&
+        chap.find_first_not_of("0123456789:.") == std::string::npos)
+      chap.clear();
+    chapter_->setVisible(!chap.empty());
+    chapter_->setText(chap);
+    play_->setIcon(s.paused || s.ended ? Icon::Play : Icon::Pause);
   }
-  double shown = scrub_->displayPosition();
-  time_->setText(formatTime(shown) + " / " + formatTime(s.duration));
-  std::string chap;
-  for (auto& c : s.chapters)
-    if (c.time <= shown + 0.25) chap = c.title;
-  // Some files name chapters by their start time; that says nothing new.
-  if (chap.size() >= 5 && std::isdigit(static_cast<unsigned char>(chap[0])) && chap.find(':') != std::string::npos &&
-      chap.find_first_not_of("0123456789:.") == std::string::npos)
-    chap.clear();
-  chapter_->setVisible(!chap.empty());
-  chapter_->setText(chap);
-  play_->setIcon(s.paused || s.ended ? Icon::Play : Icon::Pause);
   bool hasAudio = false, hasSubs = false;
   for (auto& t : s.tracks) {
     hasAudio |= t.type == "audio";

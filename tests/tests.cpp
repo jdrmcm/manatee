@@ -8,15 +8,19 @@
 // panel's place beside or over the screen, the accent
 // options, small input and playback rules, and videos by address (URLs,
 // yt-dlp and Deno handling, subprocesses), background downloads (the
-// queue lock and hand over, charger detection, settings), and casting from
-// the Jellyfin apps (messages, queue, track numbers, the session). No
-// network, no GPU.
+// queue lock and hand over, charger detection, settings), casting from
+// the Jellyfin apps (messages, queue, track numbers, the session), and
+// AirPlay (UxPlay's lines, the session, the relay and the receiver on
+// local sockets and a stand-in program). No network, no GPU.
 #include <sqlite3.h>
 #include <zlib.h>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -48,6 +52,7 @@
 #include "media/youtube_auth.h"
 #include "media/lounge.h"
 #include "media/jellyfin_remote.h"
+#include "media/airplay.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
@@ -158,6 +163,20 @@ static void testResize() {
   m.updateResize(p, g, {{0, 0, 0}, normalize(target)});
   CHECK(near(p.width, 2.8f * 1.5f, 0.02f));
   CHECK(near(p.center, {0, 0, -2.4f}));  // center stays
+  m.end();
+  // A portrait picture keeps the height of a 16:9 screen of that width and
+  // narrows; resizing it scales the placement the same way.
+  ScreenPlacement q;
+  ScreenGeometry pg = ScreenGeometry::make(q, anchor, 888.f / 1920.f, 0);
+  CHECK(near(pg.height, 2.8f * 9 / 16) && near(pg.width, pg.height * 888.f / 1920.f));
+  ScreenGeometry wide = ScreenGeometry::make(q, anchor, 2.39f, 0);
+  CHECK(near(wide.width, 2.8f) && near(wide.height, 2.8f / 2.39f));
+  Vec3 pc = pg.point(pg.width * 0.5f - 0.01f, pg.height * 0.5f - 0.01f);
+  auto ph = pg.hit({{0, 0, 0}, normalize(pc)});
+  CHECK(ph && pg.cornerAt(ph->local) == 1);
+  m.beginResize(q, pg, 1, ph->local);
+  m.updateResize(q, pg, {{0, 0, 0}, normalize(pg.point(pg.width * 0.75f - 0.015f, pg.height * 0.75f - 0.015f))});
+  CHECK(near(q.width, 2.8f * 1.5f, 0.03f));
   m.end();
 }
 
@@ -4069,6 +4088,360 @@ static void testJellyfinRemoteSession() {
   }
 }
 
+// AirPlay: UxPlay's command line and output lines, the SDP, the RTP
+// details, the session's open and close, the sound fill, the child
+// process on a terminal, the relay (kept stream, hand over, numbering,
+// silence) and the receiver running a stand-in program (restart, drop,
+// off, its log).
+static std::vector<uint8_t> rtp(int pt, uint16_t seq, uint32_t ts, bool marker, std::vector<uint8_t> payload) {
+  std::vector<uint8_t> p = {0x80, uint8_t(pt | (marker ? 0x80 : 0)), uint8_t(seq >> 8), uint8_t(seq), uint8_t(ts >> 24),
+                            uint8_t(ts >> 16), uint8_t(ts >> 8), uint8_t(ts), 1, 2, 3, 4};
+  p.insert(p.end(), payload.begin(), payload.end());
+  return p;
+}
+static uint32_t rtpTs(const std::vector<uint8_t>& p) {
+  return (uint32_t(p[4]) << 24) | (uint32_t(p[5]) << 16) | (uint32_t(p[6]) << 8) | p[7];
+}
+static uint16_t rtpSeq(const std::vector<uint8_t>& p) { return uint16_t((p[2] << 8) | p[3]); }
+
+static int udpTo(int port, const std::vector<uint8_t>& p) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(uint16_t(port));
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int r = int(sendto(s, p.data(), p.size(), 0, reinterpret_cast<sockaddr*>(&a), sizeof a));
+  close(s);
+  return r;
+}
+static int udpListen(int port) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(uint16_t(port));
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+    close(s);
+    return -1;
+  }
+  return s;
+}
+static std::vector<std::vector<uint8_t>> udpRead(int s, int waitMs, size_t want = 1000) {
+  std::vector<std::vector<uint8_t>> out;
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+  while (out.size() < want && std::chrono::steady_clock::now() < until) {
+    pollfd pf{s, POLLIN, 0};
+    if (poll(&pf, 1, 20) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t n = recv(s, buf, sizeof buf, 0);
+    if (n > 0) out.emplace_back(buf, buf + n);
+  }
+  return out;
+}
+
+static void testAirplay() {
+  using namespace media::airplay;
+  Ports ports{5000, 5002, 6000, 6002};
+  std::vector<std::string> args = uxplayArgs("/x/uxplay", "matinee", ports);
+  CHECK(args.size() == 11 && args[0] == "/x/uxplay");
+  CHECK(args[1] == "-n" && args[2] == "matinee" && args[3] == "-nh" && args[4] == "-nohold");
+  CHECK(args[5] == "-fps" && args[6] == "60");
+  CHECK(args[7] == "-vrtp" && args[8] == "config-interval=-1 pt=96 ! udpsink host=127.0.0.1 port=5000 sync=false");
+  CHECK(args[9] == "-artp" && args[10] == "pt=97 ! udpsink host=127.0.0.1 port=5002 sync=false");
+  std::string sd = sdp(ports);
+  CHECK(sd.find("m=video 6000 RTP/AVP 96\n") != std::string::npos);
+  CHECK(sd.find("a=rtpmap:96 H264/90000\n") != std::string::npos);
+  CHECK(sd.find("a=fmtp:96 packetization-mode=1\n") != std::string::npos);
+  CHECK(sd.find("m=audio 6002 RTP/AVP 97\n") != std::string::npos);
+  CHECK(sd.find("a=rtpmap:97 L16/44100/2\n") != std::string::npos);
+  CHECK(sd.find("c=IN IP4 127.0.0.1\n") != std::string::npos);
+
+  // UxPlay 1.73.7's own lines.
+  Event e = parseLine("UxPlay 1.73.7: An Open-Source AirPlay mirroring and audio-streaming server.");
+  CHECK(e.kind == Kind::Version && e.text == "1.73.7");
+  CHECK(parseLine("Initialized server socket(s)").kind == Kind::Ready);
+  e = parseLine("connection request from Jo's iPhone (2) (iPhone15,2) with deviceID = 11:22:33:44:55:66");
+  CHECK(e.kind == Kind::Client && e.phone == "Jo's iPhone (2)" && e.model == "iPhone15,2");
+  e = parseLine("connection request from iPad (iPad13,1) with deviceID = AA:BB:CC:DD:EE:FF");
+  CHECK(e.kind == Kind::Client && e.phone == "iPad" && e.model == "iPad13,1");
+  CHECK(parseLine("raop_rtp_mirror starting mirroring").kind == Kind::MirrorStart);
+  CHECK(parseLine("Begin streaming to GStreamer video pipeline").kind == Kind::Picture);
+  CHECK(parseLine("raop_rtp_mirror->running is no longer true").kind == Kind::MirrorStop);
+  CHECK(parseLine("*** ERROR lost connection with client (network problem?)").kind == Kind::Lost);
+  e = parseLine("*** ERROR: DNSServiceRegister call returned kDNSServiceErr_NameConflict");
+  CHECK(e.kind == Kind::Failed && e.text.find("NameConflict") != std::string::npos);
+  CHECK(parseLine("Required gstreamer plugin 'libav' not found").kind == Kind::Failed);
+  CHECK(parseLine("unknown option -foo, stopping (for help use option \"-h\")").kind == Kind::Failed);
+  CHECK(parseLine("raop_rtp starting audio").kind == Kind::None);
+  CHECK(parseLine("").kind == Kind::None);
+
+  // RTP: single units, STAP-A, FU-A start and middle, marker, timestamp,
+  // an extension header.
+  auto sps = rtp(96, 1, 0, false, {0x67, 0x64, 0x00});
+  auto pps = rtp(96, 2, 0, false, {0x68, 0xee});
+  auto stap = rtp(96, 3, 0, false, {0x18, 0x00, 0x02, 0x06, 0x05, 0x00, 0x02, 0x67, 0x64});  // SEI, then SPS
+  auto fuStart = rtp(96, 4, 0, false, {0x7c, 0x85, 0x11});
+  auto fuMid = rtp(96, 5, 0, true, {0x7c, 0x05, 0x22});
+  CHECK(h264NalType(sps.data(), sps.size()) == 7 && h264HasSps(sps.data(), sps.size()));
+  CHECK(h264NalType(pps.data(), pps.size()) == 8 && !h264HasSps(pps.data(), pps.size()));
+  CHECK(h264NalType(stap.data(), stap.size()) == 6 && h264HasSps(stap.data(), stap.size()));
+  CHECK(h264NalType(fuStart.data(), fuStart.size()) == 5);
+  CHECK(h264NalType(fuMid.data(), fuMid.size()) == -1);
+  CHECK(!rtpMarker(fuStart.data(), fuStart.size()) && rtpMarker(fuMid.data(), fuMid.size()));
+  setRtpTimestamp(sps.data(), sps.size(), 0x01020304);
+  CHECK(rtpTs(sps) == 0x01020304);
+  auto ext = rtp(96, 6, 0, false, {0x00, 0x01, 0x00, 0x01, 9, 9, 9, 9, 0x67});
+  ext[0] |= 0x10;
+  CHECK(h264NalType(ext.data(), ext.size()) == 7);
+  std::vector<uint8_t> junk = {0x40, 0, 0};
+  CHECK(h264NalType(junk.data(), junk.size()) == -1);
+
+  // Where UxPlay is found.
+  {
+    std::string dir = tempDir("matinee-test-airplay-find");
+    std::filesystem::create_directories(dir + "/app/bin");
+    std::filesystem::create_directories(dir + "/app/libexec");
+    std::filesystem::create_directories(dir + "/path");
+    auto exe = [](const std::string& p) {
+      std::ofstream(p) << "#!/bin/sh\n";
+      chmod(p.c_str(), 0755);
+    };
+    CHECK(findUxplay("", dir + "/app/bin", dir + "/path").empty());
+    exe(dir + "/path/uxplay");
+    CHECK(findUxplay("", dir + "/app/bin", "/nowhere:" + dir + "/path") == dir + "/path/uxplay");
+    exe(dir + "/app/bin/uxplay");
+    CHECK(findUxplay("", dir + "/app/bin", dir + "/path") == dir + "/app/bin/uxplay");
+    exe(dir + "/app/libexec/uxplay");
+    CHECK(findUxplay("", dir + "/app/bin", dir + "/path") == dir + "/app/libexec/uxplay");
+    CHECK(findUxplay(dir + "/missing", dir + "/app/bin", dir + "/path").empty());
+    CHECK(findUxplay(dir + "/path/uxplay", dir + "/app/bin", "") == dir + "/path/uxplay");
+    // Bundled plugins: GStreamer looks only there.
+    CHECK(bundleEnv(dir + "/app/libexec/uxplay", "/c").empty());
+    std::filesystem::create_directories(dir + "/app/lib/gstreamer-1.0");
+    std::vector<std::string> env = bundleEnv(dir + "/app/libexec/uxplay", "/c");
+    CHECK(std::find(env.begin(), env.end(), "GST_PLUGIN_SYSTEM_PATH_1_0=" + dir + "/app/lib/gstreamer-1.0") !=
+          env.end());
+    CHECK(std::find(env.begin(), env.end(), "GST_REGISTRY_1_0=/c/gstreamer-registry.bin") != env.end());
+    CHECK(std::find(env.begin(), env.end(), "GST_PLUGIN_PATH_1_0=") != env.end());
+    bool ld = false;
+    for (auto& v : env) ld |= v.rfind("LD_LIBRARY_PATH=" + dir + "/app/lib", 0) == 0;
+    CHECK(ld);
+  }
+
+  // The session: open on a mirror, close on its end, a second phone with
+  // -nohold, a lost phone, UxPlay going away, the app letting go.
+  {
+    using Do = Session::Do;
+    Session s;
+    CHECK(s.phase() == Session::Phase::Off);
+    CHECK(s.event({Kind::Started}) == Do::Nothing && s.phase() == Session::Phase::Starting);
+    CHECK(s.event({Kind::Ready}) == Do::Nothing && s.phase() == Session::Phase::Ready);
+    CHECK(s.connectedNotice() == "iPhone connected");
+    Event c;
+    c.kind = Kind::Client;
+    c.phone = "Jo's iPhone";
+    c.model = "iPhone15,2";
+    CHECK(s.event(c) == Do::Nothing && s.phone() == "Jo's iPhone");
+    CHECK(s.connectedNotice() == "Jo's iPhone connected");
+    CHECK(s.event({Kind::Picture}) == Do::Nothing);
+    CHECK(s.event({Kind::MirrorStart}) == Do::Open && s.mirroring());
+    // A second device takes over: its start comes before the first's end.
+    CHECK(s.event({Kind::MirrorStart}) == Do::Open);
+    CHECK(s.event({Kind::MirrorStop}) == Do::Nothing && s.mirroring());
+    CHECK(s.event({Kind::MirrorStop}) == Do::Close && s.phase() == Session::Phase::Ready);
+    CHECK(s.event({Kind::MirrorStop}) == Do::Nothing);
+    CHECK(s.event({Kind::MirrorStart}) == Do::Open);
+    CHECK(s.event({Kind::Lost}) == Do::Close && !s.mirroring());
+    CHECK(s.event({Kind::Lost}) == Do::Nothing);
+    CHECK(s.event({Kind::MirrorStart}) == Do::Open);
+    CHECK(s.dropped() == Do::Nothing && !s.mirroring());
+    CHECK(s.event({Kind::Exited}) == Do::Nothing && s.phase() == Session::Phase::Off);
+    CHECK(s.event({Kind::Started}) == Do::Nothing);
+    CHECK(s.event({Kind::MirrorStart}) == Do::Open);
+    CHECK(s.event({Kind::Exited}) == Do::Close && s.phase() == Session::Phase::Off);
+    c.phone = "";
+    c.model = "iPad13,1";
+    s.event(c);
+    CHECK(s.connectedNotice() == "iPad connected");
+    c.phone = std::string(40, 'x');
+    s.event(c);
+    CHECK(s.connectedNotice() == std::string(30, 'x') + "\xE2\x80\xA6 connected");
+  }
+
+  // Sound fill: silence at once after start, the phone's sound carrying on
+  // the same numbers and clock, silence again after a gap.
+  {
+    SoundFill f;
+    int64_t t = 1'000'000'000;
+    f.start(t);
+    auto sil = f.silence(t);
+    CHECK(sil.size() == 1 && sil[0].size() == 12 + 441 * 4 && f.silent());
+    CHECK(rtpSeq(sil[0]) == 0 && rtpTs(sil[0]) == 0 && (sil[0][1] & 0x7f) == 97);
+    CHECK(f.silence(t + 5'000'000).empty());
+    CHECK(f.silence(t + 20'000'000).size() == 2);
+    auto p = rtp(97, 4000, 123456, false, std::vector<uint8_t>(1000 * 4, 0));
+    f.restamp(p.data(), p.size(), t + 25'000'000);
+    CHECK(!f.silent() && rtpSeq(p) == 3 && rtpTs(p) == 3 * 441);
+    CHECK(f.silence(t + 100'000'000).empty());  // under the gap
+    sil = f.silence(t + 126'000'000);
+    CHECK(sil.size() == 1 && rtpSeq(sil[0]) == 4 && rtpTs(sil[0]) == 3 * 441 + 1000);
+  }
+
+  // A child on a terminal: lines as they come, the exit code, a stop.
+  {
+    ChildProcess c;
+    std::string err;
+    CHECK(c.start({"/bin/sh", "-c", "[ -t 1 ] && echo tty; echo \"$MT_X\"; printf 'no newline'; exit 3"},
+                  {"MT_X=hello"}, &err));
+    std::vector<std::string> lines;
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < until) {
+      pollfd pf{c.fd(), POLLIN, 0};
+      poll(&pf, 1, 50);
+      if (!c.read([&](const std::string& l) { lines.push_back(l); })) break;
+    }
+    CHECK(!c.running() && c.exitCode() == 3);
+    CHECK(lines == std::vector<std::string>({"tty", "hello", "no newline"}));
+    CHECK(c.start({"/bin/sh", "-c", "echo up; exec sleep 30"}, {}, &err));
+    auto t0 = std::chrono::steady_clock::now();
+    CHECK(c.running() && c.pid() > 0);
+    c.stop(2000);
+    CHECK(!c.running() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+    CHECK(!c.start({"/nonexistent/program"}, {}, &err) || (c.stop(), true));
+  }
+
+  // The relay: nothing kept before a stream begins; from the picture with
+  // the SPS on, kept until mpv listens, then handed over with one time per
+  // picture and numbers in order; live after that; silence for the sound.
+  {
+    media::AirplayRelay r;
+    std::string err;
+    CHECK(r.open(&err));
+    Ports p = r.ports();
+    CHECK(p.videoIn > 0 && p.audioIn > 0 && p.videoOut > 0 && p.audioOut > 0 && p.videoOut % 2 == 0);
+    int vout = udpListen(p.videoOut), aout = udpListen(p.audioOut);
+    CHECK(vout >= 0 && aout >= 0);
+    udpTo(p.videoIn, rtp(96, 900, 7, true, {0x41, 0x01}));   // a picture from before the stream
+    udpTo(p.videoIn, rtp(96, 901, 7, false, {0x67, 0x64}));  // SPS
+    udpTo(p.videoIn, rtp(96, 902, 7, false, {0x68, 0xee}));  // PPS
+    udpTo(p.videoIn, rtp(96, 903, 7, false, {0x7c, 0x85, 1}));
+    udpTo(p.videoIn, rtp(96, 904, 7, true, {0x7c, 0x45, 2}));  // end of the key picture
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    udpTo(p.videoIn, rtp(96, 905, 7, true, {0x41, 0x02}));  // a later picture, same UxPlay time
+    udpTo(p.audioIn, rtp(97, 1, 0, false, std::vector<uint8_t>(400, 0)));  // before mpv: dropped
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(udpRead(vout, 50).empty());
+    media::AirplayRelay::Stats st = r.stats();
+    CHECK(st.videoPackets == 6 && st.audioPackets == 1 && st.streaming && !st.attached && st.kept > 0);
+    r.attach();
+    auto got = udpRead(vout, 1000, 5);
+    CHECK(got.size() == 5);
+    uint16_t lastSeq = got.empty() ? 0 : rtpSeq(got.back());
+    if (got.size() == 5) {
+      CHECK(h264HasSps(got[0].data(), got[0].size()));
+      for (size_t i = 1; i < 5; ++i) CHECK(rtpSeq(got[i]) == uint16_t(rtpSeq(got[0]) + i));
+      CHECK(rtpTs(got[0]) == rtpTs(got[3]) && rtpTs(got[0]) >= 90000);
+      CHECK(rtpTs(got[4]) >= rtpTs(got[3]) + 90 * 25);  // 30 ms later, at 90 kHz
+    }
+    udpTo(p.videoIn, rtp(96, 2, 7, true, {0x41, 0x03}));  // UxPlay's numbers start again
+    got = udpRead(vout, 1000, 1);
+    CHECK(got.size() == 1 && !got.empty() && rtpSeq(got[0]) == uint16_t(lastSeq + 1) && r.stats().attached);
+    auto sound = udpRead(aout, 300, 3);
+    CHECK(sound.size() == 3 && !sound.empty() && sound[0].size() == 12 + 441 * 4);
+    r.detach();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    udpRead(vout, 30);
+    udpTo(p.videoIn, rtp(96, 3, 7, true, {0x41, 0x04}));
+    CHECK(udpRead(vout, 100).empty() && !r.stats().attached);
+    close(vout);
+    close(aout);
+  }
+
+  // The receiver with a stand-in for UxPlay: started with the relay's
+  // ports, its lines as events and in airplay.log, restarted when it
+  // dies, restarted at once on drop, stopped when not wanted.
+  {
+    std::string dir = tempDir("matinee-test-airplay-rx");
+    std::string prog = dir + "/uxplay";
+    std::ofstream(prog) << "#!/bin/sh\n"
+                           "echo \"$@\" > \"$(dirname \"$0\")/args.$$\"\n"
+                           "echo 'UxPlay 1.73.7: An Open-Source AirPlay mirroring and audio-streaming server.'\n"
+                           "echo 'Initialized server socket(s)'\n"
+                           "if [ -e \"$(dirname \"$0\")/die\" ]; then rm \"$(dirname \"$0\")/die\"; exit 5; fi\n"
+                           "echo 'connection request from Test (iPhone15,2) with deviceID = 1'\n"
+                           "echo 'raop_rtp_mirror starting mirroring'\n"
+                           "exec sleep 60\n";
+    chmod(prog.c_str(), 0755);
+    std::mutex mu;
+    std::vector<Kind> kinds;
+    media::AirplayReceiver::Options o;
+    o.program = prog;
+    o.logDir = dir;
+    o.sdpPath = dir + "/airplay.sdp";
+    o.onEvent = [&](const Event& ev) {
+      std::lock_guard<std::mutex> lock(mu);
+      kinds.push_back(ev.kind);
+    };
+    auto count = [&](Kind k) {
+      std::lock_guard<std::mutex> lock(mu);
+      return int(std::count(kinds.begin(), kinds.end(), k));
+    };
+    auto waitFor = [&](Kind k, int n, int ms) {
+      auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+      while (count(k) < n && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return count(k) >= n;
+    };
+    {
+      media::AirplayReceiver rx(o);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK(count(Kind::Started) == 0 && !rx.status().running && rx.status().installed);
+      rx.setWanted(true);
+      CHECK(waitFor(Kind::MirrorStart, 1, 3000));
+      CHECK(count(Kind::Version) == 1 && count(Kind::Ready) == 1 && count(Kind::Client) == 1);
+      CHECK(rx.status().running);
+      std::string sd = readFile(o.sdpPath);
+      CHECK(sd.find("m=video " + std::to_string(rx.relay().ports().videoOut)) != std::string::npos);
+      bool argsOk = false;
+      for (auto& f : std::filesystem::directory_iterator(dir))
+        if (f.path().filename().string().rfind("args.", 0) == 0)
+          argsOk |= readFile(f.path().string()).find("port=" + std::to_string(rx.relay().ports().videoIn)) !=
+                    std::string::npos;
+      CHECK(argsOk);
+      // Drop: stopped and started again at once.
+      rx.drop();
+      CHECK(waitFor(Kind::Started, 2, 2000) && count(Kind::Exited) == 1);
+      CHECK(waitFor(Kind::MirrorStart, 2, 2000));
+      // Dies on its own: started again after a second.
+      std::ofstream(dir + "/die") << "";
+      rx.drop();
+      CHECK(waitFor(Kind::Exited, 3, 2000));
+      auto t0 = std::chrono::steady_clock::now();
+      CHECK(waitFor(Kind::MirrorStart, 3, 4000));
+      CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(800));
+      CHECK(rx.status().running);
+      rx.setWanted(false);
+      CHECK(waitFor(Kind::Exited, 4, 4000));
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK(!rx.status().running);
+      rx.setWanted(true);
+      CHECK(waitFor(Kind::Started, 5, 3000));
+    }
+    // Gone with the receiver.
+    CHECK(count(Kind::Exited) == 5);
+    std::string log = readFile(dir + "/airplay.log");
+    CHECK(log.find("raop_rtp_mirror starting mirroring") != std::string::npos);
+    CHECK(log.find("-- exited with status 5") != std::string::npos);
+    CHECK(log.find("-- stopped by matinee") != std::string::npos);
+    // Not installed: never runs.
+    o.program.clear();
+    media::AirplayReceiver none(o);
+    none.setWanted(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!none.status().installed && !none.status().running);
+  }
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -4116,6 +4489,7 @@ int main() {
   testLoungeSession();
   testJellyfinRemoteMessages();
   testJellyfinRemoteSession();
+  testAirplay();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

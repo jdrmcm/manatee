@@ -14,10 +14,11 @@ src/
                         downloads, offline library, progress sync, media
                         addresses, yt-dlp, YouTube's InnerTube API, the
                         Lounge cast target, the Jellyfin remote-control
-                        session (no GL, no UI)
+                        session, the AirPlay receiver (UxPlay, its relay)
+                        (no GL, no UI)
   net/                  HTTP and websockets over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
-                        subprocesses
+                        subprocesses (also on a pseudo-terminal)
   gfx/                  GL loader, shaders, 2D painter, fonts, scene renderer,
                         texture cache
   ui/                   UI tree, layout, widgets, virtual lists, text layout,
@@ -45,11 +46,13 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         Deno handling, subprocesses, InnerTube parsing,
                         the YouTube repository and download queue, the
                         Lounge messages, state machine and session, the
-                        Jellyfin remote-control messages, queue and session
+                        Jellyfin remote-control messages, queue and session,
+                        AirPlay (UxPlay's lines, the session, the relay, the
+                        receiver)
 tests/innertube/        trimmed InnerTube answers the parsers are tested on
 tests/lounge/           bind chunks in the shapes YouTube sends
 tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
-                        and Lounge servers, network shim for offline tests, CJK font
+                        and Lounge servers, a fake UxPlay and iPhone, network shim for offline tests, CJK font
                         subset, aarch64 cross build
 assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
 patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
@@ -260,7 +263,11 @@ screen glides back in front. Grabbing keeps the grabbed point under the ray
 and turns the screen to face the viewer; pushing and pulling scale the
 distance exponentially (stick, wheel) and add boosted hand motion along the
 ray. Corners resize about the center with the aspect kept. Presets are fixed
-placements. Placement and subtitle settings save to
+placements. The placement's width is the screen's width for a picture wider
+than it is tall. A portrait picture (a phone held upright, mirrored over
+AirPlay, or a phone video) keeps the height a 16:9 screen of that width
+would have and narrows, so it never grows taller than the room; turning the
+phone changes the picture's size and the screen follows. Placement and subtitle settings save to
 `$XDG_CONFIG_HOME/matinee/settings.conf` a second after a change.
 
 Curved screens use `XR_KHR_composition_layer_cylinder` where the runtime has
@@ -1274,6 +1281,129 @@ Songs: the capabilities name Audio, so the phone offers the app for
 music too. Jellyfin's `Audio` items count as videos and play with a dark
 screen; no music library shows in the browser.
 
+## AirPlay
+
+An iPhone or iPad mirrors its screen to matinee (Control Center, Screen
+Mirroring, "matinee"). The AirPlay side is UxPlay
+(https://github.com/FDH2/UxPlay, 1.73.7). It is GPL-3 and matinee is MIT,
+so UxPlay runs as a separate program that the app starts and stops; none of
+its code is in matinee. The headset build carries it in `libexec/uxplay`
+(see steam-frame-deploy.md). On a desktop the app looks for `uxplay` beside
+the program, then on `PATH`; `MATINEE_UXPLAY` names one.
+
+```
+iPhone ──AirPlay──▶ UxPlay ──RTP H.264 (-vrtp)──▶ relay ──▶ mpv (airplay.sdp)
+                      │    ──RTP L16   (-artp)──▶   │
+                      └── its output on a pty ──▶ AirplayReceiver ──▶ App
+```
+
+`media/airplay.*` has the parts:
+
+- `airplay::uxplayArgs`: `-n matinee -nh -nohold -fps 60`, and the two
+  forwarding options. `-vrtp` makes UxPlay skip its own decoder and window
+  and send the decrypted H.264 as RTP to a port; `-artp` sends the sound,
+  which UxPlay decodes (AAC-ELD while mirroring), as 16-bit stereo at
+  44.1 kHz. Both go to 127.0.0.1 only. `-nohold` lets a second phone take
+  over from the first.
+- `airplay::parseLine`: UxPlay's own log lines read as events: ready, a
+  device asking to connect (its name and model), mirroring started, the
+  first picture, mirroring stopped, the device lost, a failure. These are
+  UxPlay's log texts, so a new UxPlay release needs them checked; the app
+  warns when the version is not the one it was built for.
+- `airplay::Session`: no network, no threads. It opens the player when
+  mirroring starts and closes it when it ends. With `-nohold` a new phone's
+  start can come before the old one's end, so it counts starts and stops.
+- `AirplayRelay`: one thread between UxPlay and mpv (below).
+- `AirplayReceiver`: one thread. It runs UxPlay while AirPlay is on
+  (Settings, AirPlay, saved as `airplay.on`, off by default). UxPlay runs
+  on a pseudo-terminal, so its output comes line by line (to a pipe it
+  would sit in a buffer), in a process group of its own, with SIGTERM set
+  to reach it when the thread that started it ends, so it never outlives
+  the app, even one killed with SIGKILL. The receiver restarts UxPlay when
+  it dies, after 1, 2, 4 ... up to 60 s (a run that lasted a minute starts
+  the count again), stops it when AirPlay is turned off, when the app has
+  been hidden for five minutes (as the cast sessions do;
+  `MATINEE_CAST_HIDDEN_S` changes it) and with the app, and starts it
+  again when shown. Every line goes to `airplay.log` (see Logs).
+  `--offline` never makes one, and the background download service has no
+  app, so it never runs UxPlay.
+
+### The relay
+
+mpv opens `<cache>/airplay.sdp` (H.264 and L16 on two local ports) with
+lavf's RTP demuxer and plays it like any other file, with the hardware
+decoder. Two things about UxPlay's stream need the relay in between:
+
+- Every picture carries the same RTP timestamp: UxPlay pushes the pictures
+  into its pipeline without times. mpv then makes up times of its own,
+  reports an A/V desync, and in tests the picture fell seconds behind. The
+  relay stamps each picture (all packets up to the marker bit) with its
+  arrival time at 90 kHz, and numbers the packets itself, so a new UxPlay
+  pipeline (after a size change) does not look like lost packets.
+- The phone sends a key picture only when mirroring starts or the picture
+  changes size. A player that starts listening after the first picture
+  would wait until the phone turned. So from the picture that carries a
+  sequence parameter set on, the relay keeps every packet (up to 32 MB)
+  until mpv has the file open (`MPV_EVENT_FILE_LOADED`; the sockets are
+  bound by then), hands them over in 96 KB steps, and sends the rest as it
+  comes.
+
+The sound passes through, renumbered onto a clock of the relay's own.
+mpv's clock follows the sound, so a phone that sends no sound would stop
+the picture: after 100 ms without sound the relay sends silence in 10 ms
+packets until sound comes again.
+
+### Playing it
+
+`App::airplayOpen` opens the player from any page, as a cast does: it
+stops what plays, loads the SDP with `LoadOptions::live` and shows the
+notice "<phone name> connected". A live load passes these mpv options for
+that file only (with `loadfile`, so they end with it):
+
+- no cache and no probing: `cache=no`, `demuxer-lavf-probe-info=nostreams`,
+  `fflags=+nobuffer`, `reorder_queue_size=0`, and the protocol whitelist
+  lavf needs for RTP over UDP;
+- the decoder's `low_delay` flag: a mirror stream has no reordered
+  pictures, and without it the decoder held about 40 ms;
+- `untimed` and `video-sync=desync`: each picture shows when it is
+  decoded; `framedrop=no`;
+- `audio-buffer` of 30 ms (`LoadOptions::liveAudioBuffer`): the picture
+  ends up waiting for the sound clock, so this is most of what is left.
+
+With display timing in XR, the backend does not hold live pictures back
+for their display frame.
+
+The controls show the phone's name where the time goes and a Close button
+in the middle; there is no scrub bar, skip, pause or track choice. Back or
+Close stops watching, and the receiver restarts UxPlay, which drops the
+phone. When the phone stops mirroring the player closes and the page
+before comes back. Placement, curve, environments, Pinned, brightness and
+peek work as for any video. Going hidden while mirroring also stops
+watching and drops the phone: a live picture cannot wait.
+
+Measured on the development PC (headless, 60 Hz pacing,
+`tools/fake_airplay.py` sending 1080p60 H.264 the way UxPlay does), from a
+picture leaving UxPlay's pipeline to the app drawing it into the screen
+surface: about 40 ms with no sound track and 60 ms with sound once
+settled, with no A/V warnings (testing.md, AirPlay runs). At the start the
+decoder's set-up (about 150 ms) leaves a few pictures queued. A 60 Hz
+display draws them one per frame while the phone sends 60, so they drain
+only when the phone sends fewer (a still screen) or the display is faster
+(the Frame runs at 90 Hz). Before the relay restamped the pictures, the
+delay grew to 4.5 s. The phone's encoder, the network, UxPlay's decryption
+and the headset's own decoder come on top.
+
+### Not handled
+
+- AirPlay video from apps (a URL handed over, as Infuse or Photos do):
+  UxPlay supports it only for the YouTube app (`-hls`), plays it in its
+  own GStreamer player and does not pass the address on. YouTube already
+  casts with Link with TV code, so `-hls` stays off.
+- Sound only (matinee as a speaker): the sound reaches the relay, but
+  nothing opens a player for it.
+- H.265 (`-h265`, up to 4K) and a PIN or password for new phones.
+- DRM: apps such as Netflix or Apple TV show black when mirrored.
+
 ## Seerr
 
 ### Pieces
@@ -1634,12 +1764,15 @@ Presenting frames in XR).
 ## Logs
 
 Every run writes its log to `$XDG_STATE_HOME/matinee/matinee.log`
-(the download service to `downloads.log` beside it)
+(the download service to `downloads.log` beside it, UxPlay's output to
+`airplay.log`, kept the same way)
 (`~/.local/state/matinee/`; `<config-dir>/logs` with `--config-dir`), at
 info level, also when started from the Steam bar where stderr goes to the
 journal. The last four runs stay as `matinee.1.log` to `matinee.4.log`; a
 file stops at 8 MB. Lines carry seconds since start. The log names no
-media titles, tokens or addresses.
+media titles, tokens or addresses. `airplay.log` is UxPlay's own output as
+it prints it, which does include the phone's name, its device id and
+addresses on the home network.
 
 `MATINEE_FRAMELOG=1`, or `debug.framelog = true` in the settings file,
 adds `frames.log` next to it (the previous run's in `frames.1.log`, up to
@@ -1650,8 +1783,9 @@ lateness), acquires and releases of it, the image the compositor holds,
 whether the video layer went out, the GPU wait at release and mpv's
 dropped frames. For each picture drawn, a `D` line follows a few frames
 later with a checksum of two rows and, for the test clip
-`media/frames-1080p.mkv`, the frame number coded in its top rows (read
-back through a pixel buffer, so the log does not stall the frame).
+`media/frames-1080p.mkv` and `tools/fake_airplay.py`, the frame number
+coded in its top rows (read back through a pixel buffer, so the log does
+not stall the frame), and when it was drawn (`ms`, CLOCK_MONOTONIC).
 `tools/framecheck.py` reads it (see testing.md).
 
 ## Sleep and wake
@@ -1671,8 +1805,9 @@ the front end tries again every second. The new app opens the same item
 paused at that position. The desktop maps window focus to Visible and
 minimising to Hidden; `session lost` in a script runs the same teardown and
 restart. Hidden for five minutes also closes the session with the phone's
-YouTube app, if one is open (youtube.md, Link with TV code); it opens
-again when the app is shown. The download queue lock is held by `main`, outside the app, so a
+YouTube app, if one is open (youtube.md, Link with TV code), and stops
+UxPlay; both start again when the app is shown. A mirrored phone is let go
+as soon as the app is hidden. The download queue lock is held by `main`, outside the app, so a
 restart keeps it.
 
 SIGTERM, SIGINT and SIGHUP end the run like a quit (both front ends check

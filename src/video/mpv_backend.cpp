@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <iterator>
 #include <sstream>
 
 #include "core/log.h"
@@ -75,6 +76,7 @@ struct MpvBackend::Impl {
   std::function<void()> wakeup;
   std::atomic<bool> updatePending{false};
   bool frameReady = false;
+  bool live = false;     // LoadOptions::live: no holding frames for the display
   PlayerState state;
   PlaybackStats stats;
   VideoOptions opts;
@@ -288,6 +290,7 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   d_->videoCodec.clear();
   d_->videoDeep = false;
   d_->loadDepth = extra.videoBitDepth;
+  d_->live = extra.live;
   d_->hwErrors = 0;
   d_->hwDropped = false;
   d_->hwShown = false;
@@ -297,8 +300,56 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
   // Track choice for this file: off, a preferred language, or mpv's own.
   setAsync(d_->mpv, "slang", extra.subtitleLanguage);
   setAsync(d_->mpv, "sid", extra.subtitlesOff ? "no" : "auto");
-  const char* cmd[] = {"loadfile", url.c_str(), nullptr};
-  mpv_command_async(d_->mpv, 0, cmd);
+  if (extra.live) {
+    // Options for this file only, given with loadfile so they end with it.
+    // The SDP names RTP over UDP, which lavf refuses unless allowed. No
+    // cache and no probing; the decoder hands out each picture at once
+    // (low_delay: a mirror stream has no reordered pictures); pictures show
+    // as soon as they are decoded. The sound buffer is what the picture
+    // ends up waiting for, so it is short (docs/architecture.md, AirPlay).
+    char audioBuffer[32];
+    std::snprintf(audioBuffer, sizeof audioBuffer, "%.3f", extra.liveAudioBuffer);
+    std::vector<std::pair<std::string, std::string>> opts = {
+        {"cache", "no"},
+        {"cache-pause", "no"},
+        {"demuxer-lavf-o", "protocol_whitelist=[file,udp,rtp],fflags=+nobuffer,reorder_queue_size=0,buffer_size=4194304"},
+        {"demuxer-lavf-probe-info", "nostreams"},
+        {"demuxer-lavf-analyzeduration", "0.1"},
+        {"stream-buffer-size", "4k"},
+        {"vd-lavc-o", "flags=+low_delay"},
+        {"vd-lavc-threads", "1"},
+        {"untimed", "yes"},
+        {"video-sync", "desync"},
+        {"framedrop", "no"},
+        {"interpolation", "no"},
+        {"video-latency-hacks", "yes"},
+        {"audio-buffer", audioBuffer},
+    };
+    std::vector<mpv_node> values(opts.size());
+    std::vector<char*> keys(opts.size());
+    for (size_t i = 0; i < opts.size(); ++i) {
+      keys[i] = const_cast<char*>(opts[i].first.c_str());
+      values[i].format = MPV_FORMAT_STRING;
+      values[i].u.string = const_cast<char*>(opts[i].second.c_str());
+    }
+    mpv_node_list optList{int(values.size()), values.data(), keys.data()};
+    const char* argKeys[] = {"name", "url", "flags", "options"};
+    mpv_node args[4];
+    args[0].format = args[1].format = args[2].format = MPV_FORMAT_STRING;
+    args[0].u.string = const_cast<char*>("loadfile");
+    args[1].u.string = const_cast<char*>(url.c_str());
+    args[2].u.string = const_cast<char*>("replace");
+    args[3].format = MPV_FORMAT_NODE_MAP;
+    args[3].u.list = &optList;
+    mpv_node_list argList{4, args, const_cast<char**>(argKeys)};
+    mpv_node cmdNode;
+    cmdNode.format = MPV_FORMAT_NODE_MAP;
+    cmdNode.u.list = &argList;
+    if (mpv_command_node_async(d_->mpv, 0, &cmdNode) < 0) LOGW("mpv rejected the live stream");
+  } else {
+    const char* cmd[] = {"loadfile", url.c_str(), nullptr};
+    mpv_command_async(d_->mpv, 0, cmd);
+  }
   d_->state = {};
 }
 
@@ -565,7 +616,7 @@ bool MpvBackend::frameReady() {
   }
   if (!d_->frameReady) return false;
   d_->drawnLate = 0;
-  if (!d_->opts.timed || d_->displayNs == 0 || d_->periodNs <= 0) return true;
+  if (!d_->opts.timed || d_->live || d_->displayNs == 0 || d_->periodNs <= 0) return true;
   mpv_render_frame_info info{};
   if (mpv_render_context_get_info(d_->render, {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info}) < 0) return true;
   if (!(info.flags & MPV_RENDER_FRAME_INFO_PRESENT) || (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) ||

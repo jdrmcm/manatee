@@ -131,6 +131,19 @@ class BrowserHost {
   };
   virtual JellyfinCast jellyfinCast() const { return {}; }
   virtual void setJellyfinCasting(bool on) {}
+
+  // AirPlay from an iPhone or iPad (media/airplay.h). Its changes also move
+  // castVersion().
+  struct AirplayStatus {
+    bool available = false;  // this run can receive (not offline)
+    bool allowed = false;    // Settings, AirPlay
+    bool installed = false;  // UxPlay was found
+    bool running = false;
+    bool mirroring = false;
+    std::string error;
+  };
+  virtual AirplayStatus airplayStatus() const { return {}; }
+  virtual void setAirplay(bool on) {}
 };
 
 class Browser;

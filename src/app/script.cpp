@@ -38,7 +38,8 @@ bool ScriptRunner::parse(const std::string& text) {
 double ScriptRunner::timeout(double now) const {
   if (!active()) return 1e9;
   if (moving_ || waitingLoad_ || sampling_ || waitingIdle_) return 0.01;
-  if (waitingDownloads_ || waitingTools_ || waitingCast_ != -100 || !waitingJf_.empty()) return 0.1;
+  if (waitingDownloads_ || waitingTools_ || waitingCast_ != -100 || !waitingJf_.empty() || !waitingAirplay_.empty())
+    return 0.1;
   return std::max(0.0, waitUntil_ - now);
 }
 
@@ -128,8 +129,16 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
+  if (!waitingAirplay_.empty()) {
+    if (app.scriptAirplayIs(waitingAirplay_) || now >= airplayDeadline_) {
+      if (now >= airplayDeadline_) LOGW("script: wait-airplay timed out");
+      waitingAirplay_.clear();
+    } else {
+      return;
+    }
+  }
   while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_ &&
-         !waitingTools_ && waitingCast_ == -100 && waitingJf_.empty()) {
+         !waitingTools_ && waitingCast_ == -100 && waitingJf_.empty() && waitingAirplay_.empty()) {
     const Cmd& c = cmds_[pc_++];
     auto f = [&](size_t i, float def = 0) { return i < c.args.size() ? std::stof(c.args[i]) : def; };
     if (c.op == "wait") {
@@ -300,6 +309,35 @@ void ScriptRunner::step(double now, ScriptHost& host) {
         if (!res.ok()) LOGW("script: jf-remote answered %d", res.status);
       } else {
         LOGW("script: jf-remote needs a Jellyfin session");
+      }
+    } else if (c.op == "airplay") {
+      std::printf("%s\n", app.scriptAirplayLine().c_str());
+      std::fflush(stdout);
+    } else if (c.op == "airplay-allow") {
+      app.setAirplay(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "wait-airplay") {
+      // off, running, stopped, ready, mirroring or viewing.
+      waitingAirplay_ = c.args.empty() ? "viewing" : c.args[0];
+      airplayDeadline_ = now + f(1, 60);
+    } else if (c.op == "airplay-remote") {
+      // An order for the fake phone (tools/fake_airplay.py): name, then
+      // key=value pairs.
+      const char* base = std::getenv("MATINEE_AIRPLAY_FAKE_URL");
+      if (base && *base && !c.args.empty()) {
+        nlohmann::json j = {{"name", c.args[0]}, {"args", nlohmann::json::object()}};
+        for (size_t i = 1; i < c.args.size(); ++i) {
+          size_t eq = c.args[i].find('=');
+          if (eq != std::string::npos) j["args"][c.args[i].substr(0, eq)] = c.args[i].substr(eq + 1);
+        }
+        net::Request r;
+        r.method = "POST";
+        r.url = std::string(base) + "/fake/remote";
+        r.headers = {"Content-Type: application/json"};
+        r.body = j.dump();
+        net::Response res = app.transport().send(r);
+        if (!res.ok()) LOGW("script: airplay-remote answered %d", res.status);
+      } else {
+        LOGW("script: airplay-remote needs MATINEE_AIRPLAY_FAKE_URL");
       }
     } else if (c.op == "youtube-sign-in") {
       if (app.browser()) app.browser()->openYoutubeSignIn();

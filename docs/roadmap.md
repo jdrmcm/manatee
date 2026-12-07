@@ -39,6 +39,12 @@ These exist but have not been proven on real hardware or servers.
   only met `tools/fake_jellyfin.py`. Check the Jellyfin iPhone app's
   "Play on" list, a film and a two-episode queue from it, pause, seek,
   tracks, volume, next and stop, and that the remote's position follows.
+- AirPlay screen mirroring on the Frame with an iPhone (steam-frame-deploy.md,
+  Checks that need a person in the headset). The aarch64 UxPlay and its
+  GStreamer plugins have not run on the headset; on this PC the real UxPlay
+  registers on the network and a stand-in phone plays through the relay
+  with 40 to 60 ms added, but no phone has mirrored yet. AirPlay stays off
+  by default until then.
 - Background downloads on the Frame: the systemd unit, a close from Steam
   (does it send a signal?), the charger supply's name in sysfs, and
   whether the sleep lock holds against Steam's own suspend.
@@ -73,22 +79,18 @@ These exist but have not been proven on real hardware or servers.
   moving queue entries (the server sends no message for that; it would
   mean reading the session's queue back), a now-playing picture for
   songs instead of a dark screen, and playback speed.
-- AirPlay from an iPhone: screen mirroring first, then sending video from
-  apps such as Infuse. The phone's screen shows on matinee's screen, with
-  the same placement, curve, environments and Pinned mode as any video.
-  - UxPlay is an open AirPlay receiver that mirrors well. It is GPL-3 and
-    matinee is MIT, so it runs as a separate program that hands decoded
-    frames and sound to matinee, not as code built into it.
-  - Mirroring sends H.264 (H.265 on newer phones) and AAC, which the Frame
-    decodes in hardware. Expect some delay: fine for video, poor for games.
-  - Sending a video from an app (the phone passes a URL and steps aside)
-    is less well supported in open receivers than mirroring. The phone can
-    sleep during it and the picture is the original file, not a capture of
-    a screen.
-  - Apps with DRM (Netflix, Disney+, Apple TV) show black when mirrored.
-  - The phone and the Frame must be on the same network, and the Frame must
-    announce itself over Bonjour (Avahi on SteamOS).
-  - A portrait phone screen needs its own screen shape, or pillarboxing.
+- AirPlay, beyond screen mirroring (architecture.md, AirPlay):
+  - Video sent from apps (Infuse, Photos: the phone passes a URL and steps
+    aside, so it can sleep and the picture is the original file). UxPlay
+    takes such URLs only from the YouTube app (`-hls`), plays them in its
+    own GStreamer player and keeps the address to itself. Playing them in
+    mpv, with seek and pause sent back to the phone, would need a change to
+    UxPlay (it is GPL-3, so a patch would ship as its own source) or
+    another receiver. YouTube already casts with Link with TV code.
+  - Sound only (matinee as an AirPlay speaker): the sound already reaches
+    the relay; a player with a dark screen or the cover art would show it.
+  - H.265 and 4K mirroring (`-h265`), once H.264 is checked on the Frame.
+  - A PIN for new phones, and a list of allowed ones (`-pin`, `-allow`).
 
 ## YouTube
 

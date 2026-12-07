@@ -10,6 +10,11 @@
 #                             rebuilt with patches/ffmpeg (V4L2 decoding)
 #                             and libmatinee_q10c (10-bit decoding)
 #   dist-aarch64/matinee.sh   runs it with those libraries
+#   dist-aarch64/libexec/uxplay  UxPlay, the AirPlay receiver (GPL-3, run
+#                             as a separate program), built from its
+#                             release; with BUNDLE=1 its libraries and the
+#                             GStreamer plugins it uses go to lib/ and
+#                             lib/gstreamer-1.0/
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 docker build -q -t matinee-aarch64 "$here/tools/aarch64" >/dev/null
@@ -24,6 +29,28 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -v "$here:/s
   cp -rp assets/. dist-aarch64/share/matinee/
   mkdir -p dist-aarch64/share/matinee/licenses
   cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/matinee/licenses/
+  # UxPlay from its release, unchanged (NOTICE says where its source is).
+  uxv=1.73.7
+  uxsum=65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f
+  ux=build-aarch64/uxplay-$uxv
+  if [ ! -f "$ux/build/uxplay" ]; then
+    rm -rf "$ux" && mkdir -p "$ux"
+    curl -sSfL -o "$ux.tar.gz" "https://github.com/FDH2/UxPlay/archive/refs/tags/v$uxv.tar.gz"
+    echo "$uxsum  $ux.tar.gz" | sha256sum -c --quiet
+    tar -xzf "$ux.tar.gz" -C "$ux" --strip-components=1
+    # UxPlay finds OpenSSL and others with find_library: look in the Debian
+    # multiarch folders too.
+    printf "%s\n" "include(/opt/aarch64-toolchain.cmake)" "set(CMAKE_FIND_ROOT_PATH / /usr/aarch64-linux-gnu)" \
+      "set(CMAKE_LIBRARY_ARCHITECTURE aarch64-linux-gnu)" >"$ux/toolchain.cmake"
+    (cmake -S "$ux" -B "$ux/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE="$PWD/$ux/toolchain.cmake" -DNO_X11_DEPS=ON \
+      -DDBUS_LIBRARY=/usr/lib/aarch64-linux-gnu/libdbus-1.so.3 &&
+      ninja -C "$ux/build") >"$ux.log" 2>&1 || { tail -20 "$ux.log"; exit 1; }
+  fi
+  mkdir -p dist-aarch64/libexec
+  aarch64-linux-gnu-strip -o dist-aarch64/libexec/uxplay "$ux/build/uxplay"
+  cp -p "$ux/LICENSE" dist-aarch64/share/matinee/licenses/LICENSE-UXPLAY
+  cp -p "$ux/lib/llhttp/LICENSE-MIT" dist-aarch64/share/matinee/licenses/LICENSE-UXPLAY-LLHTTP
   cat > dist-aarch64/matinee.sh <<"SH"
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -37,7 +64,14 @@ SH
     # older second copy of those on LD_LIBRARY_PATH breaks it (SteamOS Mesa
     # needs wl_fixes_interface, which Debian 13 libwayland-client lacks).
     skip="^(libc|libm|libdl|librt|libpthread|libresolv|ld-linux-aarch64|libEGL|libGL|libGLX|libGLdispatch|libGLESv2|libgbm|libdrm|libvulkan|libva|libva-drm|libva-x11|libva-wayland|libvdpau|libstdc\+\+|libgcc_s|libwayland-[a-z]*|libX11|libX11-xcb|libXau|libXdmcp|libXext|libXxf86vm|libxcb|libxcb-[a-z0-9]*|libxshmfence|libexpat|libffi|libz|libzstd|libdbus-1|libsystemd|libudev|libcap|libsensors)\.so"
-    todo="dist-aarch64/bin/matinee"
+    # The GStreamer plugins UxPlay uses with -vrtp and -artp (and the ones
+    # it checks for at start), from Debian, never those on the headset.
+    gst=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+    mkdir -p dist-aarch64/lib/gstreamer-1.0
+    for p in coreelements app audioconvert audioresample volume playback autodetect rtp udp videoparsersbad libav; do
+      aarch64-linux-gnu-strip --strip-unneeded -o "dist-aarch64/lib/gstreamer-1.0/libgst$p.so" "$gst/libgst$p.so"
+    done
+    todo="dist-aarch64/bin/matinee dist-aarch64/libexec/uxplay $(ls dist-aarch64/lib/gstreamer-1.0/*.so)"
     while [ -n "$todo" ]; do
       next=""
       for f in $todo; do
@@ -76,4 +110,5 @@ SH
     echo "libavcodec: FFmpeg $ver with $(ls patches/ffmpeg | wc -l) patches"
   fi
   file dist-aarch64/bin/matinee
+  file dist-aarch64/libexec/uxplay
   echo "libraries bundled: $(ls dist-aarch64/lib | wc -l), $(du -sh dist-aarch64 | cut -f1) in all"'

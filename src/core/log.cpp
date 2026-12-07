@@ -65,6 +65,7 @@ namespace {
 
 std::mutex g_mu;
 FILE* g_file = nullptr;
+std::string g_dir;
 long g_fileBytes = 0;
 constexpr long kFileCap = 8L << 20;
 FILE* g_frames = nullptr;
@@ -94,6 +95,31 @@ void openLogFile(const std::string& dir, const char* name) {
   std::lock_guard<std::mutex> lock(g_mu);
   if (g_file) return;
   g_file = openIn(dir, name, 4);
+  if (g_file) g_dir = dir;
+}
+
+std::string logDir() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  return g_dir;
+}
+
+SideLog::~SideLog() {
+  if (file_) std::fclose(file_);
+}
+
+bool SideLog::open(const std::string& dir, const char* name) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (file_) return true;
+  file_ = openIn(dir, name, 4);
+  return file_ != nullptr;
+}
+
+void SideLog::line(const std::string& text) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (!file_ || bytes_ >= kFileCap) return;
+  int w = std::fprintf(file_, "%9.3f %s\n", uptimeMs() / 1000.0, text.c_str());
+  if (w > 0) bytes_ += w;
+  if (bytes_ >= kFileCap) std::fputs("log full\n", file_);
 }
 
 void openFrameLog(const std::string& dir) {
