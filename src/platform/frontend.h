@@ -17,6 +17,9 @@ struct FrontendOptions {
   bool noPassthrough = false;  // desktop: act as a runtime without passthrough
 };
 
+// SIGTERM, SIGINT or SIGHUP arrived: quit as if asked to.
+bool quitSignalled();
+
 int runDesktop(const FrontendOptions& opts);  // window, or offscreen when headless
 int runXr(const FrontendOptions& opts);
 

@@ -90,10 +90,10 @@ FILE* openIn(const std::string& dir, const char* name, int keep) {
 
 }  // namespace
 
-void openLogFile(const std::string& dir) {
+void openLogFile(const std::string& dir, const char* name) {
   std::lock_guard<std::mutex> lock(g_mu);
   if (g_file) return;
-  g_file = openIn(dir, "matinee", 4);
+  g_file = openIn(dir, name, 4);
 }
 
 void openFrameLog(const std::string& dir) {

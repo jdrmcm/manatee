@@ -483,7 +483,7 @@ for any one show.
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
 | Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find; YouTube, which needs no server), then a Quick Connect code and polling |
-| Downloads | `downloads_screen.cpp` | storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season, a YouTube video its page |
+| Downloads | `downloads_screen.cpp` | by the title, how many finished in the background since the app last ran; storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season, a YouTube video its page |
 | YouTube | `youtube_screen.cpp` | bar (search, YouTube, Paste URL, Downloads, Jellyfin when signed out, Settings), a notice while yt-dlp or Deno is missing, hero over the video's picture, rows: Continue watching, Downloaded, Watched, Channels; offline ("Downloads only"): Continue watching, Recently added, a row per channel |
 | YouTube search | `youtube_search_screen.cpp` | the search page's keyboard and field, videos and channels as a two-column grid of video cards, more as it scrolls; offline it searches the downloads |
 | Video | `youtube_video_screen.cpp` | the video's picture behind, title, channel picture, name and subscribers, views, date, length, description, Play or Resume (progress), Start over, Download (a size list, then the download state), Channel, Comments with the count (offline: only when kept with the download), why Play failed with Get or Update yt-dlp, related videos (offline: the channel's other downloads) |
@@ -493,7 +493,7 @@ for any one show.
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
 | Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
-| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). A section for the YouTube downloader goes under Playback |
+| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). YouTube: yt-dlp and Deno versions and Update. Downloads: After closing, Off, On, or Finish on charger (the two settings `downloads.background` and `downloads.charger`) |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state (YouTube pages use a video card: a 16:9 picture with its length in
@@ -737,6 +737,7 @@ the time bubble only.
 | `media/offline_store.*` | typed access to the offline tables |
 | `media/sync.*` | local progress (`LocalStates`) and the conflict rule (`planSync`) |
 | `media/volumes.*` | internal storage and mounted cards |
+| `media/background.*` | downloads after the app closes: the queue lock, the download service, its systemd unit, charger detection |
 | `browse/downloads_screen.cpp` | the downloads view |
 
 The browse screens are shared: a page does not know whether the server or
@@ -807,10 +808,82 @@ Jellyfin). Downloads and the YouTube tab work either way.
   part file and marks the download failed with "Disk full". A FAT32 card
   refuses files over 4 GB up front.
 - Pause cancels the transfer and keeps the part file. Quitting does the
-  same but leaves the row queued, so it resumes on the next start.
+  same but leaves the row queued, so it resumes on the next start, or in
+  the download service (below).
   Removing a running download cancels it and deletes its folder.
 - Progress reaches the UI as a version number (`downloadsVersion()`) and
   at most two main-loop wakeups a second.
+
+### Background downloads
+
+With the setting on (Settings, Downloads, After closing), downloads go on
+after the app closes. `matinee --download-service` runs the same
+`LibraryRepository` with its `DownloadManager`, yt-dlp source and progress
+sync, and nothing else: no window, GPU, OpenXR or mpv. It is part of
+`main.cpp`, so the headset build (no desktop front end) has it. It opens
+the same settings, store and volumes as the app (`--config-dir`,
+`--cache-dir` and `--dev-session` work the same), picks the store the app
+would (the session's library, else `library.key`, else `local`), and signs
+in with the saved session. Rules are the app's: two transfers at once,
+yt-dlp one at a time, resume from the synced length, retries.
+
+One process owns the queue. The app and the service both hold an `flock`
+on `<data>/downloads.lock` while they run, and the holder writes its
+process id into it. Starting, the app tries the lock; if a process whose
+command line has `--download-service` holds it, the app sends it SIGTERM
+and waits up to 8 s, then SIGKILL and 2 s more. The service reads the
+signal through a `signalfd`, cancels its transfers (part files and the
+synced length stay; yt-dlp keeps its `.part` files), releases the lock
+and exits; the app then opens the queue and carries on. A handover takes
+20 to 50 ms. Another app holding the lock is left alone. The kernel drops
+an `flock` when its process dies, so a crash leaves no stale lock, and the
+id in the file is only used while the lock is held.
+
+When the app ends cleanly (quit, SIGTERM, SIGINT or SIGHUP, which `main`
+turns into a quit) and owned the lock, `main` releases it and, unless the
+run was `--offline`, looks in the store: with rows queued or downloading
+and the setting on, it notes the time in `downloads.background_since` and
+starts the service:
+
+- With the default folders, through systemd: it writes
+  `~/.config/systemd/user/matinee-downloads.service` (when missing or
+  different; then `systemctl --user daemon-reload`) with `ExecStart`
+  pointing at `matinee.sh` beside `bin/` (so `LD_LIBRARY_PATH` is right),
+  else the program itself, and runs `systemctl --user start --no-block`.
+  `tools/deploy-frame.sh` writes the same unit. The unit has no
+  `[Install]` section: nothing starts it but the app. It runs at `Nice=10`
+  with low IO priority.
+- Otherwise, or when systemctl fails, as a process of its own in a new
+  session (`posix_spawn` with `POSIX_SPAWN_SETSID`), with the same folder
+  options.
+
+The service waits up to 15 s for the lock (the app may still be closing)
+and up to 30 s for a network route, then exits if either is missing or
+nothing is queued. Running, it sleeps in `poll()` on the main queue's
+eventfd and the signal fd with a 5 s timeout for its checks; it exits when
+nothing is queued or downloading, when no route has existed for 60 s, or
+when nothing has moved for 3 minutes (server away, retries far apart).
+Before exiting after a finished queue it lets a sync pass end. It logs to
+`downloads.log` next to the app's log, kept the same way.
+
+Finish on the charger (`downloads.charger`): while the headset charges,
+the service runs `systemd-inhibit --what=sleep --mode=block ... cat` with
+`cat` reading a pipe the service holds, and closes the pipe to release
+it: when the queue is done, when the charger goes, or when the service
+dies. Charging means a `Mains`, `USB` or `Wireless` supply in
+`/sys/class/power_supply` with `online` 1, or a `Battery` that is
+`Charging`, `Full` or `Not charging`; supplies with `scope` `Device`
+(controllers) do not count. `MATINEE_POWER_SUPPLY` points at a fake
+folder for tests.
+
+The next app run reads `downloads.background_since` and sets it to 0; the
+Downloads tab counts rows completed since that time ("2 finished while
+matinee was closed") until the page closes.
+
+Gaps: a process killed with SIGKILL (or the runtime tearing it down without
+a signal) does not start the service; the queue waits for the next run. The
+service does not run while the headset sleeps; downloads resume when it
+wakes. There is no watchdog.
 
 ### Volumes
 
@@ -1357,6 +1430,7 @@ Presenting frames in XR).
 ## Logs
 
 Every run writes its log to `$XDG_STATE_HOME/matinee/matinee.log`
+(the download service to `downloads.log` beside it)
 (`~/.local/state/matinee/`; `<config-dir>/logs` with `--config-dir`), at
 info level, also when started from the Steam bar where stderr goes to the
 journal. The last four runs stay as `matinee.1.log` to `matinee.4.log`; a
@@ -1392,7 +1466,12 @@ its decoder and surfaces are destroyed with the session and instance, and
 the front end tries again every second. The new app opens the same item
 paused at that position. The desktop maps window focus to Visible and
 minimising to Hidden; `session lost` in a script runs the same teardown and
-restart.
+restart. The download queue lock is held by `main`, outside the app, so a
+restart keeps it.
+
+SIGTERM, SIGINT and SIGHUP end the run like a quit (both front ends check
+`quitSignalled()`), so a close from Steam that sends a signal still saves
+and hands the queue to the download service.
 
 ## Text in other scripts
 

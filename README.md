@@ -50,9 +50,11 @@ in use; it also holds the accent color, screen placement and each
 library's default languages.
 
 Paste media URL on the Downloads tab plays or downloads a video by its address.
+Downloads carry on after matinee closes, in `matinee --download-service`
+(Settings, Downloads turns it off).
 
 The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
-are kept).
+are kept), the download service's to `downloads.log` beside it.
 
 Desktop controls: the mouse is the controller ray (left click selects,
 left drag scrolls the library like a finger, left drag on the picture

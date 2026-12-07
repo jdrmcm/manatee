@@ -71,6 +71,15 @@ Debian libraries load fine next to SteamOS glibc 2.43.
    Steam menu's bottom bar. `LAUNCHER=0` leaves the launcher alone (test
    copies in another `FRAME_DIR`).
 
+   With the launcher it also writes the systemd user unit for background
+   downloads, `~/.config/systemd/user/matinee-downloads.service`
+   (`ExecStart="<app>/matinee.sh" --download-service`), and runs
+   `systemctl --user daemon-reload`. The app writes the same unit itself
+   when it is missing or points elsewhere. Home is on a persistent
+   partition on SteamOS, so the unit survives updates. The service logs
+   to `~/.local/state/matinee/downloads.log`;
+   `systemctl --user status matinee-downloads` shows whether it runs.
+
 2. Copy a development session if wanted:
    `~/.config/matinee/dev-session.json` (mode 0600).
 3. Launch from the SSH shell, logging to a file. No extra environment is
@@ -427,3 +436,19 @@ gives the old release for comparison.
    playback pauses, the controls show, the position is where it was. The log
    shows the state changes.
 6. **Theater.** Pick Theater and say whether it holds the frame rate.
+7. **Background downloads.** Queue a long download, quit from the system
+   menu: `systemctl --user status matinee-downloads` is active and
+   `downloads.log` shows progress. Close matinee from Steam instead of
+   quitting and check the same (if Steam kills it without a signal, the
+   matinee log ends without `downloads: ... left for the background
+   service`, and nothing starts). Start matinee mid-download: the log
+   says `taken over from the background service`, and the download
+   carries on. Leave it to finish: the Downloads tab says how many
+   finished while closed.
+8. **Finish on the charger.** Set it, queue a long download, plug in and
+   quit: `systemd-inhibit --list` shows matinee and `downloads.log` says
+   `on the charger, sleep held off`. Check that the headset stays awake
+   when put down or when its sleep button is pressed (Steam may suspend
+   another way that ignores the lock), that unplugging releases it within
+   5 s, and which file under `/sys/class/power_supply` reports the
+   charger (`grep . /sys/class/power_supply/*/{type,online,status,scope}`).

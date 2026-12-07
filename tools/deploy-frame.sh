@@ -1,7 +1,8 @@
 #!/bin/sh
 # Copies dist-aarch64/ to a headset over SSH. Only changed files go over.
 # Also installs the launcher (a desktop entry and icons) so the app shows in
-# the Steam menu's bottom bar.
+# the Steam menu's bottom bar, and the systemd user unit for background
+# downloads (the app writes the same unit itself if it is missing).
 #   FRAME_HOST       user@host of the headset (required)
 #   FRAME_SSH_OPTS   extra ssh options, for example "-i KEY -o IdentitiesOnly=yes"
 #   FRAME_DIR        where it goes on the headset (default matinee/app)
@@ -37,5 +38,14 @@ if [ "${LAUNCHER:-1}" = 1 ]; then
     # does it).
     touch \"\$data/icons/hicolor\"
     echo \"launcher: \$data/applications/matinee.desktop\"
+    # The same text as media::background::unitText, so the app leaves it.
+    units=\${XDG_CONFIG_HOME:-\$HOME/.config}/systemd/user
+    mkdir -p \"\$units\"
+    printf '%s\\n' '# Written by matinee: downloads that carry on after the app closes.' '[Unit]' \\
+      'Description=matinee background downloads' '' '[Service]' 'Type=exec' \\
+      \"ExecStart=\\\"\$app/matinee.sh\\\" --download-service\" 'Nice=10' 'IOSchedulingClass=best-effort' \\
+      'IOSchedulingPriority=7' 'TimeoutStopSec=20' >\"\$units/matinee-downloads.service\"
+    systemctl --user daemon-reload || true
+    echo \"unit: \$units/matinee-downloads.service\"
   " <"$here/tools/matinee.desktop.in"
 fi

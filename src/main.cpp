@@ -1,3 +1,6 @@
+#include <signal.h>
+
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,9 +11,14 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "media/background.h"
 #include "platform/frontend.h"
 
 namespace {
+
+std::atomic<bool> g_quitSignal{false};
+
+void onQuitSignal(int) { g_quitSignal = true; }
 
 void usage() {
   std::puts(
@@ -35,6 +43,8 @@ void usage() {
       "  --dev-session [P]  sign in with a development session file\n"
       "                     (default $XDG_CONFIG_HOME/matinee/dev-session.json)\n"
       "  --offline          no network at all: downloads only\n"
+      "  --download-service download what is queued with no window, then exit\n"
+      "                     (started by the app when it closes)\n"
       "  --no-passthrough   desktop: act as a headset without passthrough\n"
       "  --mpv K=V,K=V      extra mpv options\n"
       "  --verbose          debug logging\n"
@@ -53,9 +63,14 @@ bool envFlag(const char* name) {
 
 }  // namespace
 
+namespace mt {
+bool quitSignalled() { return g_quitSignal; }
+}  // namespace mt
+
 int main(int argc, char** argv) {
   mt::FrontendOptions o;
   enum { Desktop, Xr } mode = Desktop;
+  bool service = false;
   o.headless = envFlag("MATINEE_HEADLESS");
   o.app.video.mute = envFlag("MATINEE_MUTE");
   if (const char* s = std::getenv("MATINEE_SCRIPT")) o.script = s;
@@ -114,6 +129,8 @@ int main(int argc, char** argv) {
         o.app.devSession = defaultDevSession();
     } else if (a == "--offline") {
       o.app.offline = true;
+    } else if (a == "--download-service") {
+      service = true;
     } else if (a == "--no-passthrough") {
       o.noPassthrough = true;
     } else if (a == "--mpv") {
@@ -128,6 +145,9 @@ int main(int argc, char** argv) {
       o.app.media = a;
     }
   }
+  namespace bg = mt::media::background;
+  bg::LaunchOptions launch{o.app.configDir, o.app.cacheDir, o.app.devSession};
+  if (service) return bg::runService(launch);
   {
     // The log file, and the frame log when MATINEE_FRAMELOG or
     // debug.framelog in the settings file asks for it.
@@ -140,18 +160,35 @@ int main(int argc, char** argv) {
       LOGI("frame log on: %s/frames.log", dir.c_str());
     }
   }
+  // The download queue belongs to this run; a background service that
+  // holds it stops first (media/background.h).
+  bg::QueueLock lock(bg::dirsFor(o.app.configDir, o.app.cacheDir).data + "/downloads.lock");
+  bool owner = lock.takeOver() == bg::QueueLock::Take::Taken;
+  // SIGTERM, SIGINT or SIGHUP ends the run the same way as quitting.
+  struct sigaction sa {};
+  sa.sa_handler = onQuitSignal;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGTERM, &sa, nullptr);
+  sigaction(SIGINT, &sa, nullptr);
+  sigaction(SIGHUP, &sa, nullptr);
+
+  int rc = 1;
   if (mode == Xr) {
 #if MATINEE_HAS_XR
-    return mt::runXr(o);
+    rc = mt::runXr(o);
 #else
     std::fprintf(stderr, "built without OpenXR\n");
-    return 1;
+#endif
+  } else {
+#if MATINEE_HAS_DESKTOP
+    rc = mt::runDesktop(o);
+#else
+    std::fprintf(stderr, "built without the desktop front end\n");
 #endif
   }
-#if MATINEE_HAS_DESKTOP
-  return mt::runDesktop(o);
-#else
-  std::fprintf(stderr, "built without the desktop front end\n");
-  return 1;
-#endif
+  if (owner) {
+    lock.release();
+    if (!o.app.offline) bg::handOver(launch);
+  }
+  return rc;
 }

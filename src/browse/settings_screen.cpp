@@ -1,6 +1,7 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt,
-// environment), the server (addresses, Seerr, sign out) and playback (each
-// library's default audio and subtitles). Two columns, so it all fits on one page.
+// environment), the server (addresses, Seerr, sign out), playback (each
+// library's default audio and subtitles), yt-dlp, and downloads after the
+// app closes. Two columns, so it all fits on one page.
 // Everything here is also reachable where it is used (the quick bar, a
 // library's page); this is the place to find it all at once.
 #include <cmath>
@@ -124,6 +125,7 @@ class SettingsScreen : public Screen {
     buildServer(right);
     buildPlayback(right);
     buildYoutube(right);
+    buildDownloads(right);
 
     prefsShown_ = b_.host().prefsVersion();
     addressesShown_ = b_.host().addressesVersion();
@@ -256,6 +258,26 @@ class SettingsScreen : public Screen {
     envs_[2] = choice(r, Icon::None, "Passthrough", [this] { b_.host().setEnvironment(Environment::Passthrough); });
   }
 
+  // Downloads after the app closes (media/background.h): off, on, or on
+  // and keeping the headset awake on the charger until they are done. One
+  // row for both settings, so the page still fits.
+  void buildDownloads(Node* col) {
+    heading(col, "Downloads");
+    Node* r = row(col, "After closing");
+    bgOff_ = choice(r, Icon::None, "Off", [this] {
+      b_.host().setBackgroundDownloads(false);
+      b_.host().setFinishOnCharger(false);
+    });
+    bgOn_ = choice(r, Icon::Download, "On", [this] {
+      b_.host().setBackgroundDownloads(true);
+      b_.host().setFinishOnCharger(false);
+    });
+    bgCharger_ = choice(r, Icon::None, "Finish on charger", [this] {
+      b_.host().setBackgroundDownloads(true);
+      b_.host().setFinishOnCharger(true);
+    });
+  }
+
   void buildServer(Node* col) {
     heading(col, "Server");
     auto server = [&](const char* name, StateLine*& state, Label*& address, ActionButton*& button,
@@ -383,6 +405,9 @@ class SettingsScreen : public Screen {
     tiltOn_->setSelected(p.rayTilt);
     Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
     for (int i = 0; i < 3; ++i) envs_[i]->setSelected(p.environment == envs[i]);
+    bgOff_->setSelected(!p.backgroundDownloads);
+    bgOn_->setSelected(p.backgroundDownloads && !p.finishOnCharger);
+    bgCharger_->setSelected(p.backgroundDownloads && p.finishOnCharger);
     if (envs_[2]->enabled != p.passthroughAvailable) {
       envs_[2]->enabled = p.passthroughAvailable;
       envs_[2]->invalidate();
@@ -550,6 +575,7 @@ class SettingsScreen : public Screen {
   ActionButton *planeOff_ = nullptr, *planeOn_ = nullptr;
   ActionButton *tiltOff_ = nullptr, *tiltOn_ = nullptr;
   ActionButton* envs_[3] = {};
+  ActionButton *bgOff_ = nullptr, *bgOn_ = nullptr, *bgCharger_ = nullptr;
   Label* placementNote_ = nullptr;
   StateLine *jfState_ = nullptr, *seerrState_ = nullptr;
   Label *jfAddress_ = nullptr, *seerrAddress_ = nullptr, *account_ = nullptr;

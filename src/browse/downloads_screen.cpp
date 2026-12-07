@@ -2,7 +2,9 @@
 // how much room it takes. The storage bar shows downloads, other files and
 // free space on the chosen volume; the location button picks another one
 // (internal storage or a card). Downloaded movies and shows are listed by
-// size, biggest first; a show opens its own list by season. Removing takes
+// size, biggest first; a show opens its own list by season. A line by the
+// title counts what finished in the background since the app last ran
+// (media/background.h). Removing takes
 // a second press on the same button, so the stick can always reach it and
 // nothing opens over the page.
 #include <algorithm>
@@ -195,6 +197,12 @@ class DownloadsScreen : public Screen {
     count_ = head->add<Label>("", look::kMeta, FontWeight::Medium);
     count_->color = theme().textDim;
     count_->padding = Insets{0, 10, 0, 0};
+    if (!scoped_) {
+      background_ = head->add<Label>("", look::kMeta, FontWeight::Medium);
+      background_->accentColor = true;
+      background_->padding = Insets{0, 10, 0, 0};
+      background_->setVisible(false);
+    }
 
     if (!scoped_) {
       Node* storage = page_->add<Node>();
@@ -243,6 +251,10 @@ class DownloadsScreen : public Screen {
   }
 
   Node* focusRoot() override { return scrim_ ? scrim_ : root_; }
+
+  ~DownloadsScreen() override {
+    if (backgroundShown_ > 0) b_.host().backgroundSeen();
+  }
 
   bool back() override {
     if (scrim_) {
@@ -386,6 +398,16 @@ class DownloadsScreen : public Screen {
     count_->setText(join({stored ? std::to_string(stored) + " downloaded" : "",
                           queued ? std::to_string(queued) + " in queue" : "",
                           totalBytes > 0 ? bytesText(totalBytes) : ""}));
+    if (background_) {
+      int64_t since = b_.host().backgroundSince();
+      int n = 0;
+      if (since > 0)
+        for (auto& e : entries_) n += e.state == DownloadState::Done && e.completed >= since ? 1 : 0;
+      if (n > 0) backgroundShown_ = n;
+      background_->setText(n == 1 ? "1 finished while matinee was closed"
+                                  : std::to_string(n) + " finished while matinee was closed");
+      background_->setVisible(n > 0);
+    }
 
     if (!scoped_) {
       const media::Volume& v = storage_.current;
@@ -674,6 +696,8 @@ class DownloadsScreen : public Screen {
   bool scoped_ = false;
   ScrollList* page_ = nullptr;
   Label *count_ = nullptr, *storageText_ = nullptr, *empty_ = nullptr;
+  Label* background_ = nullptr;  // finished in the background
+  int backgroundShown_ = 0;
   StorageBar* bar_ = nullptr;
   ActionButton *location_ = nullptr, *pauseAll_ = nullptr, *removeWatched_ = nullptr, *pasteUrl_ = nullptr;
   Node* list_ = nullptr;

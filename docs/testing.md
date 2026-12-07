@@ -47,8 +47,15 @@ list, a download's total from the chosen formats and one count across
 its two files, the total shown while a yt-dlp download runs, yt-dlp
 downloads one at a time with the pause between, and the YouTube
 repository against a fake InnerTube, online and offline, with comments
-kept with a download and read back offline. They run in about 0.5 s and need no GPU or
-network.
+kept with a download and read back offline. Background downloads: the
+settings and their defaults, the folders and store the service picks,
+queued rows counted from a store, charger detection from a fake
+`/sys/class/power_supply` (a controller's battery left out), the queue
+lock (one holder, a crashed holder's file is no lock), the handover
+against a forked holder (stops on SIGTERM; one that ignores it is
+killed; another app is left alone), the sleep inhibitor's helper ending
+when released, and the unit text. They run in about 2 s and need no GPU
+or network.
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -441,6 +448,50 @@ MATINEE_FRAMELOG=1 MATINEE_XR_RENDER=always ~/matinee/app/matinee.sh --xr --mute
   --script "wait-loaded; session focused; pick sub 1; wait 290; stats; quit"
 python3 tools/framecheck.py ~/matinee/tmp/fl/logs/frames.log
 ```
+
+## Background download runs
+
+The service runs straight from the build. With `--config-dir` the app
+starts it as a detached process (systemd only with the default folders),
+so scripted runs stay in their scratch folder. Its log is
+`<config-dir>/logs/downloads.log`.
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --media media/h264-1080p.mp4 \
+  --big-mb 200 --rate 3000 --scratch /tmp/mt-bg/fake &
+# sign in once (Quick Connect against the fake), then queue and quit
+./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+  --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; quit"
+./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+  --script "wait-idle 10; download 0000000000000000000000000000b16f; download-video jNQXAC9IVRw 360; wait 3; quit"
+# the log ends with "downloads: background service started"; then
+tail -f /tmp/mt-bg/cfg/logs/downloads.log
+# starting the app mid-download takes the queue back
+./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+  --script "wait 2; downloads; wait-downloads 120; downloads; quit"
+cmp /tmp/mt-bg/cfg/data/downloads/*/0000*/media.mkv /tmp/mt-bg/fake/big.bin
+```
+
+`./build/matinee --download-service --config-dir DIR` runs it by hand;
+SIGTERM stops it as the app does. `MATINEE_POWER_SUPPLY=DIR` replaces
+`/sys/class/power_supply` (a folder per supply with `type`, `online`,
+`status`, `scope` files); with "Finish on charger" set, `systemd-inhibit
+--list` shows matinee's sleep lock while a fake `Mains` reads `online` 1,
+and it goes within 5 s of writing 0. `systemd-run --user --unit=NAME
+./build/matinee --download-service --config-dir DIR` runs it under the
+user manager without installing a unit.
+
+Results on the development PC against the fake server at 3 MB/s, 200 MB
+movie and a 19 s YouTube video:
+
+| Run | Result |
+|---|---|
+| quit 3 s into both downloads | service resumed the movie with a range at the app's last byte and finished the YouTube video (its picture was done, the sound not); both finished, "2 finished while matinee was closed" on the Downloads tab |
+| app started 18 s into the service | service stopped on SIGTERM, handover 20 to 42 ms, the app resumed with a range and finished; `cmp` against the source matched |
+| service killed with SIGKILL while holding the sleep lock | the inhibitor went with it, the next app took the lock at once and resumed from the last synced 32 MB; `cmp` matched |
+| setting off | nothing started; `--download-service` by hand logs that it is off and exits |
+| default folders (XDG variables pointing at scratch) | unit written, `systemctl --user start` failed (the manager does not read that folder), the detached process took over |
+| under `systemd-run --user` | ran as a unit; the app's SIGTERM ended it and the unit went inactive |
 
 ## Offline runs
 

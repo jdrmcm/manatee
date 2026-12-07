@@ -77,6 +77,8 @@ class BrowserHost {
     bool rayTilt = false;
     Environment environment = Environment::Void;
     bool passthroughAvailable = false;
+    bool backgroundDownloads = true;  // downloads go on after the app closes
+    bool finishOnCharger = false;     // and keep the headset awake on the charger
   };
   virtual Prefs prefs() const { return {}; }
   // Goes up when any of them change, here or on the quick bar.
@@ -86,6 +88,13 @@ class BrowserHost {
   virtual void setPlaneMode(bool on) {}
   virtual void setRayTilt(bool on) {}
   virtual void setEnvironment(Environment e) {}
+  virtual void setBackgroundDownloads(bool on) {}
+  virtual void setFinishOnCharger(bool on) {}
+  // Unix seconds since when downloads that finished count as done in the
+  // background (the app last handed its queue over), 0 if none.
+  virtual int64_t backgroundSince() const { return 0; }
+  // The Downloads tab showed them: stop counting.
+  virtual void backgroundSeen() {}
 };
 
 class Browser;

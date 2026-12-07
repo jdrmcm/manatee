@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/paths.h"
 #include "gfx/png_writer.h"
+#include "media/background.h"
 #include "media/media_url.h"
 #include "media/tracks.h"
 #include "media/youtube_repository.h"
@@ -147,6 +148,13 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   ensureDir(dir);
   configPath_ = dir + "/settings.conf";
   config_.load(configPath_);
+  // What finished in the background shows on the Downloads tab during
+  // this run only; the next hand over sets a new time.
+  backgroundSince_ = std::atoll(config_.getString(media::background::kSinceKey, "0").c_str());
+  if (backgroundSince_ > 0) {
+    config_.set(media::background::kSinceKey, "0");
+    configDirty_ = true;
+  }
   placement_.load(config_);
   curve_.snap(placement_.curved ? 1.f : 0.f);
   planeMode_ = config_.getBool("plane.on", false);
@@ -496,8 +504,35 @@ App::Prefs App::prefs() const {
   p.rayTilt = rayTilt_.on();
   p.environment = env_;
   p.passthroughAvailable = passthroughAvailable_;
+  media::background::Settings bg = media::background::loadSettings(config_);
+  p.backgroundDownloads = bg.enabled;
+  p.finishOnCharger = bg.charger;
   return p;
 }
+
+void App::setBackgroundDownloads(bool on) {
+  media::background::Settings bg = media::background::loadSettings(config_);
+  if (bg.enabled == on) return;
+  bg.enabled = on;
+  media::background::saveSettings(config_, bg);
+  configDirty_ = true;
+  ++prefsVersion_;
+  LOGI("background downloads %s", on ? "on" : "off");
+}
+
+void App::setFinishOnCharger(bool on) {
+  media::background::Settings bg = media::background::loadSettings(config_);
+  if (bg.charger == on) return;
+  bg.charger = on;
+  media::background::saveSettings(config_, bg);
+  configDirty_ = true;
+  ++prefsVersion_;
+  LOGI("finish on the charger %s", on ? "on" : "off");
+}
+
+int64_t App::backgroundSince() const { return backgroundSince_; }
+
+void App::backgroundSeen() { backgroundSince_ = 0; }
 
 void App::stepBrightness(int steps) {
   float b = clampf(std::round((brightness_ + steps * 0.1f) * 10) / 10, 0.3f, 1.0f);

@@ -466,7 +466,7 @@ int DesktopFrontend::run() {
   double last = 0;
   const double frame = 1.0 / 60.0;
   bool first = true;
-  while (!app_->quitRequested()) {
+  while (!app_->quitRequested() && !quitSignalled()) {
     double now = std::chrono::duration<double>(Clock::now() - start).count();
     bool busy = app_->needsFrames() || first || !shotPath_.empty();
     double timeout = busy ? 0 : std::min(script_.timeout(now), 1.0);

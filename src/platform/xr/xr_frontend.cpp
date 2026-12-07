@@ -1241,7 +1241,7 @@ int XrFrontend::run() {
   if (!opts_.script.empty()) script_.parse(opts_.script);
   if (!startAll({})) return 1;
 
-  while (!quit_ && !app_->quitRequested()) {
+  while (!quit_ && !app_->quitRequested() && !quitSignalled()) {
     pollEvents();
     if (sessionLost_) {
       // XR_SESSION_STATE_LOSS_PENDING (or the instance going away): save
@@ -1252,7 +1252,7 @@ int XrFrontend::run() {
       LOGW("session lost; starting again");
       teardown();
       bool ok = false;
-      while (!quit_ && !(ok = startAll(r))) {
+      while (!quit_ && !quitSignalled() && !(ok = startAll(r))) {
         teardown();
         std::this_thread::sleep_for(std::chrono::seconds(1));
       }

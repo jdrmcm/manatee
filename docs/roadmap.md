@@ -18,9 +18,15 @@ These exist but have not been proven on real hardware or servers.
   reopening has only run with addresses made to expire early).
 - YouTube comments on the Frame with the stick and the pointer, and the
   Downloads tab's size for a YouTube download there.
+- Background downloads on the Frame: the systemd unit, a close from Steam
+  (does it send a signal?), the charger supply's name in sysfs, and
+  whether the sleep lock holds against Steam's own suspend.
 
 ## Travel
 
+- Background downloads when matinee was killed without a signal: a small
+  watcher, or a systemd path unit on the store, to start the service
+  anyway.
 - Download a whole season from a home row card, and "next 5 unwatched" for
   a show.
 - Remove an episode once watched and fetch the next one when on Wi-Fi.

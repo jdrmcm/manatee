@@ -12,9 +12,9 @@ double uptimeMs();
 void logf(LogLevel level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
 // Copies the log (info and up, or everything with --verbose) to
-// <dir>/matinee.log. The last four runs stay as matinee.1.log ..
-// matinee.4.log; a file stops growing at 8 MB.
-void openLogFile(const std::string& dir);
+// <dir>/<name>.log. The last four runs stay as <name>.1.log ..
+// <name>.4.log; a file stops growing at 8 MB.
+void openLogFile(const std::string& dir, const char* name = "matinee");
 
 // The frame log: one line per XR frame in <dir>/frames.log (the previous
 // run's in frames.1.log), up to 256 MB. Off unless opened.

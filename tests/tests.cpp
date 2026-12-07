@@ -6,10 +6,17 @@
 // JSON mapping, request states and the merged search, the head stabiliser
 // and plane mode follow, the pinned placement and mode switches, the accent
 // options, small input and playback rules, and videos by address (URLs,
-// yt-dlp and Deno handling, subprocesses). No network, no GPU.
+// yt-dlp and Deno handling, subprocesses), and background downloads (the
+// queue lock and hand over, charger detection, settings). No network, no
+// GPU.
 #include <sqlite3.h>
 #include <zlib.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <condition_variable>
 #include <fstream>
@@ -35,6 +42,7 @@
 #include "media/ytdlp.h"
 #include "media/innertube.h"
 #include "media/youtube_repository.h"
+#include "media/background.h"
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
 #include "media/offline_store.h"
@@ -2375,6 +2383,216 @@ static void testSavedComments() {
   std::filesystem::remove_all(dir);
 }
 
+
+// A process that holds the queue lock like a download service: it writes
+// its id, tells the parent, then waits for SIGTERM (or, `stubborn`,
+// ignores it). Raw system calls only: the parent has threads.
+static pid_t lockHolder(const std::string& path, bool stubborn) {
+  int ready[2];
+  if (::pipe(ready) != 0) return -1;
+  pid_t pid = ::fork();
+  if (pid != 0) {
+    ::close(ready[1]);
+    char c;
+    [[maybe_unused]] ssize_t n = ::read(ready[0], &c, 1);
+    ::close(ready[0]);
+    return pid;
+  }
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGTERM);
+  sigprocmask(SIG_BLOCK, &set, nullptr);
+  int fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0644);
+  if (fd < 0 || ::flock(fd, LOCK_EX | LOCK_NB) != 0) ::_exit(3);
+  char buf[16];
+  int len = 0;
+  for (int v = ::getpid(); v; v /= 10) buf[len++] = char('0' + v % 10);
+  for (int i = 0; i < len / 2; ++i) std::swap(buf[i], buf[len - 1 - i]);
+  buf[len++] = '\n';
+  [[maybe_unused]] int r = ::ftruncate(fd, 0);
+  [[maybe_unused]] ssize_t w = ::write(fd, buf, size_t(len));
+  [[maybe_unused]] ssize_t w2 = ::write(ready[1], "x", 1);
+  if (stubborn) {
+    while (true) ::pause();
+  }
+  int sig = 0;
+  sigwait(&set, &sig);
+  ::_exit(0);
+}
+
+static void testBackground() {
+  namespace bg = media::background;
+  namespace fs = std::filesystem;
+  using media::DownloadState;
+  std::string dir = (fs::temp_directory_path() / "matinee-test-bg").string();
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+
+  // Settings: on by default, the charger off; both round trip.
+  {
+    Config c;
+    bg::Settings s = bg::loadSettings(c);
+    CHECK(s.enabled && !s.charger);
+    s.enabled = false;
+    s.charger = true;
+    bg::saveSettings(c, s);
+    CHECK(c.save(dir + "/settings.conf"));
+    Config d;
+    CHECK(d.load(dir + "/settings.conf"));
+    bg::Settings t = bg::loadSettings(d);
+    CHECK(!t.enabled && t.charger);
+  }
+
+  // Folders and the store as the app picks them.
+  {
+    bg::Dirs d = bg::dirsFor(dir + "/cfg", "");
+    CHECK(d.config == dir + "/cfg" && d.cache == dir + "/cfg/cache" && d.data == dir + "/cfg/data" &&
+          d.logs == dir + "/cfg/logs");
+    CHECK(bg::dirsFor(dir + "/cfg", dir + "/c").cache == dir + "/c");
+    fs::create_directories(d.config);
+    CHECK(bg::storeDir(d, "") == d.cache + "/local");
+    Config c;
+    c.set("library.key", "abc");
+    c.save(d.config + "/settings.conf");
+    CHECK(bg::storeDir(d, "") == d.cache + "/abc");
+    // Queued and downloading rows count; paused, failed and done do not.
+    fs::create_directories(d.cache + "/abc");
+    CHECK(bg::pendingInStore(d.cache + "/abc") == 0);
+    {
+      media::CacheStore store;
+      CHECK(store.open(d.cache + "/abc/meta.db"));
+      DownloadState states[] = {DownloadState::Queued, DownloadState::Downloading, DownloadState::Paused,
+                                DownloadState::Failed, DownloadState::Done};
+      int i = 0;
+      for (DownloadState st : states) {
+        media::DownloadRow r;
+        r.itemId = "item" + std::to_string(i);
+        r.order = ++i;
+        r.state = st;
+        r.item.id = r.itemId;
+        media::offline_store::saveDownload(store, r);
+      }
+      store.close();
+    }
+    CHECK(bg::pendingInStore(d.cache + "/abc") == 2);
+    std::vector<media::DownloadEntry> es(3);
+    es[0].state = DownloadState::Queued;
+    es[1].state = DownloadState::Done;
+    es[2].state = DownloadState::Paused;
+    CHECK(bg::pendingCount(es) == 1);
+  }
+
+  // Charger detection from a fake /sys/class/power_supply.
+  {
+    std::string ps = dir + "/power_supply";
+    auto put = [&](const std::string& name, const std::string& file, const std::string& value) {
+      fs::create_directories(ps + "/" + name);
+      std::ofstream(ps + "/" + name + "/" + file) << value << "\n";
+    };
+    CHECK(!bg::onCharger(dir + "/missing"));
+    fs::create_directories(ps);
+    CHECK(!bg::onCharger(ps));
+    put("BAT0", "type", "Battery");
+    put("BAT0", "status", "Discharging");
+    put("ADP1", "type", "Mains");
+    put("ADP1", "online", "0");
+    CHECK(!bg::onCharger(ps));
+    // A controller charging on its own does not count.
+    put("hid-ctrl-battery", "type", "Battery");
+    put("hid-ctrl-battery", "scope", "Device");
+    put("hid-ctrl-battery", "status", "Charging");
+    CHECK(!bg::onCharger(ps));
+    put("ADP1", "online", "1");
+    CHECK(bg::onCharger(ps));
+    put("ADP1", "online", "0");
+    put("usb-c", "type", "USB");
+    put("usb-c", "online", "1");
+    CHECK(bg::onCharger(ps));
+    put("usb-c", "online", "0");
+    put("BAT0", "status", "Charging");
+    CHECK(bg::onCharger(ps));
+    put("BAT0", "status", "Full");
+    CHECK(bg::onCharger(ps));
+    put("BAT0", "status", "Discharging");
+    CHECK(!bg::onCharger(ps));
+  }
+
+  // The lock: one holder at a time, the holder's id in the file, and a
+  // file left behind by a crash is no lock.
+  std::string lockPath = dir + "/data/downloads.lock";
+  {
+    bg::QueueLock a(lockPath), b(lockPath);
+    CHECK(a.tryLock() && a.held());
+    CHECK(!b.tryLock());
+    CHECK(b.holderPid() == int(::getpid()));
+    a.release();
+    CHECK(b.tryLock());
+    b.release();
+    std::ofstream(lockPath) << "999999\n";
+    bg::QueueLock c(lockPath);
+    CHECK(c.tryLock());
+  }
+  CHECK(!bg::isServiceProcess(int(::getpid())));
+  CHECK(!bg::isServiceProcess(0));
+
+  // Hand over: the service stops on SIGTERM and the app gets the lock.
+  {
+    pid_t child = lockHolder(lockPath, false);
+    CHECK(child > 0);
+    bg::QueueLock app(lockPath);
+    CHECK(!app.tryLock());
+    CHECK(app.holderPid() == int(child));
+    auto take = app.takeOver(3000, 1000, [child](int pid) { return pid == int(child); });
+    CHECK(take == bg::QueueLock::Take::Taken);
+    int status = 0;
+    CHECK(::waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+  // A service that does not stop is killed.
+  {
+    pid_t child = lockHolder(lockPath, true);
+    bg::QueueLock app(lockPath);
+    auto take = app.takeOver(300, 2000, [child](int pid) { return pid == int(child); });
+    CHECK(take == bg::QueueLock::Take::Taken);
+    int status = 0;
+    CHECK(::waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+  }
+  // Another app holding it is left alone.
+  {
+    pid_t child = lockHolder(lockPath, false);
+    bg::QueueLock app(lockPath);
+    auto take = app.takeOver(300, 300, [](int) { return false; });
+    CHECK(take == bg::QueueLock::Take::OtherApp);
+    CHECK(!app.held());
+    ::kill(child, SIGTERM);
+    int status = 0;
+    ::waitpid(child, &status, 0);
+    // The service waits for the lock while the app closes.
+    CHECK(app.waitFor(2000));
+  }
+
+  // The sleep inhibitor's helper lives until released.
+  {
+    std::string mark = dir + "/released";
+    bg::SleepInhibitor inh;
+    inh.command = {"/bin/sh", "-c", "cat >/dev/null; touch \"$0\"", mark};
+    CHECK(inh.hold("test"));
+    CHECK(inh.held());
+    CHECK(!fs::exists(mark));
+    inh.release();
+    CHECK(!inh.held());
+    CHECK(fs::exists(mark));
+    bg::SleepInhibitor missing;
+    missing.command = {"/nonexistent/systemd-inhibit"};
+    CHECK(!missing.hold("test") && !missing.held());
+  }
+
+  std::string unit = bg::unitText("/home/u/matinee/app/matinee.sh");
+  CHECK(unit.find("ExecStart=\"/home/u/matinee/app/matinee.sh\" --download-service\n") != std::string::npos);
+  fs::remove_all(dir);
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -2404,6 +2622,7 @@ int main() {
   testWebMedia();
   testWebStore();
   testDirectDownload();
+  testBackground();
   testInnertube();
   testVideoQualities();
   testComments();

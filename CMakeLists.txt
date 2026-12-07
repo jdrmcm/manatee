@@ -68,6 +68,7 @@ add_library(matinee_media STATIC
   src/media/ytdlp.cpp
   src/media/innertube.cpp
   src/media/youtube_repository.cpp
+  src/media/background.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
 target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")

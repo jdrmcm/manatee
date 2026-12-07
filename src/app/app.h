@@ -198,6 +198,11 @@ class App : public browse::BrowserHost {
   uint64_t prefsVersion() const override { return prefsVersion_; }
   // Sets the accent everywhere at once and remembers it (ui.accent).
   void setAccent(const std::string& id) override;
+  // downloads.background and downloads.charger (media/background.h).
+  void setBackgroundDownloads(bool on) override;
+  void setFinishOnCharger(bool on) override;
+  int64_t backgroundSince() const override;
+  void backgroundSeen() override;
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -289,6 +294,7 @@ class App : public browse::BrowserHost {
   bool planeMode_ = false, followOn_ = true;
   bool pinnedAtStart_ = false;
   uint64_t prefsVersion_ = 1;
+  int64_t backgroundSince_ = 0;  // downloads.background_since when the run started
   Vec3 offset_;              // app world to runtime space
   RayFilter rayFilters_[3];
   RayTilt rayTilt_;
