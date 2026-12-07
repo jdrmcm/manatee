@@ -1283,11 +1283,17 @@ void App::update(const InputFrame& in) {
   {
     // Plane mode follow: not while grabbing, and never for the Bed preset
     // (the screen is overhead).
-    int follows = anchors_.follows();
+    int follows = anchors_.follows(), glides = anchors_.headPin().glides();
     bool followAllowed = planeMode_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed);
-    moving |= anchors_.update(head_, dt, followAllowed);
+    anchors_.setScreenCenter(placement_.center);
+    moving |= anchors_.update(head_, dt, followAllowed, manipPointer_ >= 0);
     if (anchors_.follows() != follows)
       LOGI("plane mode: screen follows (%.0f degrees)", degrees(anchors_.offCenter()));
+    if (anchors_.headPin().glides() != glides) {
+      const HeadPin& hp = anchors_.headPin();
+      LOGI("pinned: screen glides back (%.0f, %.0f, %.0f degrees, %.2f m)", degrees(hp.yawOff()),
+           degrees(hp.pitchOff()), degrees(hp.rollOff()), hp.posOff());
+    }
   }
 
   // Coming back after the session was lost: open paused where it was.

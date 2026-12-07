@@ -7,8 +7,10 @@ ninja -C build && ./build/matinee_tests
 ```
 
 They cover screen math (facing, move, push, resize, curved hit test,
-recenter), the pinned placement (lag during a turn, tracking noise,
-position lost, and switching between Follow, Lock and Pinned, recenter,
+recenter), the pinned placement (no motion inside the limits, a 60
+degree turn that glides back with a soft start and no overshoot, a quick
+glance that does not, walking, rolling, Bed, position lost, a grab that
+pins anew, and switching between Follow, Lock and Pinned, recenter,
 presets), the accent options (text contrast, shades), the settings round
 trip, focus navigation (staggered keyboard
 rows too), finger scrolling, Jellyfin JSON to

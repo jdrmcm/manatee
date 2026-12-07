@@ -1144,7 +1144,7 @@ from, in one of three modes:
 |---|---|---|
 | Follow | world-placed; comes back in front after the vehicle turns (below) | yes; without it Follow acts as Lock |
 | Lock | world-placed until Recenter | no |
-| Pinned | keeps the offset from the head it had when pinned | no |
+| Pinned | stays put while it is in view; glides back to its spot in view when the head turns or walks away | no |
 
 Follow and Lock are remembered as `plane.follow`, Pinned apart from them
 as `screen.pinned`, so leaving Pinned returns to whichever of Follow and
@@ -1154,32 +1154,61 @@ shows them side by side, with Follow greyed out while plane mode is off.
 
 #### Pinned
 
-Place the screen, pick Pinned, and from then on it sits at that spot in
-view whatever the head does: walk around, lie back, turn in the seat. No
-controller needed.
+Place the screen, pick Pinned, and from then on that spot in view is its
+home: walk around, lie back, turn in the seat, and it comes along. No
+controller needed. It follows lazily: while it sits near its spot the
+screen stays world-fixed, so the head can look around it, read the edge
+of the picture or glance at a neighbour without the screen moving.
 
 - Pinning stores the anchor in head space (`HeadPin::pin`). Each frame
-  the anchor is the smoothed head times that offset. Grabbing, resizing
-  and Adjust still work while pinned; they change the placement, which is
-  relative to the anchor, so the new spot is pinned at once.
-- The smoothing is an exponential chase of the head pose whose time
-  constant follows how fast the head turns: 50 ms while it is still (below
-  4 degrees/s), down to 12 ms from 60 degrees/s. Tracking noise does not
-  reach the screen (in the tests, +-0.15 degrees of noise moves it 17% as
-  far as a screen locked to the raw head), and during a 90 degree/s turn
-  it trails the head by 7 ms.
+  `HeadPin` compares where the screen's center is in the head's frame with
+  where the pinned offset puts it. It starts a glide when, for 0.35 s
+  without a break (`kDwell`), any of these holds:
+
+  | Limit | Constant | Value |
+  |---|---|---|
+  | left or right of its spot | `kYawLimit` | 30 degrees |
+  | above or below | `kPitchLimit` | 20 degrees |
+  | rolled about the line of sight (head tilted, lying on one side) | `kRollLimit` | 30 degrees |
+  | the anchor this far from where the head puts it (walking, leaning) | `kPosLimit` | 0.35 m |
+
+  The Frame shows about 110 degrees across, so the angle limits are near
+  the edge of view. A glance to the side and back is shorter than the
+  dwell and moves nothing; a real turn starts the glide about a third of
+  a second after it crosses the limit.
+- A glide always goes all the way back to the pinned spot, not just
+  inside the limits, so the screen does not creep after the head in
+  steps. The pinned spot keeps following the head during the glide.
+- The glide is two critically damped springs in a row (`kOmega`, 9
+  rad/s, for both): a lead pose follows the pinned spot and the anchor
+  follows the lead, on position and orientation. The motion starts with
+  no jolt (its push builds up over the first 0.1 s), never overshoots,
+  is fastest after 0.3 s at about twice its average speed, and covers
+  95% of the way in 0.87 s and 98% in 1.0 s. The springs step with their
+  exact solution, so a long frame cannot make them overshoot. The glide
+  ends once the screen is within 3 mm and 0.15 degrees of its spot and
+  nearly still (`kSettle*`); from then on it is world-fixed again.
+- Tracking noise never reaches a screen at rest. During a glide the
+  springs smooth it out.
 - It uses the stabilised head, so it needs no position: with position
   lost or in plane mode the stabiliser holds the head's position and
-  turning alone carries the screen, at the same distance.
+  turning alone brings the screen round, at the same distance.
+- Grabbing and resizing stop any glide. On release the spot where the
+  screen was left becomes the pinned spot, so it stays there instead of
+  gliding off by the angle the head happened to be turned. Adjust changes
+  the placement, which is relative to the anchor, so the new size and
+  distance are pinned at once.
 - The environment stays world-placed (`room()`).
 - Turning Pinned off leaves the screen world-placed where it is, which is
   in view. Recenter (and the held stick click) also ends Pinned and brings
   the screen in front as usual. When the runtime moves its origin, a
   pinned screen stays pinned; only the room moves.
-- A preset picked while pinned pins again where a recenter would put it:
-  in front of the head. Bed and Pinned go together: lying down, Bed puts
-  the screen overhead and Pinned keeps it there while the head turns on
-  the pillow or the body rolls onto its side.
+- A preset picked while pinned pins again where a recenter would put it,
+  in front of the head, and glides there at once without waiting for a
+  limit. Bed and Pinned go together: lying down, Bed puts the screen
+  overhead and Pinned brings it back overhead in view after the head
+  turns on the pillow or the body rolls onto its side. The limits apply
+  to the screen's real center, so a screen overhead is measured overhead.
 - The tilt of the head when pinned is kept: a screen pinned while looking
   down stays low in view.
 

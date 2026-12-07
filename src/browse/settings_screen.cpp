@@ -87,7 +87,7 @@ const char* placementNote(Placement p, bool plane) {
       return plane ? "Stays where you put it, and comes back in front after the vehicle turns."
                    : "Stays where you put it. In plane mode it also comes back after the vehicle turns.";
     case Placement::Lock: return "Stays where you put it until you recenter.";
-    case Placement::Pinned: return "Moves with your head, at the spot you placed it. Recenter lets it go.";
+    case Placement::Pinned: return "Stays put as you look around, and glides back into view when you turn or walk away.";
   }
   return "";
 }
