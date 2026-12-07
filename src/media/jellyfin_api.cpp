@@ -53,7 +53,9 @@ ItemKind kindOf(const std::string& t) {
   if (t == "Season") return ItemKind::Season;
   if (t == "Episode") return ItemKind::Episode;
   if (t == "CollectionFolder" || t == "UserView") return ItemKind::Library;
-  if (t == "Video" || t == "MusicVideo") return ItemKind::Video;
+  // Songs only come from a remote control (no music library is listed);
+  // the player takes them like a video.
+  if (t == "Video" || t == "MusicVideo" || t == "Audio") return ItemKind::Video;
   return ItemKind::Other;
 }
 
@@ -279,6 +281,28 @@ std::string libraryPath(const LibraryQuery& q, const std::string& userId) {
     case WatchFilter::InProgress: p += "&filters=IsResumable"; break;
   }
   return p;
+}
+
+std::string deviceName() {
+#if defined(__aarch64__)
+  return "matinee (Steam Frame)";
+#else
+  return "matinee (Linux)";
+#endif
+}
+
+void addPlayerReport(json& body, const PlayerReport& r) {
+  if (!r.valid) return;
+  body["VolumeLevel"] = r.volume;
+  body["IsMuted"] = r.muted;
+  if (r.audioStream >= 0) body["AudioStreamIndex"] = r.audioStream;
+  body["SubtitleStreamIndex"] = r.subtitleStream;
+  body["RepeatMode"] = "RepeatNone";
+  body["PlaybackOrder"] = "Default";
+  json q = json::array();
+  for (auto& e : r.queue) q.push_back({{"Id", e.id}, {"PlaylistItemId", e.playlistItemId}});
+  body["NowPlayingQueue"] = q;
+  if (!r.playlistItemId.empty()) body["PlaylistItemId"] = r.playlistItemId;
 }
 
 std::string authHeader(const std::string& deviceName, const std::string& deviceId, const std::string& version,

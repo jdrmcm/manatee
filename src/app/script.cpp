@@ -38,7 +38,7 @@ bool ScriptRunner::parse(const std::string& text) {
 double ScriptRunner::timeout(double now) const {
   if (!active()) return 1e9;
   if (moving_ || waitingLoad_ || sampling_ || waitingIdle_) return 0.01;
-  if (waitingDownloads_ || waitingTools_ || waitingCast_ != -100) return 0.1;
+  if (waitingDownloads_ || waitingTools_ || waitingCast_ != -100 || !waitingJf_.empty()) return 0.1;
   return std::max(0.0, waitUntil_ - now);
 }
 
@@ -120,8 +120,16 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
+  if (!waitingJf_.empty()) {
+    if (app.scriptJellyfinCastIs(waitingJf_) || now >= jfDeadline_) {
+      if (now >= jfDeadline_) LOGW("script: wait-jf timed out");
+      waitingJf_.clear();
+    } else {
+      return;
+    }
+  }
   while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_ &&
-         !waitingTools_ && waitingCast_ == -100) {
+         !waitingTools_ && waitingCast_ == -100 && waitingJf_.empty()) {
     const Cmd& c = cmds_[pc_++];
     auto f = [&](size_t i, float def = 0) { return i < c.args.size() ? std::stof(c.args[i]) : def; };
     if (c.op == "wait") {
@@ -263,6 +271,35 @@ void ScriptRunner::step(double now, ScriptHost& host) {
         if (!res.ok()) LOGW("script: cast-remote answered %d", res.status);
       } else {
         LOGW("script: cast-remote needs MATINEE_LOUNGE_URL");
+      }
+    } else if (c.op == "jf-cast") {
+      std::printf("%s\n", app.scriptJellyfinCastLine().c_str());
+      std::fflush(stdout);
+    } else if (c.op == "jf-cast-allow") {
+      app.setJellyfinCasting(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "wait-jf") {
+      // connected, disconnected, playing, paused, loading or none.
+      waitingJf_ = c.args.empty() ? "playing" : c.args[0];
+      jfDeadline_ = now + f(1, 60);
+    } else if (c.op == "jf-remote") {
+      // A command from the fake phone (tools/fake_jellyfin.py): the message
+      // type, then key=value pairs; the fake shapes them as the server does.
+      std::string base = app.library() ? app.library()->serverBaseUrl() : std::string();
+      if (!base.empty() && !c.args.empty()) {
+        nlohmann::json j = {{"type", c.args[0]}, {"args", nlohmann::json::object()}};
+        for (size_t i = 1; i < c.args.size(); ++i) {
+          size_t eq = c.args[i].find('=');
+          if (eq != std::string::npos) j["args"][c.args[i].substr(0, eq)] = c.args[i].substr(eq + 1);
+        }
+        net::Request r;
+        r.method = "POST";
+        r.url = base + "/fake/remote";
+        r.headers = {"Content-Type: application/json"};
+        r.body = j.dump();
+        net::Response res = app.transport().send(r);
+        if (!res.ok()) LOGW("script: jf-remote answered %d", res.status);
+      } else {
+        LOGW("script: jf-remote needs a Jellyfin session");
       }
     } else if (c.op == "youtube-sign-in") {
       if (app.browser()) app.browser()->openYoutubeSignIn();

@@ -282,7 +282,7 @@ bool jellyfinAuthorize(net::Transport& t, const Session& jf, const std::string& 
   net::Request r;
   r.method = "POST";
   r.url = jf.serverUrl + "/QuickConnect/Authorize?code=" + net::urlEncode(code);
-  r.headers = {jf::authHeader("Linux", jf.deviceId, JellyfinRepository::kVersion, jf.accessToken),
+  r.headers = {jf::authHeader(jf::deviceName(), jf.deviceId, JellyfinRepository::kVersion, jf.accessToken),
                "Accept: application/json"};
   r.timeoutMs = 10000;
   net::Response res = t.send(r);

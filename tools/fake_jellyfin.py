@@ -33,6 +33,21 @@ Download tests:
     --rate KB      send streams at most KB kilobytes per second
     --drop-after B close each stream connection after B bytes
 
+Casting ("Play on" from a phone): /Sessions/Capabilities/Full is logged
+as a CAPABILITIES line, /socket is a websocket that sends ForceKeepAlive
+(--keepalive-s, 60 by default) and answers KeepAlive, and every playback
+report is logged as a REPORT line (item, position, paused, volume, mute,
+audio and subtitle streams, queue, playlist item). The phone is
+POST /fake/remote with {"type": T, "args": {...}}, all values as text:
+    Play            ItemIds=a,b PlayCommand=PlayNow StartPositionTicks=N
+                    StartIndex=N MediaSourceId=S AudioStreamIndex=N
+                    SubtitleStreamIndex=N
+    Playstate       Command=Pause|Seek|... SeekPositionTicks=N
+    GeneralCommand  Name=SetVolume Volume=30 (the rest become Arguments)
+    drop            close every socket (the app should come back)
+It is sent to every open socket as the server would shape it. GET /Sessions
+lists the sessions as the phone's cast menu reads them.
+
 Two addresses (main and local):
     --server-id ID      the Id /System/Info/Public answers with
     --bind ADDR         listen there (default 127.0.0.1)
@@ -43,9 +58,11 @@ Two addresses (main and local):
 
     python3 tools/fake_jellyfin.py [--port 8097] [--media FILE] [--tiles DIR]
         [--library] [--anime] [--seed] [--sub-mode MODE] [--big-mb N] [--rate KB]
-        [--drop-after B] [--authorize-off]
+        [--drop-after B] [--authorize-off] [--keepalive-s N]
 """
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -86,6 +103,8 @@ userdata = {}  # item id -> {"Played", "PlaybackPositionTicks", "LastPlayedDate"
 items = {}     # item id -> item (library mode)
 files = {}     # item id -> path served as the stream
 images = {}    # (id, type) -> png bytes
+sockets = []   # open websockets: (lock, socket file)
+sessions = {}  # device id -> what the session list shows
 
 
 def png(w, h, top, bottom):
@@ -324,6 +343,76 @@ def next_up(series_id=None, resumable=False):
     return out
 
 
+def ws_frame(opcode, payload):
+    """A websocket frame from the server (never masked)."""
+    head = bytes([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        head += bytes([n])
+    elif n < 65536:
+        head += bytes([126]) + struct.pack(">H", n)
+    else:
+        head += bytes([127]) + struct.pack(">Q", n)
+    return head + payload
+
+
+def ws_read(f):
+    """One frame from the client: (opcode, payload), or None when closed."""
+    head = f.read(2)
+    if len(head) < 2:
+        return None
+    opcode, n = head[0] & 0x0F, head[1] & 0x7F
+    if n == 126:
+        n = struct.unpack(">H", f.read(2))[0]
+    elif n == 127:
+        n = struct.unpack(">Q", f.read(8))[0]
+    mask = f.read(4) if head[1] & 0x80 else b"\0\0\0\0"
+    data = bytearray(f.read(n))
+    for i in range(len(data)):
+        data[i] ^= mask[i % 4]
+    return opcode, bytes(data)
+
+
+def ws_send(sock, obj):
+    lk, w = sock
+    with lk:
+        try:
+            w.write(ws_frame(1, json.dumps(obj).encode()))
+            w.flush()
+            return True
+        except OSError:
+            return False
+
+
+def remote_message(kind, a):
+    """The message the server sends for a phone's command."""
+    who = USER["Id"]
+    if kind == "Play":
+        d = {"ItemIds": [i for i in a.get("ItemIds", "").split(",") if i],
+             "PlayCommand": a.get("PlayCommand", "PlayNow"), "ControllingUserId": who,
+             "StartPositionTicks": None, "StartIndex": None, "AudioStreamIndex": None,
+             "SubtitleStreamIndex": None, "MediaSourceId": a.get("MediaSourceId")}
+        for k in ("StartPositionTicks", "StartIndex", "AudioStreamIndex", "SubtitleStreamIndex"):
+            if k in a:
+                d[k] = int(a[k])
+        return {"MessageType": "Play", "MessageId": secrets.token_hex(16), "Data": d}
+    if kind == "Playstate":
+        d = {"Command": a.get("Command", "PlayPause"), "ControllingUserId": who, "SeekPositionTicks": None}
+        if "SeekPositionTicks" in a:
+            d["SeekPositionTicks"] = int(a["SeekPositionTicks"])
+        return {"MessageType": "Playstate", "MessageId": secrets.token_hex(16), "Data": d}
+    if kind == "GeneralCommand":
+        args_ = {k: v for k, v in a.items() if k != "Name"}
+        return {"MessageType": "GeneralCommand", "MessageId": secrets.token_hex(16),
+                "Data": {"Name": a.get("Name", ""), "ControllingUserId": who, "Arguments": args_}}
+    return {"MessageType": kind, "MessageId": secrets.token_hex(16), "Data": a}
+
+
+def device_of(auth):
+    m = re.search(r'DeviceId="([^"]*)"', auth or "")
+    return m.group(1) if m else ""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -363,6 +452,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404)
             pending[secret] += 1
             return self.reply(200, {"Authenticated": self.qc_approved(secret)})
+        if path == "/socket":
+            return self.websocket()
+        if path == "/Sessions" and self.authed():
+            out = []
+            with lock:
+                for dev, info in sessions.items():
+                    caps = info.get("caps", {})
+                    out.append({"Id": "session-" + dev, "DeviceId": dev, "DeviceName": info.get("name", ""),
+                                "Client": info.get("client", ""), "UserId": USER["Id"],
+                                "SupportsMediaControl": bool(caps.get("SupportsMediaControl")),
+                                "SupportsRemoteControl": bool(caps.get("SupportsMediaControl")) and
+                                info.get("sockets", 0) > 0,
+                                "PlayableMediaTypes": caps.get("PlayableMediaTypes", []),
+                                "Capabilities": caps})
+            return self.reply(200, out)
         # Artwork needs no token, as on a real server.
         if not self.authed() and not (args.library and "/Images/" in path):
             return self.reply(401)
@@ -469,6 +573,64 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(args.tiles, m.group(2) + ".jpg"), "image/jpeg")
         return self.reply(404)
 
+    def websocket(self):
+        """The server's socket: ForceKeepAlive on open, KeepAlive answered,
+        and whatever /fake/remote sends."""
+        q = self.query()
+        if q.get("api_key") != TOKEN and not self.authed():
+            return self.reply(401)
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not key:
+            return self.reply(400)
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept.decode())
+        self.end_headers()
+        self.wfile.flush()
+        dev = urllib.parse.unquote(q.get("deviceId", ""))
+        sock = (threading.Lock(), self.wfile)
+        with lock:
+            sockets.append(sock)
+            info = sessions.setdefault(dev, {})
+            info["sockets"] = info.get("sockets", 0) + 1
+        sys.stderr.write("SOCKET open device=%s\n" % dev)
+        ws_send(sock, {"MessageType": "ForceKeepAlive", "Data": args.keepalive_s})
+        try:
+            while True:
+                frame = ws_read(self.rfile)
+                if frame is None:
+                    break
+                op, data = frame
+                if op == 8:
+                    with sock[0]:
+                        try:
+                            self.wfile.write(ws_frame(8, data[:2]))
+                            self.wfile.flush()
+                        except OSError:
+                            pass
+                    break
+                if op == 9:
+                    with sock[0]:
+                        self.wfile.write(ws_frame(10, data))
+                        self.wfile.flush()
+                    continue
+                if op == 1:
+                    msg = json.loads(data or b"{}")
+                    sys.stderr.write("SOCKET %s\n" % msg.get("MessageType"))
+                    if msg.get("MessageType") == "KeepAlive":
+                        ws_send(sock, {"MessageType": "KeepAlive"})
+        except (OSError, ValueError, struct.error):
+            pass
+        with lock:
+            if sock in sockets:
+                sockets.remove(sock)
+            info = sessions.setdefault(dev, {})
+            info["sockets"] = max(0, info.get("sockets", 1) - 1)
+        sys.stderr.write("SOCKET closed device=%s\n" % dev)
+        self.close_connection = True
+
     def send_file(self, name, ctype):
         """Serves a file with Range support, so the player can seek and
         downloads can resume. Honours --rate and --drop-after."""
@@ -543,9 +705,48 @@ class Handler(BaseHTTPRequestHandler):
             if secret not in pending or not self.qc_approved(secret):
                 return self.reply(401)
             return self.reply(200, {"AccessToken": TOKEN, "ServerId": args.server_id, "User": USER})
+        if path == "/fake/remote":
+            cmd = json.loads(body or b"{}")
+            kind, a = cmd.get("type", ""), cmd.get("args", {})
+            with lock:
+                open_ = list(sockets)
+            if kind == "drop":
+                for lk, w in open_:
+                    with lk:
+                        try:
+                            w.write(ws_frame(8, struct.pack(">H", 1001)))
+                            w.flush()
+                        except OSError:
+                            pass
+                sys.stderr.write("REMOTE drop %d sockets\n" % len(open_))
+                return self.reply(200, {"Sockets": len(open_)})
+            msg = remote_message(kind, a)
+            sent = sum(1 for sock in open_ if ws_send(sock, msg))
+            sys.stderr.write("REMOTE %s %s to %d sockets\n" % (kind, json.dumps(msg["Data"]), sent))
+            return self.reply(200 if sent else 409, {"Sockets": sent})
         if not self.authed():
             return self.reply(401)
         data = json.loads(body or b"{}") if body else {}
+        if path == "/Sessions/Capabilities/Full":
+            auth = self.headers.get("Authorization", "")
+            dev = device_of(auth)
+            name = re.search(r'Device="([^"]*)"', auth)
+            client = re.search(r'Client="([^"]*)"', auth)
+            with lock:
+                info = sessions.setdefault(dev, {})
+                info["caps"] = data
+                info["name"] = name.group(1) if name else ""
+                info["client"] = client.group(1) if client else ""
+            sys.stderr.write("CAPABILITIES device=%s name=%s %s\n" % (dev, info["name"], json.dumps(data)))
+            return self.reply(204)
+        if path.startswith("/Sessions/Playing"):
+            q = ",".join(e.get("Id", "")[-4:] for e in data.get("NowPlayingQueue", []))
+            sys.stderr.write("REPORT %s item=%s pos=%.1f paused=%s volume=%s muted=%s audio=%s sub=%s queue=%s "
+                             "playlistItem=%s\n" % (path.split("/")[-1], data.get("ItemId", "")[-4:],
+                                                     data.get("PositionTicks", 0) / 1e7, data.get("IsPaused"),
+                                                     data.get("VolumeLevel"), data.get("IsMuted"),
+                                                     data.get("AudioStreamIndex"), data.get("SubtitleStreamIndex"),
+                                                     q or "-", data.get("PlaylistItemId")))
         if path == "/QuickConnect/Authorize":
             if args.authorize_off:
                 sys.stderr.write("fake-jellyfin: refused to authorize a code\n")
@@ -648,6 +849,7 @@ if __name__ == "__main__":
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--discovery")
     parser.add_argument("--proxy-to")
+    parser.add_argument("--keepalive-s", type=int, default=60)
     args = parser.parse_args()
     if args.proxy_to:
         proxy(args.bind, args.port, args.proxy_to)

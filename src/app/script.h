@@ -67,6 +67,8 @@ class ScriptRunner {
   bool waitingTools_ = false;
   int waitingCast_ = -100;  // a cast state code to wait for
   double castDeadline_ = 0;
+  std::string waitingJf_;  // a Jellyfin cast state to wait for
+  double jfDeadline_ = 0;
   double toolsDeadline_ = 0;
   double downloadsDeadline_ = 0;
   // Animated pointer move

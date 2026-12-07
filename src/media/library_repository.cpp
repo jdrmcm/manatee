@@ -124,7 +124,8 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
   if (opts_.session.valid()) {
     jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
     online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
-    authHeader_ = jf::authHeader("Linux", opts_.session.deviceId, JellyfinRepository::kVersion,
+    online_->playerReport = [this](const Playable& p) { return playerReport ? playerReport(p) : PlayerReport{}; };
+    authHeader_ = jf::authHeader(jf::deviceName(), opts_.session.deviceId, JellyfinRepository::kVersion,
                                  opts_.session.accessToken);
     net::Transport* t = transport_;
     std::weak_ptr<bool> alive = alive_;

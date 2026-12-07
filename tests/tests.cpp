@@ -7,9 +7,10 @@
 // and plane mode follow, the pinned placement and mode switches, the comments
 // panel's place beside or over the screen, the accent
 // options, small input and playback rules, and videos by address (URLs,
-// yt-dlp and Deno handling, subprocesses), and background downloads (the
-// queue lock and hand over, charger detection, settings). No network, no
-// GPU.
+// yt-dlp and Deno handling, subprocesses), background downloads (the
+// queue lock and hand over, charger detection, settings), and casting from
+// the Jellyfin apps (messages, queue, track numbers, the session). No
+// network, no GPU.
 #include <sqlite3.h>
 #include <zlib.h>
 #include <sys/stat.h>
@@ -46,6 +47,7 @@
 #include "media/youtube_repository.h"
 #include "media/youtube_auth.h"
 #include "media/lounge.h"
+#include "media/jellyfin_remote.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
@@ -3694,6 +3696,379 @@ static void testLoungeSession() {
   }
 }
 
+// ---------------------------------------------------------------- Jellyfin cast
+
+// The server's messages, the capabilities body, the socket address, the
+// queue, stream numbers to player tracks and back, and the report fields.
+static void testJellyfinRemoteMessages() {
+  using namespace media;
+  using namespace media::jfremote;
+  Message m;
+  CHECK(parseMessage(R"({"MessageType":"Play","MessageId":"x","Data":{"ItemIds":["a","b"],
+        "StartPositionTicks":300000000,"PlayCommand":"PlayNow","ControllingUserId":"u","StartIndex":1,
+        "MediaSourceId":"s2","AudioStreamIndex":2,"SubtitleStreamIndex":-1}})",
+                     m));
+  CHECK(m.kind == Message::Play && m.play.itemIds.size() == 2 && m.play.itemIds[1] == "b");
+  CHECK(m.play.command == "PlayNow" && m.play.startTicks == 300000000 && m.play.startIndex == 1);
+  CHECK(m.play.mediaSourceId == "s2" && m.play.audioIndex == 2 && m.play.subtitleIndex == -1);
+  CHECK(describe(m) == "Play PlayNow 2 items from 2 at 30 s audio 2 subtitles -1 (a chosen source)");
+  // Nulls are not given.
+  CHECK(parseMessage(R"({"MessageType":"Play","Data":{"ItemIds":["a"],"StartPositionTicks":null,
+        "PlayCommand":"PlayLast","StartIndex":null,"AudioStreamIndex":null}})",
+                     m));
+  CHECK(m.play.startTicks == -1 && m.play.startIndex == 0 && m.play.audioIndex == kUnset &&
+        m.play.subtitleIndex == kUnset && m.play.command == "PlayLast");
+  CHECK(!parseMessage(R"({"MessageType":"Play","Data":{"ItemIds":[]}})", m));
+  CHECK(parseMessage(R"({"MessageType":"Playstate","Data":{"Command":"Seek","SeekPositionTicks":125000000}})", m));
+  CHECK(m.kind == Message::Playstate && m.command == "Seek" && m.seekTicks == 125000000);
+  CHECK(describe(m) == "Playstate Seek to 12.5 s");
+  CHECK(parseMessage(R"({"MessageType":"Playstate","Data":{"Command":"Pause","SeekPositionTicks":null}})", m));
+  CHECK(m.command == "Pause" && m.seekTicks == -1);
+  CHECK(parseMessage(R"({"MessageType":"GeneralCommand","Data":{"Name":"SetVolume",
+        "Arguments":{"Volume":"35"}}})",
+                     m));
+  CHECK(m.kind == Message::General && m.command == "SetVolume" && m.arg("Volume") == "35");
+  CHECK(parseMessage(R"({"MessageType":"GeneralCommand","Data":{"Name":"DisplayMessage",
+        "Arguments":{"Header":"Hi","Text":"secret words","TimeoutMs":"5000"}}})",
+                     m));
+  CHECK(m.arg("Text") == "secret words" && describe(m) == "GeneralCommand DisplayMessage TimeoutMs=5000");
+  CHECK(parseMessage(R"({"MessageType":"ForceKeepAlive","Data":60})", m));
+  CHECK(m.kind == Message::ForceKeepAlive && m.keepAliveSeconds == 60);
+  CHECK(parseMessage(R"({"MessageType":"KeepAlive"})", m) && m.kind == Message::KeepAlive);
+  CHECK(parseMessage(R"({"MessageType":"UserDataChanged","Data":{"UserId":"u"}})", m) && m.kind == Message::Other);
+  CHECK(!parseMessage("not json", m) && !parseMessage(R"({"Data":1})", m));
+
+  // Capabilities.
+  nlohmann::json caps = nlohmann::json::parse(capabilitiesBody());
+  CHECK(caps["SupportsMediaControl"] == true);
+  CHECK(caps["PlayableMediaTypes"] == nlohmann::json({"Video", "Audio"}));
+  auto has = [&](const char* c) {
+    for (auto& x : caps["SupportedCommands"])
+      if (x == c) return true;
+    return false;
+  };
+  CHECK(has("Play") && has("PlayState") && has("SetVolume") && has("SetAudioStreamIndex") &&
+        has("SetSubtitleStreamIndex") && has("DisplayMessage") && has("ToggleMute") && has("Mute") &&
+        has("Unmute") && has("GoHome") && has("Back") && has("MoveUp") && has("MoveRight"));
+  CHECK(nlohmann::json::parse(capabilitiesBody(false))["SupportsMediaControl"] == false);
+  CHECK(jf::deviceName().rfind("matinee (", 0) == 0);
+  CHECK(jf::authHeader(jf::deviceName(), "d", "1", "t").find("Device=\"matinee (") != std::string::npos);
+
+  CHECK(socketUrl("https://jf.example.com/jellyfin/", "t k", "dev") ==
+        "wss://jf.example.com/jellyfin/socket?api_key=t%20k&deviceId=dev");
+  CHECK(socketUrl("http://192.168.1.5:8096", "t", "d") == "ws://192.168.1.5:8096/socket?api_key=t&deviceId=d");
+
+  // The queue.
+  Queue q;
+  PlayRequest r;
+  r.itemIds = {"a", "b", "c"};
+  r.startIndex = 1;
+  CHECK(q.apply(r, false) && q.current() == "b" && q.index() == 1 && q.size() == 3);
+  CHECK(q.follows("b") && !q.follows("a") && !q.follows(""));
+  std::string pidB = q.playlistItemId(1);
+  CHECK(!pidB.empty() && pidB != q.playlistItemId(0));
+  PlayRequest next;
+  next.itemIds = {"x"};
+  next.command = "PlayNext";
+  CHECK(!q.apply(next, true) && q.items() == std::vector<std::string>({"a", "b", "x", "c"}) && q.current() == "b");
+  CHECK(q.playlistItemId(1) == pidB);  // the playing entry keeps its id
+  PlayRequest last;
+  last.itemIds = {"y", "a"};
+  last.command = "PlayLast";
+  CHECK(!q.apply(last, true) && q.size() == 6 && q.items()[5] == "a");
+  CHECK(q.playlistItemId(0) != q.playlistItemId(5));  // the same item twice: two entries
+  CHECK(q.find("a") == 0 && q.find("b") == 1 && q.find("zz") == -1);
+  CHECK(q.next() && q.current() == "x" && q.next() && q.current() == "c");
+  CHECK(q.previous() && q.current() == "x");
+  while (q.next()) {
+  }
+  CHECK(q.current() == "a" && !q.hasNext() && !q.next());
+  CHECK(q.find("a") == 5);  // the entry playing, not the first
+  // PlayNext with nothing playing starts a new list.
+  CHECK(q.apply(next, false) && q.items() == std::vector<std::string>({"x"}) && q.index() == 0);
+  // A start index past the end lands on the last.
+  r.startIndex = 9;
+  CHECK(q.apply(r, true) && q.current() == "c");
+  q.clear();
+  CHECK(q.empty() && q.current().empty() && q.index() == -1 && !q.hasNext());
+
+  // Stream numbers. Video 0, audio 1 and 2, subtitles 3 and 4 in the
+  // file, an external subtitle 5.
+  MediaSource src;
+  src.id = "s";
+  auto stream = [&](int i, const char* type, bool ext = false) {
+    MediaStream st;
+    st.index = i;
+    st.type = type;
+    st.external = ext;
+    src.streams.push_back(st);
+  };
+  stream(0, "Video");
+  stream(2, "Audio");
+  stream(1, "Audio");
+  stream(3, "Subtitle");
+  stream(4, "Subtitle");
+  stream(5, "Subtitle", true);
+  std::vector<TrackRef> audio = {{1, false}, {2, false}};
+  std::vector<TrackRef> subs = {{1, false}, {2, false}, {3, true}};
+  CHECK(playerTrack(src, 1, true, audio) == 1 && playerTrack(src, 2, true, audio) == 2);
+  CHECK(playerTrack(src, 3, false, subs) == 1 && playerTrack(src, 4, false, subs) == 2);
+  CHECK(playerTrack(src, 5, false, subs) == 3);
+  CHECK(playerTrack(src, -1, false, subs) == 0);  // off
+  CHECK(playerTrack(src, 7, false, subs) == -1 && playerTrack(src, 0, true, audio) == -1);
+  CHECK(jellyfinStream(src, 2, true, audio) == 2 && jellyfinStream(src, 3, false, subs) == 5);
+  CHECK(jellyfinStream(src, 1, false, subs) == 3 && jellyfinStream(src, 0, false, subs) == -1);
+  // The external file not added (yet): no match.
+  CHECK(playerTrack(src, 5, false, {{1, false}, {2, false}}) == -1);
+
+  // Report fields.
+  PlayerReport rep;
+  nlohmann::json body = {{"ItemId", "b"}};
+  jf::addPlayerReport(body, rep);
+  CHECK(!body.contains("VolumeLevel"));  // not valid: nothing added
+  rep.valid = true;
+  rep.volume = 40;
+  rep.muted = true;
+  rep.audioStream = 2;
+  rep.subtitleStream = -1;
+  rep.queue = {{"a", "playlistItem0"}, {"b", "playlistItem1"}};
+  rep.playlistItemId = "playlistItem1";
+  jf::addPlayerReport(body, rep);
+  CHECK(body["VolumeLevel"] == 40 && body["IsMuted"] == true && body["AudioStreamIndex"] == 2 &&
+        body["SubtitleStreamIndex"] == -1 && body["PlaylistItemId"] == "playlistItem1");
+  CHECK(body["NowPlayingQueue"].size() == 2 && body["NowPlayingQueue"][1]["Id"] == "b" &&
+        body["NowPlayingQueue"][1]["PlaylistItemId"] == "playlistItem1");
+  rep.audioStream = -1;
+  nlohmann::json b2 = nlohmann::json::object();
+  jf::addPlayerReport(b2, rep);
+  CHECK(!b2.contains("AudioStreamIndex"));
+}
+
+// A server for JellyfinRemote: answers the capabilities POST and hands out
+// sockets whose messages the test feeds.
+class FakeJellyfinSocket : public net::WebSocket {
+ public:
+  struct Shared {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> toClient;
+    std::vector<std::string> fromClient, urls, headers;
+    int opens = 0, closes = 0;
+    bool refuse = false, dropNow = false, open = false;
+  };
+  explicit FakeJellyfinSocket(std::shared_ptr<Shared> s) : s_(std::move(s)) {}
+  bool open(const std::string& url, const std::vector<std::string>& headers, int,
+            const std::shared_ptr<std::atomic<bool>>&, std::string& error) override {
+    std::lock_guard<std::mutex> lock(s_->mu);
+    s_->urls.push_back(url);
+    for (auto& h : headers) s_->headers.push_back(h);
+    if (s_->refuse) {
+      error = "HTTP 401";
+      return false;
+    }
+    ++s_->opens;
+    s_->open = true;
+    s_->dropNow = false;
+    return true;
+  }
+  Got receive(std::string& text, int waitMs) override {
+    std::unique_lock<std::mutex> lock(s_->mu);
+    s_->cv.wait_for(lock, std::chrono::milliseconds(waitMs), [&] { return !s_->toClient.empty() || s_->dropNow; });
+    if (s_->dropNow) return Got::Closed;
+    if (s_->toClient.empty()) return Got::Timeout;
+    text = s_->toClient.front();
+    s_->toClient.pop_front();
+    return Got::Message;
+  }
+  bool send(const std::string& text) override {
+    std::lock_guard<std::mutex> lock(s_->mu);
+    s_->fromClient.push_back(text);
+    return true;
+  }
+  void close() override {
+    std::lock_guard<std::mutex> lock(s_->mu);
+    if (s_->open) ++s_->closes;
+    s_->open = false;
+  }
+
+ private:
+  std::shared_ptr<Shared> s_;
+};
+
+class FakeCapabilities : public net::Transport {
+ public:
+  std::mutex mu;
+  std::vector<std::string> urls, bodies, auths;
+  std::atomic<int> status{204};
+  net::Response send(const net::Request& r) override {
+    std::lock_guard<std::mutex> lock(mu);
+    urls.push_back(r.method + " " + r.url);
+    bodies.push_back(r.body);
+    for (auto& h : r.headers)
+      if (h.rfind("Authorization:", 0) == 0) auths.push_back(h);
+    net::Response res;
+    res.status = status;
+    return res;
+  }
+  size_t count() {
+    std::lock_guard<std::mutex> lock(mu);
+    return urls.size();
+  }
+};
+
+// JellyfinRemote against the fakes: the capabilities then the socket, the
+// keep-alive answer, commands passed on, a dropped socket opened again, an
+// address switch, the hidden app closing the socket and opening it when
+// shown, casting off, a refused socket, and nothing at all offline.
+static void testJellyfinRemoteSession() {
+  using namespace media;
+  auto sh = std::make_shared<FakeJellyfinSocket::Shared>();
+  FakeCapabilities t;
+  Session s;
+  s.serverUrl = "http://main.example:8096";
+  s.localUrl = "http://192.168.1.5:8096";
+  s.userId = "u";
+  s.accessToken = "tok";
+  s.deviceId = "dev1";
+  auto base = std::make_shared<ServerBase>(s.serverUrl, s.localUrl);
+  auto connected = [&] {
+    std::lock_guard<std::mutex> lock(sh->mu);
+    return sh->open;
+  };
+  auto opens = [&] {
+    std::lock_guard<std::mutex> lock(sh->mu);
+    return sh->opens;
+  };
+  auto push = [&](const std::string& m) {
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      sh->toClient.push_back(m);
+    }
+    sh->cv.notify_all();
+  };
+  {
+    JellyfinRemote r(&t, [sh] { return std::make_unique<FakeJellyfinSocket>(sh); }, true);
+    r.backoffStartMs = 20;
+    r.tickMs = 10;
+    std::mutex gotMu;
+    std::vector<jfremote::Message> got;
+    r.onMessage = [&](const jfremote::Message& m) {
+      std::lock_guard<std::mutex> lock(gotMu);
+      got.push_back(m);
+    };
+    auto gotCount = [&] {
+      std::lock_guard<std::mutex> lock(gotMu);
+      return got.size();
+    };
+    // Wanted but no session: nothing goes out.
+    r.setWanted(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    CHECK(t.count() == 0 && opens() == 0);
+    r.setTarget(s, base);
+    CHECK(waitFor([&] { return r.connected(); }));
+    {
+      std::lock_guard<std::mutex> lock(t.mu);
+      CHECK(t.urls.size() == 1 && t.urls[0] == "POST http://main.example:8096/Sessions/Capabilities/Full");
+      CHECK(nlohmann::json::parse(t.bodies[0])["SupportsMediaControl"] == true);
+      CHECK(t.auths[0].find("Token=\"tok\"") != std::string::npos &&
+            t.auths[0].find("DeviceId=\"dev1\"") != std::string::npos);
+    }
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      CHECK(sh->urls.back() == "ws://main.example:8096/socket?api_key=tok&deviceId=dev1");
+      CHECK(sh->headers.back().find("Client=\"matinee\"") != std::string::npos);
+    }
+    // Keep-alive: answered at once, then every half period, never passed on.
+    push(R"({"MessageType":"ForceKeepAlive","Data":2})");
+    CHECK(waitFor([&] {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      return sh->fromClient.size() >= 2;
+    }));
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      CHECK(sh->fromClient[0] == R"({"MessageType":"KeepAlive"})");
+    }
+    push(R"({"MessageType":"KeepAlive"})");
+    push(R"({"MessageType":"Play","Data":{"ItemIds":["a","b"],"PlayCommand":"PlayNow"}})");
+    push(R"({"MessageType":"Playstate","Data":{"Command":"Pause"}})");
+    push(R"({"MessageType":"UserDataChanged","Data":{}})");
+    push("garbage");
+    CHECK(waitFor([&] { return gotCount() == 2; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    {
+      std::lock_guard<std::mutex> lock(gotMu);
+      CHECK(got.size() == 2 && got[0].kind == jfremote::Message::Play && got[1].command == "Pause");
+    }
+    // The server drops the socket: back after the short wait, with the
+    // capabilities again.
+    size_t caps = t.count();
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      sh->dropNow = true;
+    }
+    sh->cv.notify_all();
+    CHECK(waitFor([&] { return opens() == 2 && r.connected(); }));
+    CHECK(t.count() == caps + 1);
+    // The address in use moves to the local one: a new socket there.
+    base->useLocal(true);
+    CHECK(waitFor([&] {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      return sh->opens == 3 && sh->urls.back().rfind("ws://192.168.1.5:8096/socket", 0) == 0;
+    }));
+    // Hidden: stays while short, closes after hiddenStop, back when shown.
+    r.hiddenStop = 0.15;
+    r.setHidden(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(r.connected());
+    CHECK(waitFor([&] { return !r.connected(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(opens() == 3);
+    r.setHidden(false);
+    CHECK(waitFor([&] { return r.connected() && opens() == 4; }));
+    // Casting off: closed and kept closed.
+    r.setWanted(false);
+    CHECK(waitFor([&] { return !r.connected() && !connected(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(opens() == 4);
+    // A refused socket: an error, tries again later, and gets back.
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      sh->refuse = true;
+    }
+    r.setWanted(true);
+    CHECK(waitFor([&] { return r.error() == "HTTP 401"; }));
+    CHECK(!r.connected());
+    {
+      std::lock_guard<std::mutex> lock(sh->mu);
+      sh->refuse = false;
+    }
+    CHECK(waitFor([&] { return r.connected() && r.error().empty(); }));
+    // Signed out by the server: the capabilities say so, no socket.
+    r.setWanted(false);
+    CHECK(waitFor([&] { return !r.connected(); }));
+    t.status = 401;
+    int before = opens();
+    r.setWanted(true);
+    CHECK(waitFor([&] { return r.error() == "Signed out"; }));
+    CHECK(opens() == before);
+    t.status = 204;
+    // Signing out drops the target.
+    CHECK(waitFor([&] { return r.connected(); }));
+    r.setTarget(Session{}, nullptr);
+    CHECK(waitFor([&] { return !r.connected(); }));
+  }
+  // Offline: never.
+  {
+    size_t before = t.count();
+    int o = opens();
+    JellyfinRemote r(&t, [sh] { return std::make_unique<FakeJellyfinSocket>(sh); }, false);
+    r.setTarget(s, base);
+    r.setWanted(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(!r.connected() && t.count() == before && opens() == o);
+  }
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -3739,6 +4114,8 @@ int main() {
   testCookiesFallback();
   testLoungeMessages();
   testLoungeSession();
+  testJellyfinRemoteMessages();
+  testJellyfinRemoteSession();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

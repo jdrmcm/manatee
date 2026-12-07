@@ -30,6 +30,9 @@ class JellyfinRepository : public Repository {
   std::string baseUrl() const { return base_->url(); }
   // Worker thread: a request to this address got no answer.
   std::function<void(const std::string&)> onNetError;
+  // Main thread, when a report is made: what remote controls read
+  // (media/jellyfin_remote.h). Unset: plain reports.
+  std::function<PlayerReport(const Playable&)> playerReport;
   // Requests queued or running.
   bool busy() const { return !pool_.idle(); }
   // Waits up to `ms` for queued reports to go out (before quitting).

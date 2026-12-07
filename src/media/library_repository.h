@@ -81,6 +81,10 @@ class LibraryRepository : public Repository {
   void setLocalAddresses(const std::string& jellyfin, const std::string& seerr);
   // The server Id the local Jellyfin address must answer with.
   std::string serverId() const;
+  // Both Jellyfin addresses and the one in use (null with no session).
+  std::shared_ptr<ServerBase> jellyfinBase() const { return jfBase_; }
+  // Main thread: what playback reports carry for remote controls.
+  std::function<PlayerReport(const Playable&)> playerReport;
   // The Jellyfin address requests and streams use now.
   std::string serverBaseUrl() const { return jfBase_ ? jfBase_->url() : std::string(); }
   // A stream from `base` keeps stalling: check that address.

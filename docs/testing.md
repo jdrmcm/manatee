@@ -68,7 +68,20 @@ renewed before its end, the session's messages, the screen's messages in
 order with the offset counting up, the last message seen sent back,
 a forgotten session, the hidden app closing the session and opening it
 again, Forget, casting off, goodbye on exit, the pairing kept over a
-restart, nothing sent offline). Background downloads: the
+restart, nothing sent offline). Casting from the Jellyfin apps: the
+socket's messages (Play with every field, nulls, Playstate, a
+GeneralCommand, keep-alive, junk), the log line that leaves out the
+phone's text, the capabilities body, the device name, the socket address,
+the queue (a start index, PlayNext and PlayLast while playing and with
+nothing playing, the same item twice, next and previous, the entry found
+by its item), Jellyfin stream indexes to mpv tracks and back (embedded and
+external, subtitles off, no match), the report fields, and
+`JellyfinRemote` against a fake socket and server (capabilities then the
+socket with the session's header, the keep-alive answered and sent,
+commands passed on and the rest kept back, a dropped socket opened again,
+a move to the local address, the hidden app closing the socket and
+opening it when shown, casting off, a refused socket, a 401 on the
+capabilities, signing out, nothing offline). Background downloads: the
 settings and their defaults, the folders and store the service picks,
 queued rows counted from a store, charger detection from a fake
 `/sys/class/power_supply` (a controller's battery left out), the queue
@@ -152,6 +165,10 @@ Commands, separated by `;` or new lines:
 | `cast-forget` | Forget phones |
 | `wait-cast STATE [S]` | wait until the state the phone sees is STATE (1 playing, 2 paused, 3 loading, 0 ended, -1 none; give up after S, default 60) |
 | `cast-remote NAME [KEY=VALUE ...]` | the fake phone sends a message (needs `MATINEE_LOUNGE_URL` and `tools/fake_lounge.py`): `connect`, `disconnect`, `drop`, or any Lounge message such as `setPlaylist videoId=ID videoIds=A,B currentIndex=0` |
+| `jf-cast` | print a `JFCAST` line for casting from the Jellyfin apps: available, allowed, connected, the item playing, its state (playing, paused, loading, none), position, the queue and index, volume, mute, the audio and subtitle streams in Jellyfin's numbers, error |
+| `jf-cast-allow on\|off` | Settings, Server, Casting |
+| `wait-jf STATE [S]` | wait until the Jellyfin cast is `connected` or `disconnected`, or the player is `playing`, `paused`, `loading` or `none` (give up after S, default 60) |
+| `jf-remote TYPE [KEY=VALUE ...]` | the fake phone sends a command through `tools/fake_jellyfin.py` (the session's server): `Play`, `Playstate`, `GeneralCommand` or `drop`, such as `Play ItemIds=A,B StartPositionTicks=200000000` |
 | `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
@@ -463,6 +480,7 @@ and `POST /UserItems/{id}/UserData` change (each change is logged as a
 | `--rate KB` | send streams at most KB kilobytes per second |
 | `--drop-after B` | close each stream connection after B bytes |
 | `--scratch DIR` | where the generated file goes |
+| `--keepalive-s N` | the `ForceKeepAlive` period of the websocket (casting) |
 
 Every stream honours range requests and logs the range it was asked for.
 
@@ -491,6 +509,77 @@ Codes from a client other than this app (Seerr) wait for `POST
 `--authorize-off` refuses that call and approves such codes after a few
 polls instead, as if someone approved them by hand. The library movie and
 show carry TMDB and TVDB ids that match the fake Seerr's catalog.
+
+### Casting from the Jellyfin apps
+
+`tools/fake_jellyfin.py` also stands in for the server's side of "Play
+on": it logs `POST /Sessions/Capabilities/Full` as a `CAPABILITIES` line,
+serves a websocket at `/socket` that sends `ForceKeepAlive`
+(`--keepalive-s`, 60 by default) and answers `KeepAlive` (`SOCKET` lines),
+logs every playback report as a `REPORT` line (item, position, paused,
+volume, mute, audio and subtitle streams, queue, playlist item), and lists
+the sessions at `GET /Sessions` as the phone's cast menu reads them. The
+phone is `POST /fake/remote`, which `jf-remote` calls; the fake shapes
+the message as the server does and sends it to every open socket (`REMOTE`
+lines). `MATINEE_CAST_HIDDEN_S=N` closes the socket after N seconds
+hidden instead of five minutes.
+
+Sign in once with Quick Connect, then drive a session (`M` is the movie,
+`E1`, `E2` the first two episodes):
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --media media/tracks.mkv --scratch /tmp/mt-jf \
+  --keepalive-s 6 2> /tmp/mt-jf/fake.err &
+./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
+  --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; jf-cast; quit"
+M=0000000000000000000000000000fa4e E1=00000000000000000000000000e00101 E2=00000000000000000000000000e00102
+./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 --script "wait 1; wait-jf connected 20;
+  jf-remote Play ItemIds=$M,$E1 PlayCommand=PlayNow StartPositionTicks=200000000; wait-jf playing 30; wait 2; jf-cast;
+  jf-remote Playstate Command=Pause; wait-jf paused 10; wait 0.8; jf-cast;
+  jf-remote Playstate Command=Seek SeekPositionTicks=450000000; wait 1.5; jf-cast;
+  jf-remote GeneralCommand Name=SetAudioStreamIndex Index=2; wait 1;
+  jf-remote GeneralCommand Name=SetSubtitleStreamIndex Index=4; wait 1; jf-cast; tracks;
+  jf-remote GeneralCommand Name=SetVolume Volume=35; wait 0.8;
+  jf-remote GeneralCommand Name=DisplayMessage Header=Phone Text=Hello TimeoutMs=4000; wait 0.6; shot /tmp/mt-jf/message.png;
+  jf-remote Playstate Command=Unpause; wait-jf playing 10; wait 1;
+  jf-remote Play ItemIds=$E2 PlayCommand=PlayLast; wait 1; jf-cast;
+  jf-remote Playstate Command=NextTrack; wait 1; wait-jf playing 30; wait 2; jf-cast; shot /tmp/mt-jf/next.png;
+  jf-remote Playstate Command=Stop; wait 2; jf-cast; quit"
+```
+
+Each command shows in the log as a `jellyfin cast:` line and in the next
+`REPORT`: the pause, the seek to 45 s, audio 2 and subtitles 4 (mpv's
+second audio and second subtitle track), volume 35, the queue of two then
+three, the next entry with `playlistItem1`, and the stop. The stop report
+of an entry still names its own playlist item. A second run covers the
+rest:
+
+```sh
+MATINEE_CAST_HIDDEN_S=3 ./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
+  --script "wait 1; wait-jf connected 20; open-settings; wait-idle 10; shot-screen /tmp/mt-jf/settings.png;
+  jf-remote Play ItemIds=$E2 StartPositionTicks=100000000; wait-jf playing 30; wait 1;
+  session hidden; wait 1; jf-remote Playstate Command=Unpause; wait 5; jf-cast; session focused; wait-jf connected 10;
+  jf-remote Playstate Command=Stop; wait 1.5; jf-remote drop; wait-jf connected 15;
+  jf-cast-allow off; wait 1; jf-cast; jf-cast-allow on; wait-jf connected 10;
+  jf-remote GeneralCommand Name=GoHome; wait 1; quit"
+```
+
+Play opens from Settings and Stop returns there; hidden, the item stays
+paused (the phone's Unpause is ignored), the socket closes after 3 s and
+opens again when shown; a dropped socket comes back after 2 s; casting off
+closes it. With a download of the item, the log says `local file`. With
+`--offline` there is no socket and `JFCAST available=0`.
+
+Against a real server, only the session's place in the cast list can be
+checked from a script, with a scratch config: the app sends GETs, the
+capabilities and the socket, and nothing plays. While it runs,
+`GET /Sessions?controllableByUserId=<user>` lists `matinee (Linux)` with
+`SupportsRemoteControl` true:
+
+```sh
+./build/matinee --headless --mute --dev-session --config-dir /tmp/mt-real --size 1600x900 \
+  --script "wait 2; wait-jf connected 20; wait 110; jf-cast; quit"
+```
 
 ## Seerr runs
 

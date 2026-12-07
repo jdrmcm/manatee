@@ -31,7 +31,10 @@ void PlaybackSession::update(double now, bool loaded, double position, double du
   bool seeked = std::fabs(position - expected) > 4.0;
   lastPos_ = position;
   lastNow_ = now;
-  if (paused != lastPaused_ || seeked || now - lastReport_ >= kProgressInterval) {
+  if (soon_ && soonAt_ < 0) soonAt_ = now + kSoonDelay;
+  bool soon = soon_ && now >= soonAt_;
+  if (paused != lastPaused_ || seeked || soon || now - lastReport_ >= kProgressInterval) {
+    soon_ = false;
     repo_->reportProgress(p_, position, paused);
     ++reports_;
     lastReport_ = now;

@@ -13,6 +13,7 @@
 #include "core/paths.h"
 #include "gfx/png_writer.h"
 #include "media/background.h"
+#include "media/jellyfin_api.h"
 #include "media/media_url.h"
 #include "media/tracks.h"
 #include "media/youtube_repository.h"
@@ -327,6 +328,17 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     castAllowed_ = config_.getBool("youtube.cast", true);
     updateCastWanted();
   }
+  // A target for the Jellyfin apps' "Play on" list, while the app runs.
+  // Not offline: the phone reaches it through the server.
+  if (!opts.offline) {
+    jfRemote_ = std::make_unique<media::JellyfinRemote>(
+        transport_.get(), [] { return net::makeCurlWebSocket(); }, true);
+    jfRemote_->onChange = [this] { mainQueue_.post([] {}); };
+    jfRemote_->onMessage = [this](const media::jfremote::Message& m) {
+      mainQueue_.post([this, m] { jellyfinMessage(m); });
+    };
+    jfCastAllowed_ = config_.getBool("jellyfin.cast", true);
+  }
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -376,6 +388,7 @@ void App::shutdown() {
   saveConfig();
   browser_.reset();
   lounge_.reset();  // tells a connected phone the screen went
+  jfRemote_.reset();
   if (comments_) comments_->close();
   repo_.reset();
   youtubeAuth_.reset();
@@ -674,11 +687,7 @@ void App::castAct(const media::lounge::Action& a) {
     case A::Seek:
       if (loaded) video_->seek(a.time, true);
       break;
-    case A::Volume:
-      castVolume_ = a.volume;
-      castMuted_ = a.muted;
-      video_->setVolume(a.muted ? 0 : a.volume);
-      break;
+    case A::Volume: setVolume(a.volume, a.muted); break;
     case A::Stop:
       if (mode_ != Mode::Browse) stopPlayback();
       break;
@@ -705,6 +714,9 @@ void App::castOpen(const std::string& videoId, double at) {
 }
 
 void App::castTick() {
+  if (jfRemote_)
+    jfRemote_->setWanted(jfCastAllowed_ && repo_ && repo_->signedIn() && !repo_->offline());
+  jellyfinTracks();
   if (!lounge_) return;
   updateCastWanted();
   if (!lounge_->bound() || cast_.remotes().empty()) return;
@@ -726,6 +738,309 @@ std::string App::scriptCastLine() const {
                 v.videoId.empty() ? "-" : v.videoId.c_str(), media::lounge::stateCode(v), v.position,
                 q.empty() ? "-" : q.c_str(), cast_.index(), castVolume_, c.error.empty() ? "-" : c.error.c_str());
   return buf;
+}
+
+// ---------------------------------------------------------------- Jellyfin cast
+
+App::JellyfinCast App::jellyfinCast() const {
+  JellyfinCast c;
+  c.allowed = jfCastAllowed_;
+  if (!jfRemote_) return c;
+  c.available = true;
+  c.signedIn = repo_ && repo_->signedIn();
+  c.connected = jfRemote_->connected();
+  c.error = jfRemote_->error();
+  return c;
+}
+
+void App::setJellyfinCasting(bool on) {
+  if (jfCastAllowed_ == on) return;
+  jfCastAllowed_ = on;
+  config_.setBool("jellyfin.cast", on);
+  configDirty_ = true;
+  ++castVersion_;
+  LOGI("jellyfin cast: casting from Jellyfin apps %s", on ? "allowed" : "off");
+  castTick();
+}
+
+bool App::jellyfinFollows() const { return playback_ && jfQueue_.follows(playback_->playable().item.id); }
+
+void App::setVolume(int volume, bool muted) {
+  castVolume_ = std::clamp(volume, 0, 100);
+  castMuted_ = muted;
+  video_->setVolume(castMuted_ ? 0 : castVolume_);
+  if (playback_) playback_->reportSoon();
+}
+
+std::vector<media::jfremote::TrackRef> App::trackRefs(bool audio) const {
+  std::vector<media::jfremote::TrackRef> out;
+  for (const Track& t : video_->state().tracks)
+    if (t.type == (audio ? "audio" : "sub")) out.push_back({t.id, t.external});
+  return out;
+}
+
+media::PlayerReport App::jellyfinReport(const media::Playable& p) const {
+  media::PlayerReport r;
+  r.valid = true;
+  r.volume = castVolume_;
+  r.muted = castMuted_;
+  const media::MediaSource* src = nullptr;
+  for (auto& m : p.item.sources)
+    if (!src || m.id == p.mediaSourceId) src = &m;
+  if (src && video_) {
+    int64_t aid = 0, sid = 0;
+    for (const Track& t : video_->state().tracks) {
+      if (t.selected && t.type == "audio") aid = t.id;
+      if (t.selected && t.type == "sub") sid = t.id;
+    }
+    r.audioStream = media::jfremote::jellyfinStream(*src, aid, true, trackRefs(true));
+    r.subtitleStream = media::jfremote::jellyfinStream(*src, sid, false, trackRefs(false));
+  }
+  // The stop report of an entry comes after the queue moved on: found by
+  // its item.
+  if (int at = jfQueue_.find(p.item.id); at >= 0) {
+    std::vector<std::string> ids = jfQueue_.items();
+    for (int i = 0; i < int(ids.size()); ++i) r.queue.push_back({ids[size_t(i)], jfQueue_.playlistItemId(i)});
+    r.playlistItemId = jfQueue_.playlistItemId(at);
+  } else {
+    // Started in the headset: a queue of one.
+    r.queue.push_back({p.item.id, "playlistItemLocal"});
+    r.playlistItemId = "playlistItemLocal";
+  }
+  return r;
+}
+
+void App::jellyfinMessage(const media::jfremote::Message& m) {
+  using M = media::jfremote::Message;
+  LOGI("jellyfin cast: %s", media::jfremote::describe(m).c_str());
+  if (!repo_) return;
+  switch (m.kind) {
+    case M::Play: {
+      // Something started in the headset joins the queue first, so
+      // PlayNext and PlayLast add after it.
+      if (playback_ && mode_ == Mode::Play && !jellyfinFollows() && !media::isWebId(playback_->playable().item.id)) {
+        media::jfremote::PlayRequest own;
+        own.itemIds = {playback_->playable().item.id};
+        jfQueue_.apply(own, false);
+      }
+      bool playing = jellyfinFollows() && mode_ != Mode::Browse;
+      if (jfQueue_.apply(m.play, playing)) {
+        jellyfinOpen(m.play.startTicks, m.play.mediaSourceId, m.play.audioIndex, m.play.subtitleIndex);
+      } else {
+        LOGI("jellyfin cast: queued, %d in the list", jfQueue_.size());
+        showNotice(m.play.itemIds.size() == 1 ? "Added to the queue" : "Added to the queue (" +
+                                                                         std::to_string(m.play.itemIds.size()) + ")");
+        if (playback_) playback_->reportSoon();
+      }
+      break;
+    }
+    case M::Playstate: jellyfinPlaystate(m); break;
+    case M::General: jellyfinGeneral(m); break;
+    default: break;
+  }
+}
+
+void App::jellyfinOpen(int64_t startTicks, const std::string& sourceId, int audio, int subtitle) {
+  std::string id = jfQueue_.current();
+  if (id.empty() || !repo_) return;
+  if (mode_ != Mode::Browse) stopPlayback();
+  setQuickBar(false);
+  jfTracks_.itemId = id;
+  jfTracks_.audio = audio;
+  jfTracks_.subtitle = subtitle;
+  LOGI("jellyfin cast: opening %d of %d%s", jfQueue_.index() + 1, jfQueue_.size(),
+       startTicks > 0 ? (" at " + std::to_string(int(media::jf::ticksToSeconds(startTicks))) + " s").c_str() : "");
+  auto done = std::make_shared<bool>(false);
+  std::weak_ptr<bool> alive = alive_;
+  repo_->item(id, [this, alive, done, id, startTicks, sourceId](const media::Result<media::Item>& r) {
+    if (!alive.lock() || *done) return;
+    if (!r.ok) {
+      if (!r.final) return;
+      *done = true;
+      LOGW("jellyfin cast: could not open the item (%s)", r.error.c_str());
+      showNotice("Could not open what the phone sent");
+      return;
+    }
+    *done = true;
+    if (jfQueue_.current() != id) return;  // the phone sent something newer
+    media::Item it = r.value;
+    it.playSourceId = sourceId;
+    if (!media::isPlayable(it)) {
+      LOGW("jellyfin cast: not something to play here");
+      showNotice("matinee cannot play this");
+      return;
+    }
+    if (mode_ != Mode::Browse) stopPlayback();
+    resumeAt_ = startTicks > 0 ? media::jf::ticksToSeconds(startTicks) : -1;
+    play(it, startTicks <= 0);
+    // Asleep: open it, but wait for the user.
+    if (lifecycle_ == Lifecycle::Hidden) pauseOnLoad_ = true;
+  });
+  touchActivity();
+}
+
+// Called every frame: the tracks a Play asked for, once the file is open
+// (after the player's own choice).
+void App::jellyfinTracks() {
+  if (jfTracks_.itemId.empty() || !playback_ || mode_ != Mode::Play) return;
+  if (playback_->playable().item.id != jfTracks_.itemId) return;
+  const PlayerState& st = video_->state();
+  if (!st.loaded || st.tracks.empty()) return;
+  if (jfTracks_.audio != media::jfremote::kUnset) jellyfinSetTrack(true, jfTracks_.audio, false);
+  if (jfTracks_.subtitle != media::jfremote::kUnset) jellyfinSetTrack(false, jfTracks_.subtitle, false);
+  jfTracks_ = {};
+}
+
+void App::jellyfinSetTrack(bool audio, int streamIndex, bool remember) {
+  if (!playback_ || mode_ != Mode::Play) return;
+  const media::Playable& p = playback_->playable();
+  const media::MediaSource* src = nullptr;
+  for (auto& m : p.item.sources)
+    if (!src || m.id == p.mediaSourceId) src = &m;
+  if (!src) return;
+  int64_t id = media::jfremote::playerTrack(*src, streamIndex, audio, trackRefs(audio));
+  if (id < 0) {
+    LOGW("jellyfin cast: no %s track for stream %d", audio ? "audio" : "subtitle", streamIndex);
+    return;
+  }
+  LOGI("jellyfin cast: %s stream %d is track %lld", audio ? "audio" : "subtitle", streamIndex, (long long)id);
+  if (audio)
+    video_->setAudioTrack(id);
+  else
+    video_->setSubtitleTrack(id);
+  if (remember) rememberTrack(audio, id);
+  playback_->reportSoon();
+}
+
+void App::jellyfinPlaystate(const media::jfremote::Message& m) {
+  const std::string& c = m.command;
+  bool loaded = playback_ && (mode_ == Mode::Play || mode_ == Mode::Starting);
+  const PlayerState& st = video_->state();
+  auto pause = [&] {
+    if (!loaded) return;
+    if (!st.loaded) pauseOnLoad_ = true;
+    video_->setPaused(true);
+  };
+  auto unpause = [&] {
+    if (!loaded || lifecycle_ == Lifecycle::Hidden) return;  // nobody to watch it
+    if (st.ended) video_->seek(0, true);
+    pauseOnLoad_ = false;
+    video_->setPaused(false);
+  };
+  if (c == "Stop") {
+    if (mode_ != Mode::Browse) stopPlayback();
+    jfQueue_.clear();
+  } else if (c == "Pause") {
+    pause();
+  } else if (c == "Unpause") {
+    unpause();
+  } else if (c == "PlayPause") {
+    if (st.paused || pauseOnLoad_ || st.ended)
+      unpause();
+    else
+      pause();
+  } else if (c == "Seek") {
+    if (loaded && m.seekTicks >= 0) video_->seek(media::jf::ticksToSeconds(m.seekTicks), true);
+  } else if (c == "Rewind") {
+    if (loaded) video_->seekRelative(-10);
+  } else if (c == "FastForward") {
+    if (loaded) video_->seekRelative(30);
+  } else if (c == "NextTrack") {
+    if (jellyfinFollows() && jfQueue_.next())
+      jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
+    else if (hasNext_ && mode_ == Mode::Play)
+      playNext();
+  } else if (c == "PreviousTrack") {
+    // Near the start: the entry before; else back to the start.
+    if (jellyfinFollows() && st.position < 5 && jfQueue_.previous())
+      jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
+    else if (loaded)
+      video_->seek(0, true);
+  } else {
+    LOGI("jellyfin cast: %s is not handled", c.c_str());
+    return;
+  }
+  if (playback_) playback_->reportSoon();
+  touchActivity();
+}
+
+void App::jellyfinGeneral(const media::jfremote::Message& m) {
+  const std::string& c = m.command;
+  auto number = [&](const char* k, int def) {
+    std::string v = m.arg(k);
+    char* end = nullptr;
+    long n = std::strtol(v.c_str(), &end, 10);
+    return v.empty() || !end || *end ? def : int(n);
+  };
+  auto key = [&](NavKey k) {
+    // The headset asleep takes no steps.
+    if (lifecycle_ == Lifecycle::Hidden) return;
+    touchActivity();
+    if (mode_ == Mode::Play)
+      handleKey(k);
+    else
+      handleBrowseKey(k);
+  };
+  if (c == "SetVolume") {
+    setVolume(number("Volume", castVolume_), castMuted_);
+  } else if (c == "VolumeUp" || c == "VolumeDown") {
+    setVolume(castVolume_ + (c == "VolumeUp" ? 5 : -5), castMuted_);
+  } else if (c == "Mute" || c == "Unmute" || c == "ToggleMute") {
+    setVolume(castVolume_, c == "Mute" ? true : c == "Unmute" ? false : !castMuted_);
+  } else if (c == "SetAudioStreamIndex") {
+    jellyfinSetTrack(true, number("Index", -1), true);
+  } else if (c == "SetSubtitleStreamIndex") {
+    jellyfinSetTrack(false, number("Index", -1), true);
+  } else if (c == "DisplayMessage") {
+    std::string head = m.arg("Header"), text = m.arg("Text");
+    std::string line = head.empty() ? text : text.empty() ? head : head + "  \xC2\xB7  " + text;
+    if (line.empty()) return;
+    showNotice(line);
+    int ms = number("TimeoutMs", 4000);
+    noticeUntil_ = time_ + std::clamp(ms / 1000.0, 1.6, 15.0);
+  } else if (c == "GoHome") {
+    if (lifecycle_ == Lifecycle::Hidden) return;
+    if (mode_ != Mode::Browse) stopPlayback();
+    setQuickBar(false);
+    browser_->showHome();
+  } else if (c == "Back") {
+    key(NavKey::Back);
+  } else if (c == "Select") {
+    key(NavKey::Accept);
+  } else if (c == "MoveUp" || c == "MoveDown" || c == "MoveLeft" || c == "MoveRight") {
+    key(c == "MoveUp" ? NavKey::Up : c == "MoveDown" ? NavKey::Down : c == "MoveLeft" ? NavKey::Left : NavKey::Right);
+  } else {
+    LOGI("jellyfin cast: %s is not handled", c.c_str());
+  }
+}
+
+std::string App::scriptJellyfinCastLine() const {
+  JellyfinCast c = jellyfinCast();
+  std::string q;
+  for (auto& id : jfQueue_.items()) q += (q.empty() ? "" : ",") + id;
+  std::string item = playback_ ? playback_->playable().item.id : std::string();
+  const PlayerState& st = video_->state();
+  media::PlayerReport r = playback_ ? jellyfinReport(playback_->playable()) : media::PlayerReport{};
+  const char* state = mode_ == Mode::Starting                  ? "loading"
+                      : mode_ != Mode::Play || !playback_      ? "none"
+                      : !st.loaded                             ? "loading"
+                      : st.paused || pauseOnLoad_ || st.ended ? "paused"
+                                                               : "playing";
+  char buf[768];
+  std::snprintf(buf, sizeof buf,
+                "JFCAST available=%d allowed=%d connected=%d item=%s state=%s pos=%.1f queue=%s index=%d "
+                "volume=%d muted=%d audio=%d sub=%d error=%s",
+                int(c.available), int(c.allowed), int(c.connected), item.empty() ? "-" : item.c_str(), state,
+                st.position, q.empty() ? "-" : q.c_str(), jfQueue_.index(), castVolume_, int(castMuted_),
+                r.audioStream, r.subtitleStream, c.error.empty() ? "-" : c.error.c_str());
+  return buf;
+}
+
+bool App::scriptJellyfinCastIs(const std::string& want) const {
+  if (want == "connected") return jfRemote_ && jfRemote_->connected();
+  if (want == "disconnected") return !jfRemote_ || !jfRemote_->connected();
+  std::string line = scriptJellyfinCastLine();
+  return line.find(" state=" + want + " ") != std::string::npos;
 }
 
 void App::setBackgroundDownloads(bool on) {
@@ -835,6 +1150,7 @@ void App::setLifecycle(Lifecycle l) {
   }
   if (was == Lifecycle::Hidden && mode_ == Mode::Play) showControls(true);  // awake, paused, controls up
   if (lounge_) lounge_->setHidden(l == Lifecycle::Hidden);
+  if (jfRemote_) jfRemote_->setHidden(l == Lifecycle::Hidden);
   for (auto& p : pointers_) p.router.cancel();
   peekHeld_ = false;
 }
@@ -998,6 +1314,8 @@ void App::openRepository(const media::Session& s, const std::string& key) {
     configDirty_ = true;
   };
   repo_->onModeChange = [this] { repositoryModeChanged(); };
+  repo_->playerReport = [this](const media::Playable& p) { return jellyfinReport(p); };
+  if (jfRemote_) jfRemote_->setTarget(s, repo_->jellyfinBase());
   repo_->onAddressChange = [this] { addressChanged(); };
   repo_->onSeerrSession = [this](const media::SeerrSession* fresh) {
     if (devSeerr_) return;  // the development file is never written
@@ -1407,6 +1725,7 @@ void App::startPlayback(media::Playable p) {
   videoFrameShown_ = mode_ == Mode::Play;
   media::Item item = p.item;
   playback_ = std::make_unique<media::PlaybackSession>(repo_.get(), std::move(p));
+  playback_->reportSoon();  // the start report comes before the tracks are chosen
   // Comments for YouTube videos; open again if they were open for the last one.
   ui_->setCommentsAvailable(!youtubePlaying().empty());
   if (youtubePlaying().empty())
@@ -1559,7 +1878,8 @@ void App::updatePlayback(float dt) {
   const PlayerState& st = video_->state();
   if (playback_) playback_->update(time_, st.loaded, st.position, st.duration, st.paused, st.ended);
   if (mode_ != Mode::Play) return;
-  if (hasNext_ && !upNextDismissed_ && !upNextShown_ && st.loaded && st.duration > 0) {
+  bool queueNext = jellyfinFollows() && jfQueue_.hasNext();
+  if (hasNext_ && !queueNext && !upNextDismissed_ && !upNextShown_ && st.loaded && st.duration > 0) {
     double remaining = st.duration - st.position;
     double lead = upNextLead(st.chapters, st.duration, kUpNextLead);
     if (st.ended || (remaining <= lead && st.position > st.duration * 0.5)) showUpNext(true);
@@ -1573,6 +1893,14 @@ void App::updatePlayback(float dt) {
         cast_.queue()[cast_.index()] == yt && cast_.ended(next)) {
       LOGI("cast: video ended, next in the phone's list (%d of %zu)", cast_.index() + 1, cast_.queue().size());
       castAct(next);
+      return;
+    }
+    // The Jellyfin phone's queue goes on to its next entry.
+    if (queueNext) {
+      jfQueue_.next();
+      LOGI("jellyfin cast: the item ended, next in the phone's queue (%d of %d)", jfQueue_.index() + 1,
+           jfQueue_.size());
+      jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
       return;
     }
   }

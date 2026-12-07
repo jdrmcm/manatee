@@ -47,6 +47,7 @@ add_library(matinee_media STATIC
   src/core/qr.cpp
   src/core/tasks.cpp
   src/net/http.cpp
+  src/net/websocket.cpp
   src/media/model.cpp
   src/media/tracks.cpp
   src/media/jellyfin_api.cpp
@@ -71,6 +72,7 @@ add_library(matinee_media STATIC
   src/media/youtube_repository.cpp
   src/media/youtube_auth.cpp
   src/media/lounge.cpp
+  src/media/jellyfin_remote.cpp
   src/media/background.cpp
 )
 target_include_directories(matinee_media PUBLIC src)

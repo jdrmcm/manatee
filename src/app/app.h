@@ -23,6 +23,7 @@
 #include "gfx/texture_cache.h"
 #include "input/input.h"
 #include "media/cache_store.h"
+#include "media/jellyfin_remote.h"
 #include "media/library_repository.h"
 #include "media/volumes.h"
 #include "media/playback_session.h"
@@ -208,7 +209,9 @@ class App : public browse::BrowserHost {
   int64_t backgroundSince() const override;
   void backgroundSeen() override;
   CastStatus castStatus() const override;
-  uint64_t castVersion() const override { return castVersion_ + (lounge_ ? lounge_->version() : 0); }
+  uint64_t castVersion() const override {
+    return castVersion_ + (lounge_ ? lounge_->version() : 0) + (jfRemote_ ? jfRemote_->version() : 0);
+  }
   media::Lounge* lounge() override { return lounge_.get(); }
   void setCasting(bool on) override;
   void forgetPhones() override;
@@ -216,6 +219,12 @@ class App : public browse::BrowserHost {
   // Scripts: the cast state in one line, and the state code the phone sees.
   std::string scriptCastLine() const;
   int scriptCastState() const { return media::lounge::stateCode(castView()); }
+  JellyfinCast jellyfinCast() const override;
+  void setJellyfinCasting(bool on) override;
+  // Scripts: casting from the Jellyfin apps in one line, and whether it is
+  // in a state: connected, playing, paused, loading or none.
+  std::string scriptJellyfinCastLine() const;
+  bool scriptJellyfinCastIs(const std::string& state) const;
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -307,6 +316,19 @@ class App : public browse::BrowserHost {
   media::lounge::PlayerView castView() const;
   void castTick();
   void updateCastWanted();
+  // Casting from the Jellyfin apps (media/jellyfin_remote.h): a command
+  // from a phone, the entry of its queue to open, what the reports carry,
+  // and the tracks it asked for once the file is open.
+  void jellyfinMessage(const media::jfremote::Message& m);
+  void jellyfinPlaystate(const media::jfremote::Message& m);
+  void jellyfinGeneral(const media::jfremote::Message& m);
+  void jellyfinOpen(int64_t startTicks, const std::string& sourceId, int audio, int subtitle);
+  media::PlayerReport jellyfinReport(const media::Playable& p) const;
+  bool jellyfinFollows() const;  // the item playing is the queue's entry
+  void jellyfinTracks();
+  void jellyfinSetTrack(bool audio, int streamIndex, bool remember);
+  std::vector<media::jfremote::TrackRef> trackRefs(bool audio) const;
+  void setVolume(int volume, bool muted);
   bool previewAt(double t, ui::Preview& out);
 
   AppOptions opts_;
@@ -377,6 +399,14 @@ class App : public browse::BrowserHost {
   int castVolume_ = 100;
   bool castMuted_ = false;
   uint64_t castVersion_ = 1;
+  std::unique_ptr<media::JellyfinRemote> jfRemote_;  // none with --offline
+  media::jfremote::Queue jfQueue_;
+  bool jfCastAllowed_ = true;  // jellyfin.cast
+  // Tracks a Play asked for, set once the item's file is open.
+  struct {
+    std::string itemId;
+    int audio = media::jfremote::kUnset, subtitle = media::jfremote::kUnset;
+  } jfTracks_;
   net::BlockedTransport* blocked_ = nullptr;  // --offline
   std::unique_ptr<browse::Browser> browser_;
   std::unique_ptr<Surface> browserSurface_;

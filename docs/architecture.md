@@ -13,8 +13,9 @@ src/
                         local store, image loader, playback reporting,
                         downloads, offline library, progress sync, media
                         addresses, yt-dlp, YouTube's InnerTube API, the
-                        Lounge cast target (no GL, no UI)
-  net/                  HTTP over libcurl
+                        Lounge cast target, the Jellyfin remote-control
+                        session (no GL, no UI)
+  net/                  HTTP and websockets over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses
   gfx/                  GL loader, shaders, 2D painter, fonts, scene renderer,
@@ -43,7 +44,8 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         choice, page stack, media addresses, yt-dlp and
                         Deno handling, subprocesses, InnerTube parsing,
                         the YouTube repository and download queue, the
-                        Lounge messages, state machine and session
+                        Lounge messages, state machine and session, the
+                        Jellyfin remote-control messages, queue and session
 tests/innertube/        trimmed InnerTube answers the parsers are tested on
 tests/lounge/           bind chunks in the shapes YouTube sends
 tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
@@ -692,7 +694,10 @@ works the same for both.
 - Requests use 3 s connect and 15 s total timeouts and abort when the
   repository is destroyed. Nothing on the main thread waits on the network:
   the UI comes up first and fills in.
-- The client sends `Authorization: MediaBrowser Client="matinee", ...`.
+- The client sends `Authorization: MediaBrowser Client="matinee", ...`
+  with `Device="matinee (Steam Frame)"` on the headset build and
+  `"matinee (Linux)"` on the desktop one; the server shows that name in
+  its device list and in the phone's cast menu.
 - Sign-in: `probeServer` tries https, then http, then port 8096 when those
   were not typed, and keeps the address after redirects. Quick Connect
   (`/QuickConnect/Initiate`, poll `/QuickConnect/Connect` every 3 s,
@@ -1177,6 +1182,97 @@ linked, or while the Link with TV code page is open; `App::setLifecycle`
 tells the `Lounge` when the app is hidden, and it closes the session
 after five minutes of that. The design, comments, sign-in and the cast
 target are in [youtube.md](youtube.md).
+
+## Casting from the Jellyfin apps
+
+The app shows up in the "Play on" list of the Jellyfin phone apps and of
+jellyfin-web's cast menu, and does what that remote sends. Two things put
+a session in the list: its capabilities and an open websocket. The server
+lists a session as remote-controllable (`SupportsRemoteControl`) only
+while both hold.
+
+`media/jellyfin_remote.*` has two parts, as the Lounge does:
+
+- `jfremote`: no network. `parseMessage` reads the socket's JSON
+  (`{"MessageType", "Data"}`); `capabilitiesBody` is the body of
+  `POST /Sessions/Capabilities/Full` (`PlayableMediaTypes` Video and
+  Audio, `SupportsMediaControl`, the commands in `supportedCommands`);
+  `socketUrl` turns the address in use into
+  `ws(s)://.../socket?api_key=&deviceId=`; `Queue` is the list the phone
+  sent, with a playlist item id per entry; `playerTrack` and
+  `jellyfinStream` turn Jellyfin stream indexes into mpv track ids and
+  back. Jellyfin numbers a file's streams in container order with
+  external subtitles after them; mpv numbers each kind from 1, the file's
+  own tracks first, then the ones it was handed. So the n-th embedded
+  stream of a kind is the n-th embedded track, and the same for external
+  ones.
+- `JellyfinRemote`: one thread. While wanted, it posts the capabilities,
+  then opens the socket with the same `Authorization` header as every
+  other request (so the server ties it to the same session), sends
+  `KeepAlive` every half of the server's `ForceKeepAlive` period (60 s on
+  the server, so every 30 s), and hands every other message to the app.
+  It drops the socket and connects again when the address in use moves
+  (`ServerBase::version`, shared with the repository through
+  `LibraryRepository::jellyfinBase`), when the session changes, when the
+  server says nothing for three keep-alive intervals, and after a close
+  or a failed send. Failed tries wait 2, 4, 8 ... up to 60 s; being shown
+  again or a settings change tries at once.
+
+`net/websocket.*` is a small text-only websocket client over libcurl
+(`CURLOPT_CONNECT_ONLY` 2, `curl_ws_recv`, `curl_ws_send`, a `poll` on the
+socket). curl answers pings itself. Debian 13 ships libcurl 8.14 with
+websockets on, as does the desktop.
+
+The app owns the remote, not the library store: `App::openRepository`
+hands it the session and addresses, and `App::castTick` sets it wanted
+each frame while casting is allowed (Settings, Server, Casting, saved as
+`jellyfin.cast`, on by default), the repository is signed in and online.
+`--offline` never makes one. `App::setLifecycle` tells it when the app is
+hidden; after five minutes hidden the socket closes, and it opens again
+when the app is shown, as the YouTube cast session does.
+
+Messages reach the main thread through the main queue
+(`App::jellyfinMessage`):
+
+- `Play` builds the queue: `PlayNow` replaces it and plays the entry at
+  `StartIndex` from `StartPositionTicks` (from the start when not given);
+  `PlayNext` adds after the entry playing, `PlayLast` at the end, both
+  start playing when nothing does. Something started in the headset
+  joins the queue first, so it stays the entry playing. The server
+  already expands shows and seasons into episodes, makes instant mixes
+  and shuffles before it sends. The item opens from any page through the
+  usual `play` path (`App::jellyfinOpen`), so a download plays from disk.
+  `MediaSourceId` picks that source (`Item::playSourceId`), and the audio
+  and subtitle streams are set once the file is open, after the player's
+  own choice. Hidden, the item opens paused. The end of an entry opens
+  the next one instead of the Up Next card.
+- `Playstate`: Stop (also empties the queue), Pause, Unpause (not while
+  hidden), PlayPause, Seek, Rewind (10 s), FastForward (30 s), NextTrack
+  (the queue's next entry, else the next episode), PreviousTrack (the
+  entry before within the first 5 s, else back to the start).
+- `GeneralCommand`: SetVolume, VolumeUp and VolumeDown (5 at a time),
+  Mute, Unmute, ToggleMute, SetAudioStreamIndex and SetSubtitleStreamIndex
+  (kept for the show or movie, as a pick in the player is),
+  DisplayMessage (the notice over the screen, for its `TimeoutMs` up to
+  15 s), GoHome (stops playback, opens home), Back, Select and MoveUp,
+  MoveDown, MoveLeft, MoveRight (the stick's steps; not while hidden).
+
+The phone reads what plays from the playback reports, so they carry more
+while this exists: `LibraryRepository::playerReport` (the app's
+`App::jellyfinReport`) adds `VolumeLevel`, `IsMuted`, `AudioStreamIndex`,
+`SubtitleStreamIndex`, `NowPlayingQueue` and `PlaylistItemId`
+(`jf::addPlayerReport`). Something started in the headset reports a
+queue of one. A command that changes what the phone shows asks
+`PlaybackSession::reportSoon`, a progress report half a second later,
+once mpv has applied it; one also follows each start, when the tracks are
+known. The volume is the player's own (shared with the YouTube cast).
+
+Each connect, disconnect and command is a `jellyfin cast:` log line;
+tokens never are, and neither is the text of a message.
+
+Songs: the capabilities name Audio, so the phone offers the app for
+music too. Jellyfin's `Audio` items count as videos and play with a dark
+screen; no music library shows in the browser.
 
 ## Seerr
 

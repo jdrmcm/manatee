@@ -123,6 +123,9 @@ struct Item {
   // out ("3 years ago", "Apr 23, 2005"). Channels: subscribers and the
   // number of videos.
   std::string views, published;
+  // Play this media source instead of the first (a remote control asked
+  // for it). Not stored.
+  std::string playSourceId;
 };
 
 // Titles from the request service that are not in the library have ids
@@ -251,6 +254,21 @@ struct Playable {
   // Sound from a separate stream or file (YouTube), added as an external
   // audio track. Empty: `url` has the sound.
   std::string audioUrl;
+};
+
+// What a playback report carries for remote controls (the phone's
+// Jellyfin app shows it): volume, the streams in Jellyfin's numbers, and
+// the queue with the playing entry.
+struct PlayerReport {
+  bool valid = false;
+  int volume = 100;
+  bool muted = false;
+  int audioStream = -1, subtitleStream = -1;  // -1: unknown or off
+  struct Entry {
+    std::string id, playlistItemId;
+  };
+  std::vector<Entry> queue;
+  std::string playlistItemId;
 };
 
 // Picks subtitles for `p` (fills selectSubtitle, subtitleLanguage and

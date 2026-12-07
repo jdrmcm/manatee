@@ -40,8 +40,17 @@ LibraryLanguages parseLanguages(const nlohmann::json& j);
 // Path and query (no host) for one page of a library grid.
 std::string libraryPath(const LibraryQuery& q, const std::string& userId);
 
+// The device name the server shows (in the phone's cast list too):
+// "matinee (Steam Frame)" on the headset build, "matinee (Linux)" on the
+// desktop one.
+std::string deviceName();
+
 // The "Authorization: MediaBrowser ..." header. `token` may be empty.
 std::string authHeader(const std::string& deviceName, const std::string& deviceId, const std::string& version,
                        const std::string& token);
+
+// Adds what remote controls read to a playback report body: volume, mute,
+// the audio and subtitle streams, and the queue.
+void addPlayerReport(nlohmann::json& body, const PlayerReport& r);
 
 }  // namespace mt::media::jf

@@ -33,6 +33,12 @@ These exist but have not been proven on real hardware or servers.
   or pause, the queue and its reconnecting have only met
   `tools/fake_lounge.py` (youtube.md, Link with TV code, What still needs
   a phone).
+- Casting from the Jellyfin apps. A real server (10.11) lists the app as
+  remote-controllable while it runs; a phone sending Play, the remote's
+  position, tracks, volume and queue, and the keep-alive over hours have
+  only met `tools/fake_jellyfin.py`. Check the Jellyfin iPhone app's
+  "Play on" list, a film and a two-episode queue from it, pause, seek,
+  tracks, volume, next and stop, and that the remote's position follows.
 - Background downloads on the Frame: the systemd unit, a close from Steam
   (does it send a signal?), the charger supply's name in sysfs, and
   whether the sleep lock holds against Steam's own suspend.
@@ -62,12 +68,11 @@ These exist but have not been proven on real hardware or servers.
   and quiet parts.
 - 3D and 180/360 video.
 - Show the active audio and subtitle choice on episode and movie pages.
-- Cast from the phone. matinee shows up as a Jellyfin remote-control
-  session, so the Jellyfin phone app's "Play on" list includes it: pick a
-  film on the phone, and it plays in the headset. The phone then works as a
-  remote (pause, seek, audio and subtitle tracks, volume). It goes the
-  other way too: stop in the headset and resume on the phone, since both
-  report progress to the same server. YouTube casting is phase 5 below.
+- Casting from the Jellyfin apps, beyond what exists: repeat and shuffle
+  modes (`SetRepeatMode`, `SetShuffleQueue`), the phone removing or
+  moving queue entries (the server sends no message for that; it would
+  mean reading the session's queue back), a now-playing picture for
+  songs instead of a dark screen, and playback speed.
 - AirPlay from an iPhone: screen mirroring first, then sending video from
   apps such as Infuse. The phone's screen shows on matinee's screen, with
   the same placement, curve, environments and Pinned mode as any video.

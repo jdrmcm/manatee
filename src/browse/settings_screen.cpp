@@ -1,7 +1,8 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt,
 // environment), YouTube (the account, linked phones and casting, yt-dlp,
 // the cookies fallback), the
-// server (addresses, Seerr, sign out), playback (each library's default
+// server (addresses, Seerr, sign out, casting from the Jellyfin apps),
+// playback (each library's default
 // audio and subtitles), and downloads after the app closes. Two columns;
 // the page scrolls when the focus moves below the fold.
 // Everything here is also reachable where it is used (the quick bar, a
@@ -139,6 +140,7 @@ class SettingsScreen : public Screen {
     addressesShown_ = b_.host().addressesVersion();
     syncPrefs();
     syncServer();
+    syncJellyfinCast();
   }
 
   Node* initialFocus() override {
@@ -344,6 +346,15 @@ class SettingsScreen : public Screen {
         signOut_->setLabel("Sign out?");
       }
     };
+
+    // "Play on" from the Jellyfin apps.
+    r = row(col, "Casting");
+    jfCastOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setJellyfinCasting(false); });
+    jfCastOn_ = choice(r, Icon::None, "Allow Jellyfin apps", [this] { b_.host().setJellyfinCasting(true); });
+    jfCastText_ = r->add<Label>("", look::kSmall);
+    jfCastText_->color = theme().textDim;
+    jfCastText_->grow = 1;
+    jfCastText_->setWrap(kColumn - kLabelW - 440, 1);
   }
 
   void buildPlayback(Node* col) {
@@ -474,6 +485,21 @@ class SettingsScreen : public Screen {
     castOn_->setSelected(c.allowed);
     castForget_->setVisible(c.linked);
     if (confirmForget_ <= 0) castForget_->setLabel("Forget phones");
+    syncJellyfinCast();
+  }
+
+  void syncJellyfinCast() {
+    if (!jfCastText_) return;
+    BrowserHost::JellyfinCast c = b_.host().jellyfinCast();
+    std::string t = !c.available ? "Needs the network"
+                    : !c.allowed ? ""
+                    : !c.signedIn ? "Needs sign-in"
+                    : c.connected ? "Ready"
+                    : c.error.empty() ? "Connecting"
+                                      : c.error;
+    jfCastText_->setText(t);
+    jfCastOff_->setSelected(!c.allowed);
+    jfCastOn_->setSelected(c.allowed);
   }
 
   void syncAccount() {
@@ -753,6 +779,8 @@ class SettingsScreen : public Screen {
   ActionButton *ytAccountButton_ = nullptr, *cookiesOff_ = nullptr, *cookiesOn_ = nullptr;
   uint64_t ytShown_ = 0;
   float confirmYtOut_ = 0;
+  Label* jfCastText_ = nullptr;
+  ActionButton *jfCastOff_ = nullptr, *jfCastOn_ = nullptr;
   Label* castText_ = nullptr;
   ActionButton *castLink_ = nullptr, *castOff_ = nullptr, *castOn_ = nullptr, *castForget_ = nullptr;
   uint64_t castShown_ = 0;

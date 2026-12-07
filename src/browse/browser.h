@@ -119,6 +119,18 @@ class BrowserHost {
   // The Link with TV code page is open: hold the session even before a
   // phone has linked.
   virtual void castLinkOpen(bool open) {}
+
+  // Casting from the Jellyfin apps ("Play on", media/jellyfin_remote.h).
+  // Its changes also move castVersion().
+  struct JellyfinCast {
+    bool available = false;  // this run can be a cast target (online)
+    bool allowed = true;     // Settings, Allow casting from Jellyfin apps
+    bool signedIn = false;
+    bool connected = false;  // the server's socket is open
+    std::string error;
+  };
+  virtual JellyfinCast jellyfinCast() const { return {}; }
+  virtual void setJellyfinCasting(bool on) {}
 };
 
 class Browser;

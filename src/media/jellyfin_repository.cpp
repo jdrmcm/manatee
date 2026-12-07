@@ -1,5 +1,6 @@
 #include "media/jellyfin_repository.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <mutex>
 #include <random>
@@ -15,7 +16,6 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kDeviceName = "Linux";
 constexpr int kRowLimit = 16;
 
 json parseJson(const std::string& s) { return json::parse(s, nullptr, false); }
@@ -74,7 +74,7 @@ JellyfinRepository::JellyfinRepository(Session session, CacheStore* store, net::
       transport_(transport),
       main_(main),
       pool_(threads, "mt-jellyfin") {
-  authHeader_ = jf::authHeader(kDeviceName, session_.deviceId, kVersion, session_.accessToken);
+  authHeader_ = jf::authHeader(jf::deviceName(), session_.deviceId, kVersion, session_.accessToken);
 }
 
 JellyfinRepository::~JellyfinRepository() {
@@ -398,8 +398,8 @@ std::string JellyfinRepository::libraryOf(const Item& item) {
 }
 
 void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
-  std::string id = item.id;
-  pool_.post([this, id, cb] {
+  std::string id = item.id, want = item.playSourceId;
+  pool_.post([this, id, want, cb] {
     net::Response res = get("/Items/" + id + "?userId=" + session_.userId + "&fields=" + jf::kDetailFields);
     Item it;
     if (res.ok()) {
@@ -412,6 +412,10 @@ void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
     }
     it.libraryId = libraryOf(it);
     if (store_) store_->put("item/" + id, serialize(it));
+    // Another source asked for: it goes first, so the track choice reads it.
+    for (size_t i = 1; i < it.sources.size(); ++i)
+      if (!want.empty() && it.sources[i].id == want)
+        std::rotate(it.sources.begin(), it.sources.begin() + long(i), it.sources.begin() + long(i) + 1);
     const MediaSource& src = it.sources[0];
     Playable p;
     p.item = it;
@@ -467,6 +471,7 @@ void JellyfinRepository::reportStart(const Playable& p, double position, bool pa
             {"PlaySessionId", p.playSessionId}, {"PositionTicks", jf::secondsToTicks(position)},
             {"IsPaused", paused},         {"PlayMethod", "DirectPlay"},
             {"CanSeek", true}};
+  if (playerReport) jf::addPlayerReport(j, playerReport(p));
   std::string body = j.dump();
   pool_.post([this, body] { post("/Sessions/Playing", body); });
 }
@@ -476,6 +481,7 @@ void JellyfinRepository::reportProgress(const Playable& p, double position, bool
             {"PlaySessionId", p.playSessionId}, {"PositionTicks", jf::secondsToTicks(position)},
             {"IsPaused", paused},         {"PlayMethod", "DirectPlay"},
             {"CanSeek", true},            {"EventName", "timeupdate"}};
+  if (playerReport) jf::addPlayerReport(j, playerReport(p));
   std::string body = j.dump();
   pool_.post([this, body] { post("/Sessions/Playing/Progress", body); });
 }
@@ -485,6 +491,15 @@ void JellyfinRepository::reportStop(const Playable& p, double position) {
             {"MediaSourceId", p.mediaSourceId},
             {"PlaySessionId", p.playSessionId},
             {"PositionTicks", jf::secondsToTicks(position)}};
+  if (playerReport) {
+    PlayerReport r = playerReport(p);
+    if (r.valid) {
+      json q = json::array();
+      for (auto& e : r.queue) q.push_back({{"Id", e.id}, {"PlaylistItemId", e.playlistItemId}});
+      j["NowPlayingQueue"] = q;
+      if (!r.playlistItemId.empty()) j["PlaylistItemId"] = r.playlistItemId;
+    }
+  }
   std::string body = j.dump();
   pool_.post([this, body] {
     post("/Sessions/Playing/Stopped", body);
@@ -566,7 +581,7 @@ QuickConnectStart quickConnectInitiate(net::Transport& t, const std::string& ser
   net::Request r;
   r.method = "POST";
   r.url = serverUrl + "/QuickConnect/Initiate";
-  r.headers = {jf::authHeader(kDeviceName, deviceId, JellyfinRepository::kVersion, "")};
+  r.headers = {jf::authHeader(jf::deviceName(), deviceId, JellyfinRepository::kVersion, "")};
   r.timeoutMs = 8000;
   net::Response res = t.send(r);
   if (res.status == 401 || res.status == 403) {
@@ -589,7 +604,7 @@ int quickConnectPoll(net::Transport& t, const std::string& serverUrl, const std:
                      const std::string& secret) {
   net::Request r;
   r.url = serverUrl + "/QuickConnect/Connect?secret=" + net::urlEncode(secret);
-  r.headers = {jf::authHeader(kDeviceName, deviceId, JellyfinRepository::kVersion, "")};
+  r.headers = {jf::authHeader(jf::deviceName(), deviceId, JellyfinRepository::kVersion, "")};
   r.timeoutMs = 8000;
   net::Response res = t.send(r);
   if (res.status == 404 || res.status == 401 || res.status == 403) return -1;
@@ -603,7 +618,7 @@ bool quickConnectFinish(net::Transport& t, const ServerInfo& server, const std::
   net::Request r;
   r.method = "POST";
   r.url = server.url + "/Users/AuthenticateWithQuickConnect";
-  r.headers = {jf::authHeader(kDeviceName, deviceId, JellyfinRepository::kVersion, ""),
+  r.headers = {jf::authHeader(jf::deviceName(), deviceId, JellyfinRepository::kVersion, ""),
                "Content-Type: application/json"};
   r.body = json{{"Secret", secret}}.dump();
   r.timeoutMs = 10000;

@@ -16,6 +16,12 @@ class PlaybackSession {
   void update(double now, bool loaded, double position, double duration, bool paused, bool ended);
   // Leaving playback (back, next episode, quit).
   void stop(double position);
+  // A progress report in a moment (a remote control changed the volume or
+  // a track, and its phone should see it once the player has it).
+  void reportSoon() {
+    soon_ = true;
+    soonAt_ = -1;
+  }
 
   const Playable& playable() const { return p_; }
   bool started() const { return started_; }
@@ -24,12 +30,15 @@ class PlaybackSession {
 
   static constexpr double kProgressInterval = 10.0;
   static constexpr double kSaveInterval = 3.0;
+  static constexpr double kSoonDelay = 0.5;
 
  private:
   Repository* repo_;
   Playable p_;
   bool started_ = false, ended_ = false, stopped_ = false;
   bool lastPaused_ = false;
+  bool soon_ = false;
+  double soonAt_ = -1;
   double lastReport_ = 0, lastPos_ = 0, lastNow_ = 0, lastSave_ = 0, savedPos_ = -1;
   int reports_ = 0;
 };
