@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "core/math.h"
+#include "input/input.h"
 
 namespace mt {
 
@@ -41,6 +42,27 @@ class RayFilter {
 // Tilts a ray up about the controller's own X axis (or the world's, if
 // that is unknown), so a hand resting low can still point at the screen.
 Vec3 tiltRay(Vec3 dir, Vec3 right, float degreesUp);
+
+// The ray tilt toggle: while on, controller rays point kDegrees higher than
+// the controller does. Hands and the mouse keep their rays. The angle eases
+// in and out so the ray does not jump.
+class RayTilt {
+ public:
+  static constexpr float kDegrees = 30;
+  bool on() const { return on_; }
+  void set(bool on) { on_ = on; }
+  void toggle() { on_ = !on_; }
+  // Jumps to the target angle (at start).
+  void snap() { angle_ = on_ ? kDegrees : 0; }
+  // Moves the angle toward its target. True while it moves.
+  bool step(float dt);
+  float angle() const { return angle_; }
+  void apply(PointerState& p) const;
+
+ private:
+  bool on_ = false;
+  float angle_ = 0;
+};
 
 // Turns `dir` by a random angle of up to `degrees` (scripts: a shaky hand).
 // `state` holds the random generator.

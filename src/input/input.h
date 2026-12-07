@@ -25,7 +25,8 @@ struct PointerState {
 };
 
 // Peek: a short press of the peek button toggles passthrough on or off.
-enum class NavKey { Up, Down, Left, Right, Accept, Back, Menu, Recenter, PlayPause, Peek };
+// RayTilt: turns the controller ray tilt on or off.
+enum class NavKey { Up, Down, Left, Right, Accept, Back, Menu, Recenter, PlayPause, Peek, RayTilt };
 
 struct InputFrame {
   double time = 0;  // seconds

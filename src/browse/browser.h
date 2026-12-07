@@ -70,6 +70,7 @@ class BrowserHost {
     std::string accent;
     Placement placement = Placement::Follow;
     bool plane = false;
+    bool rayTilt = false;
     Environment environment = Environment::Void;
     bool passthroughAvailable = false;
   };
@@ -79,6 +80,7 @@ class BrowserHost {
   virtual void setAccent(const std::string& id) {}
   virtual void setPlacement(Placement p) {}
   virtual void setPlaneMode(bool on) {}
+  virtual void setRayTilt(bool on) {}
   virtual void setEnvironment(Environment e) {}
 };
 

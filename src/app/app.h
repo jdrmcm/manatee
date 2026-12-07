@@ -126,6 +126,11 @@ class App : public browse::BrowserHost {
   void stepBrightness(int steps);
   void setNight(bool on);
   void togglePeek();
+  // Controller rays point 30 degrees higher while on (ray.tilt).
+  void setRayTilt(bool on) override;
+  bool rayTilt() const { return rayTilt_.on(); }
+  // A short line over the top of the screen that fades after a moment.
+  void showNotice(const std::string& text);
   // Stick and arrows change the screen's size and distance until Back.
   void toggleAdjust();
   void setQuickBar(bool show);
@@ -267,7 +272,7 @@ class App : public browse::BrowserHost {
   std::string configPath_;
   PanelHost panels_;
   HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
-  HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr;
+  HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr, *noticeH_ = nullptr;
 
   // Tracking and plane mode
   HeadStabilizer stab_;
@@ -277,6 +282,7 @@ class App : public browse::BrowserHost {
   uint64_t prefsVersion_ = 1;
   Vec3 offset_;              // app world to runtime space
   RayFilter rayFilters_[3];
+  RayTilt rayTilt_;
   std::FILE* trace_ = nullptr;
   Lifecycle lifecycle_ = Lifecycle::Focused;
   bool pauseOnLoad_ = false;
@@ -360,6 +366,8 @@ class App : public browse::BrowserHost {
   ui::Smoothed upNextFade_{0, 0.11f};
   ui::Smoothed dockFade_{0, 0.15f};
   ui::Smoothed badgeFade_{0, 0.25f};
+  ui::Smoothed noticeFade_{0, 0.15f};
+  double noticeUntil_ = -100;
   ui::Smoothed handleFade_{0, 0.2f};
   ui::Smoothed cornerHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   bool controlsShown_ = false;

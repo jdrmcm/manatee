@@ -315,6 +315,7 @@ void DesktopFrontend::handleEvent(const SDL_Event& e) {
         case SDLK_TAB: case SDLK_M: if (!e.key.repeat) keys_.push_back(NavKey::Menu); break;
         case SDLK_R: if (!e.key.repeat) keys_.push_back(NavKey::Recenter); break;
         case SDLK_SPACE: if (!e.key.repeat) keys_.push_back(NavKey::PlayPause); break;
+        case SDLK_T: if (!e.key.repeat) keys_.push_back(NavKey::RayTilt); break;
         case SDLK_Q:
           if (e.key.mod & SDL_KMOD_CTRL) app_->requestQuit();
           break;

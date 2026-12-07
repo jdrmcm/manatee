@@ -51,7 +51,7 @@ Notes:
 - Interaction profile: `/interaction_profiles/valve/frame_controller_valve`, enabled by `XR_VALVE_frame_controller_interaction`. (Confirmed, [Valve input page][input]. Tested: the runtime lists the extension and binds this profile on both hands; the per-button bindings are not yet checked.)
 - Right hand: `a`, `b`, `menu`, `system`, `bumper`, `squeeze` (click, value), `trigger` (click, value), `thumbstick` (click, x, y), `grip/pose`, `aim/pose`, `output/haptic`.
 - Left hand: `dpad_up/down/left/right` (click), `view`, `system`, `bumper`, `squeeze`, `trigger`, `thumbstick`, `grip/pose`, `aim/pose`, `output/haptic`.
-- The page also lists `x` and `y` under the right hand. That looks like a copy error. matinee binds `a`/`b` on the right and the d-pad and `view` on the left only.
+- The page also lists `x` and `y` under the right hand, and SteamVR's `frame_controller_profile.json` has them too (A bottom, B right, X left, Y top). matinee binds `y`; if the runtime refuses it, matinee suggests the profile again without it.
 - Without a Frame binding, SteamVR falls back to a generic controller binding, then Oculus Touch, and remaps it. matinee suggests bindings for Frame, Index, Touch and the KHR simple controller.
 - The extension is not in the Khronos matrix, so matinee enables it only when the runtime lists it.
 

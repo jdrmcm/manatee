@@ -409,10 +409,12 @@ gives the old release for comparison.
 ## Checks that need a person in the headset
 
 1. **Buttons.** Each hand alone: trigger selects (press and drag scrolls),
-   squeeze grabs the screen, stick moves focus, stick click (tap plays or pauses, hold recenters), right
-   A accepts, right B and left bumper go back, right Menu and left View
-   open the controls (hold: peek), right bumper peeks, left d-pad moves
-   focus.
+   squeeze grabs the screen, stick moves focus, stick click (tap plays or pauses, hold recenters),
+   A and d-pad down accept, B and d-pad left go back, Y and d-pad up open
+   the controls (hold: peek), Menu and View peek (tap: toggle), either
+   bumper turns ray tilt on or off with a notice. Check the log for
+   `bindings for /interaction_profiles/valve/frame_controller_valve
+   rejected` (the runtime refused the right Y button).
 2. **Hands.** Put the controllers down: the log should show
    `interaction profile ...: /interaction_profiles/ext/hand_interaction_ext`,
    and a pinch should select.

@@ -26,7 +26,6 @@ constexpr double kStickFirstRepeat = 0.38, kStickRepeat = 0.14;
 constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt shows
 constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
 constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
-constexpr float kPlaneAimTilt = 30.0f;    // degrees the ray tilts up in plane mode
 
 float smoothK(float dt, float tau) { return 1.0f - std::exp(-dt / tau); }
 
@@ -136,6 +135,8 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   curve_.snap(placement_.curved ? 1.f : 0.f);
   planeMode_ = config_.getBool("plane.on", false);
   followOn_ = config_.getBool("plane.follow", true);
+  rayTilt_.set(config_.getBool("ray.tilt", false));
+  rayTilt_.snap();
   pinnedAtStart_ = config_.getBool("screen.pinned", false);
   ui::setAccent(config_.getString("ui.accent", ui::kDefaultAccent));
   stab_.setPlaneMode(planeMode_);
@@ -243,6 +244,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   upNextH_ = panels_.add(&ui_->upNext, surface(ui_->upNext, "upnext"), [this] { return ui_->upNextBox(); });
   dockH_ = panels_.add(&ui_->dock, surface(ui_->dock, "dock"), [this] { return ui_->dockBox(); });
   badgeH_ = panels_.add(&ui_->badge, surface(ui_->badge, "badge"), [this] { return ui_->badgeButton(); });
+  noticeH_ = panels_.add(&ui_->notice, surface(ui_->notice, "notice"), [this] { return ui_->noticeBox(); });
 
   // Library: network, caches, session.
   if (opts.offline) {
@@ -347,6 +349,7 @@ void App::saveConfig() {
   placement_.save(config_);
   config_.setBool("plane.on", planeMode_);
   config_.setBool("plane.follow", followOn_);
+  config_.setBool("ray.tilt", rayTilt_.on());
   config_.setBool("screen.pinned", anchors_.pinned());
   config_.set("ui.accent", ui::accentId());
   config_.set("view.env", env_ == Environment::Cinema        ? "cinema"
@@ -423,6 +426,22 @@ void App::setPlaneMode(bool on) {
   LOGI("plane mode %s", on ? "on" : "off");
 }
 
+void App::setRayTilt(bool on) {
+  if (on == rayTilt_.on()) return;
+  rayTilt_.set(on);
+  configDirty_ = true;
+  ++prefsVersion_;
+  touchActivity();
+  showNotice(on ? "Ray tilt on" : "Ray tilt off");
+  LOGI("ray tilt %s", on ? "on" : "off");
+}
+
+void App::showNotice(const std::string& text) {
+  ui_->setNotice(text);
+  noticeUntil_ = time_ + 1.6;
+  mainQueue_.post([] {});  // wakes an idle desktop loop to draw it
+}
+
 void App::setFollow(bool on) { setPlacement(on ? Placement::Follow : Placement::Lock); }
 
 Placement App::placementMode() const {
@@ -467,6 +486,7 @@ App::Prefs App::prefs() const {
   p.accent = ui::accentId();
   p.placement = placementMode();
   p.plane = planeMode_;
+  p.rayTilt = rayTilt_.on();
   p.environment = env_;
   p.passthroughAvailable = passthroughAvailable_;
   return p;
@@ -576,12 +596,12 @@ ResumeState App::suspend() {
 
 void App::printView() {
   std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d placement=%s "
-              "follows=%d fallback=%d trusted=%d jumps=%d peek=%d lifecycle=%d paused=%d\n",
+              "follows=%d fallback=%d trusted=%d jumps=%d peek=%d tilt=%d lifecycle=%d paused=%d\n",
               env_ == Environment::Cinema ? "cinema" : env_ == Environment::Passthrough ? "passthrough" : "void",
               passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_),
               placementName(placementMode()), anchors_.follows(),
               int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(), int(peekToggle_),
-              int(lifecycle_), int(video_->state().paused));
+              int(rayTilt_.on()), int(lifecycle_), int(video_->state().paused));
   std::fflush(stdout);
 }
 
@@ -1223,8 +1243,8 @@ void App::update(const InputFrame& in) {
   time_ = in.time;
   updateTracking(in, dt);
   // Input in the app's world: rays move by the tracking offset, controller
-  // rays tilt up in plane mode (aim from the lap) and are smoothed. Nothing
-  // reaches the UI while the app is not focused.
+  // rays tilt up while ray tilt is on, and all but the mouse are smoothed.
+  // Nothing reaches the UI while the app is not focused.
   InputFrame inx = in;
   if (lifecycle_ != Lifecycle::Focused) {
     inx.keys.clear();
@@ -1233,6 +1253,7 @@ void App::update(const InputFrame& in) {
     inx.peek = false;
     for (auto& p : inx.pointers) p.active = false;
   }
+  bool tilting = rayTilt_.step(dt);
   for (auto& p : inx.pointers) {
     if (!p.active) {
       if (p.id >= 0 && p.id < 3) rayFilters_[p.id].reset();
@@ -1240,10 +1261,9 @@ void App::update(const InputFrame& in) {
     }
     p.ray.origin = p.ray.origin - offset_;
     if (p.source == PointerSource::Hand) handsLastSeen_ = time_;
-    if (p.source != PointerSource::Mouse && p.id >= 0 && p.id < 3) {
-      if (planeMode_) p.ray.dir = tiltRay(p.ray.dir, p.right, kPlaneAimTilt);
+    rayTilt_.apply(p);
+    if (p.source != PointerSource::Mouse && p.id >= 0 && p.id < 3)
       p.ray.dir = rayFilters_[p.id].update(p.ray.dir, dt);
-    }
   }
   if (inx.peek != peekHeld_) {
     peekHeld_ = inx.peek;
@@ -1253,7 +1273,7 @@ void App::update(const InputFrame& in) {
   mainQueue_.drain();
   if (textures_) textures_->update(time_);
   const PlayerState& st = video_->state();
-  bool moving = false;
+  bool moving = tilting;
 
   if (!anchors_.valid()) {
     anchors_.start(head_);
@@ -1414,6 +1434,10 @@ void App::update(const InputFrame& in) {
       togglePeek();
       continue;
     }
+    if (k == NavKey::RayTilt) {
+      setRayTilt(!rayTilt_.on());
+      continue;
+    }
     if (adjusting_) {
       // Size and distance by steps; any other key ends adjusting.
       touchActivity();
@@ -1464,6 +1488,9 @@ void App::update(const InputFrame& in) {
   moving |= badgeFade_.step(dt);
   ui_->dock.setOpacity(ui::ease::outCubic(dockFade_));
   ui_->badge.setOpacity(ui::ease::outCubic(badgeFade_));
+  noticeFade_.set(time_ < noticeUntil_ ? 1.f : 0.f);
+  moving |= noticeFade_.step(dt) || time_ < noticeUntil_;
+  ui_->notice.setOpacity(ui::ease::outCubic(noticeFade_));
   float fade = ui::ease::outCubic(controlsFade_);
   ui_->controls.setOpacity(fade);
   ui_->quickBar.setOpacity(fade);
@@ -1976,6 +2003,15 @@ void App::layoutPanels() {
     b.sharedOffset = {x - b.width * 0.5f, -(y + b.height * 0.5f)};
   }
 
+  // Notice: over the top of the picture, in the middle.
+  {
+    PanelPlacement& n = noticeH_->pl;
+    size(noticeH_);
+    float y = geom_.height * 0.5f - geom_.height * 0.08f - n.height * 0.5f + margin * mpp;
+    n.pose = geom_.pose * Pose{{0, y, curveLift(n.width * 0.5f) + dist * 0.016f}, {}};
+    n.sharedOffset = {-n.width * 0.5f, -(y + n.height * 0.5f)};
+  }
+
   // Which panels show, take focus and take pointer hits.
   bool play = mode_ == Mode::Play;
   float fade = controlsFade_.value;
@@ -1998,6 +2034,9 @@ void App::layoutPanels() {
   badgeH_->shown = badgeFade_.value > 0.002f;
   badgeH_->focusable = false;
   badgeH_->interactive = badgeFade_.value > 0.5f;
+  noticeH_->shown = noticeFade_.value > 0.002f;
+  noticeH_->focusable = false;
+  noticeH_->interactive = false;
 }
 
 void App::updateFocusScopes() {

@@ -46,6 +46,19 @@ Vec3 tiltRay(Vec3 dir, Vec3 right, float degreesUp) {
   return normalize(Quat::axisAngle(axis, radians(degreesUp)).rotate(dir));
 }
 
+bool RayTilt::step(float dt) {
+  float target = on_ ? kDegrees : 0;
+  if (angle_ == target) return false;
+  angle_ += (target - angle_) * (1.0f - std::exp(-std::max(dt, 0.0f) / 0.07f));
+  if (std::fabs(target - angle_) < 0.05f) angle_ = target;
+  return true;
+}
+
+void RayTilt::apply(PointerState& p) const {
+  if (p.source != PointerSource::Controller || angle_ == 0) return;
+  p.ray.dir = tiltRay(p.ray.dir, p.right, angle_);
+}
+
 Vec3 shake(Vec3 dir, float deg, uint32_t& state) {
   auto rnd = [&] {
     state = state * 1664525u + 1013904223u;

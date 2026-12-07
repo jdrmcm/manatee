@@ -308,14 +308,13 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   XrActionSet actionSet_ = XR_NULL_HANDLE;
   XrAction aim_ = XR_NULL_HANDLE, select_ = XR_NULL_HANDLE, grab_ = XR_NULL_HANDLE, stick_ = XR_NULL_HANDLE;
   XrAction accept_ = XR_NULL_HANDLE, back_ = XR_NULL_HANDLE, menu_ = XR_NULL_HANDLE;
-  XrAction stickClick_ = XR_NULL_HANDLE, peek_ = XR_NULL_HANDLE;
+  XrAction stickClick_ = XR_NULL_HANDLE, peek_ = XR_NULL_HANDLE, tilt_ = XR_NULL_HANDLE;
   // Stick click: a tap plays or pauses, a hold recenters. Menu: a tap opens
   // the controls, a hold peeks at the real world until released.
   TapHold stickTap_[2] = {TapHold(0.6), TapHold(0.6)};
   TapHold menuTap_{0.4};
   bool peekWas_ = false, menuWas_ = false;
   double peekSince_ = 0, menuSince_ = 0;
-  XrAction dpad_[4] = {XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE};
   XrPath hands_[2] = {XR_NULL_PATH, XR_NULL_PATH};
   XrSpace aimSpace_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
   bool handIsTracked_[2] = {false, false};
@@ -510,10 +509,7 @@ bool XrFrontend::createActions() {
             make(menu_, "menu", "Controls", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
             make(stickClick_, "stick_click", "Play or pause, hold to recenter", XR_ACTION_TYPE_BOOLEAN_INPUT, true) &&
             make(peek_, "peek", "Peek at the room", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
-            make(dpad_[0], "nav_up", "Up", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
-            make(dpad_[1], "nav_down", "Down", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
-            make(dpad_[2], "nav_left", "Left", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
-            make(dpad_[3], "nav_right", "Right", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+            make(tilt_, "ray_tilt", "Tilt the ray up or back", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
   if (!ok) {
     LOGE("xrCreateAction failed");
     return false;
@@ -534,6 +530,7 @@ bool XrFrontend::createActions() {
     s.suggestedBindings = sb.data();
     XrResult r = xrSuggestInteractionProfileBindings(instance_, &s);
     if (XR_FAILED(r)) LOGW("bindings for %s rejected: %d", profile, int(r));
+    return XR_SUCCEEDED(r);
   };
 
   // Shared by the controller profiles.
@@ -544,6 +541,9 @@ bool XrFrontend::createActions() {
 
   // Either hand alone is enough: trigger, squeeze, stick (click: tap plays
   // or pauses, hold recenters), Back and Menu (hold: peek).
+  // The Frame's two hands mirror each other: the left d-pad sits where the
+  // right face buttons do, the view button where the menu button does.
+  // X and d-pad right are free.
   if (hasFrameController_) {
     std::vector<std::pair<XrAction, const char*>> b;
     both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
@@ -552,16 +552,22 @@ bool XrFrontend::createActions() {
     both(b, stick_, "/user/hand/left/input/thumbstick", "/user/hand/right/input/thumbstick");
     both(b, stickClick_, "/user/hand/left/input/thumbstick/click", "/user/hand/right/input/thumbstick/click");
     b.push_back({accept_, "/user/hand/right/input/a/click"});
+    b.push_back({accept_, "/user/hand/left/input/dpad_down/click"});
     b.push_back({back_, "/user/hand/right/input/b/click"});
-    b.push_back({back_, "/user/hand/left/input/bumper/click"});
-    b.push_back({peek_, "/user/hand/right/input/bumper/click"});
-    b.push_back({menu_, "/user/hand/right/input/menu/click"});
-    b.push_back({menu_, "/user/hand/left/input/view/click"});
-    b.push_back({dpad_[0], "/user/hand/left/input/dpad_up/click"});
-    b.push_back({dpad_[1], "/user/hand/left/input/dpad_down/click"});
-    b.push_back({dpad_[2], "/user/hand/left/input/dpad_left/click"});
-    b.push_back({dpad_[3], "/user/hand/left/input/dpad_right/click"});
-    suggest("/interaction_profiles/valve/frame_controller_valve", b);
+    b.push_back({back_, "/user/hand/left/input/dpad_left/click"});
+    b.push_back({menu_, "/user/hand/right/input/y/click"});
+    b.push_back({menu_, "/user/hand/left/input/dpad_up/click"});
+    b.push_back({peek_, "/user/hand/right/input/menu/click"});
+    b.push_back({peek_, "/user/hand/left/input/view/click"});
+    b.push_back({tilt_, "/user/hand/right/input/bumper/click"});
+    b.push_back({tilt_, "/user/hand/left/input/bumper/click"});
+    // Valve's input page leaves Y out of the right hand; SteamVR's profile
+    // has it. A runtime that refuses one path refuses the whole profile, so
+    // try again without Y (Menu then stays on the left d-pad).
+    if (!suggest("/interaction_profiles/valve/frame_controller_valve", b)) {
+      std::erase_if(b, [](auto& e) { return std::strcmp(e.second, "/user/hand/right/input/y/click") == 0; });
+      suggest("/interaction_profiles/valve/frame_controller_valve", b);
+    }
   }
   {
     std::vector<std::pair<XrAction, const char*>> b;
@@ -897,8 +903,7 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
   in.navStick = nav;
 
   struct Btn { XrAction a; NavKey k; int slot; };
-  Btn btns[] = {{accept_, NavKey::Accept, 4},    {back_, NavKey::Back, 5},       {dpad_[0], NavKey::Up, 9},
-                {dpad_[1], NavKey::Down, 10},     {dpad_[2], NavKey::Left, 11},  {dpad_[3], NavKey::Right, 12}};
+  Btn btns[] = {{accept_, NavKey::Accept, 4}, {back_, NavKey::Back, 5}, {tilt_, NavKey::RayTilt, 6}};
   for (auto& b : btns) {
     bool down = getBool(b.a);
     if (down && !buttonWas_[b.slot]) in.keys.push_back(b.k);

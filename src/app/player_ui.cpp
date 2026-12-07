@@ -320,7 +320,21 @@ void PlayerUI::buildDock() {
   badgeButton_->iconSize = 42;
   badgeButton_->setSelected(true);
   badgeButton_->onActivate = [this] { if (act_.togglePlane) act_.togglePlane(); };
+
+  Node& n = notice.root;
+  n.padding = Insets::all(kMargin);
+  n.justify = Align::Center;
+  n.align = Align::Center;
+  noticeBox_ = n.add<Box>();
+  noticeBox_->fill = th.panel;
+  noticeBox_->border = th.panelBorder;
+  noticeBox_->radius = 36;
+  noticeBox_->shadowBlur = 12;
+  noticeBox_->padding = Insets{th.space6, th.space4, th.space6, th.space4};
+  noticeText_ = noticeBox_->add<Label>("", th.textTitle, FontWeight::Medium);
 }
+
+void PlayerUI::setNotice(const std::string& text) { noticeText_->setText(text); }
 
 void PlayerUI::themeChanged() { badgeBox_->border = theme().accent.withAlpha(0.55f); }
 

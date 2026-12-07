@@ -71,7 +71,7 @@ Commands, separated by `;` or new lines:
 | `click` | press and release select |
 | `wheel N` | wheel notches (push away while grabbing) |
 | `stick X Y` | right stick, pushes or pulls while grabbing |
-| `key NAME` | up, down, left, right, accept, back, menu, recenter, playpause |
+| `key NAME` | up, down, left, right, accept, back, menu, recenter, playpause, peek, tilt (a bumper press) |
 | `head YAW PITCH` | turn the virtual head, degrees |
 | `shot PATH` | save the next frame as PNG (XR: a flat picture, from the left eye with a wider field, of every layer sent to the compositor; passthrough shows black) |
 | `shot-screen PATH` | save what the big screen shows (browser or video) at its own resolution |
@@ -116,9 +116,10 @@ Commands, separated by `;` or new lines:
 | `night on\|off` | warm tint |
 | `peek on\|off\|tap` | peek button held, released, or tapped (toggle) |
 | `plane on\|off`, `follow on\|off` | plane mode, follow or lock |
+| `tilt on\|off` | controller ray tilt (the simulated XR controller tilts too, so `point` aims 30 degrees high) |
 | `placement follow\|lock\|pinned` | screen placement mode |
 | `adjust` | stick and arrows change size and distance until Back |
-| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, placement, tracking |
+| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, placement, tracking, peek, ray tilt |
 | `fault drift X Y Z S` | head position slides by X Y Z m over S s, flagged not tracked |
 | `fault jump X Y Z` | position jumps at once, still flagged tracked |
 | `fault lost S` | position invalid for S s (garbage values) |

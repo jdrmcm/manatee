@@ -1007,6 +1007,39 @@ static void testInputAndPlaybackRules() {
   Vec3 up = tiltRay({0, 0, -1}, {1, 0, 0}, 30);
   CHECK(near(up, {0, 0.5f, -0.8660f}));
 
+  // Ray tilt: off by default, eases to 30 degrees, controllers only.
+  RayTilt tilt;
+  CHECK(!tilt.on() && tilt.angle() == 0);
+  PointerState ctl, hand, mouse;
+  ctl.source = PointerSource::Controller;
+  hand.source = PointerSource::Hand;
+  mouse.source = PointerSource::Mouse;
+  for (PointerState* p : {&ctl, &hand, &mouse}) {
+    p->ray.dir = {0, 0, -1};
+    p->right = {1, 0, 0};
+  }
+  tilt.apply(ctl);
+  CHECK(near(ctl.ray.dir, {0, 0, -1}));
+  tilt.toggle();
+  CHECK(tilt.on());
+  tilt.step(1.f / 90);
+  CHECK(tilt.angle() > 0 && tilt.angle() < 10);  // no jump on the first frame
+  for (int i = 0; i < 90; ++i) tilt.step(1.f / 90);
+  CHECK(tilt.angle() == RayTilt::kDegrees);
+  CHECK(!tilt.step(1.f / 90));
+  tilt.apply(ctl);
+  tilt.apply(hand);
+  tilt.apply(mouse);
+  CHECK(near(ctl.ray.dir, {0, 0.5f, -0.8660f}));
+  CHECK(near(hand.ray.dir, {0, 0, -1}));
+  CHECK(near(mouse.ray.dir, {0, 0, -1}));
+  tilt.toggle();
+  for (int i = 0; i < 90; ++i) tilt.step(1.f / 90);
+  CHECK(!tilt.on() && tilt.angle() == 0);
+  tilt.set(true);
+  tilt.snap();
+  CHECK(tilt.angle() == RayTilt::kDegrees);
+
   std::vector<float> rates{72, 80, 90, 120, 144};
   CHECK(chooseRefreshRate(rates, 23.976) == 72);
   CHECK(chooseRefreshRate(rates, 30) == 90);

@@ -11,8 +11,9 @@ These exist but have not been proven on real hardware or servers.
 - Downloads to a real microSD card.
 - Battery drain per hour of playback.
 - Plane mode on a real trip.
-- yt-dlp and Deno on the Frame: their aarch64 builds, an update from the
-  Media URL page, and a YouTube video streamed and downloaded there.
+- yt-dlp and Deno inside matinee on the Frame: an update from Settings,
+  and a YouTube video streamed and downloaded there. The aarch64 builds
+  themselves run on the Frame and resolve 1080p60 H.264 with AAC.
 
 ## Travel
 

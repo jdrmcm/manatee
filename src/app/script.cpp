@@ -42,7 +42,8 @@ static bool keyByName(const std::string& n, NavKey& k) {
   static const std::pair<const char*, NavKey> map[] = {
       {"up", NavKey::Up}, {"down", NavKey::Down}, {"left", NavKey::Left}, {"right", NavKey::Right},
       {"accept", NavKey::Accept}, {"back", NavKey::Back}, {"menu", NavKey::Menu},
-      {"recenter", NavKey::Recenter}, {"playpause", NavKey::PlayPause}, {"peek", NavKey::Peek}};
+      {"recenter", NavKey::Recenter}, {"playpause", NavKey::PlayPause}, {"peek", NavKey::Peek},
+      {"tilt", NavKey::RayTilt}};
   for (auto& [name, key] : map)
     if (n == name) {
       k = key;
@@ -292,6 +293,8 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.scriptOpenPicker(c.args[0] == "audio");
     } else if (c.op == "plane") {
       app.setPlaneMode(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "tilt") {
+      app.setRayTilt(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "follow") {
       app.setFollow(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "placement" && !c.args.empty()) {

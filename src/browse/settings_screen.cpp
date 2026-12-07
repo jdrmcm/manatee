@@ -1,6 +1,6 @@
-// Settings: the accent, the screen (placement, plane mode, environment),
-// the server (addresses, Seerr, sign out) and playback (each library's
-// default audio and subtitles). Two columns, so it all fits on one page.
+// Settings: the accent, the screen (placement, plane mode, ray tilt,
+// environment), the server (addresses, Seerr, sign out) and playback (each
+// library's default audio and subtitles). Two columns, so it all fits on one page.
 // Everything here is also reachable where it is used (the quick bar, a
 // library's page); this is the place to find it all at once.
 #include <cmath>
@@ -245,6 +245,11 @@ class SettingsScreen : public Screen {
     planeOn_ = choice(r, Icon::Plane, "On", [this] { b_.host().setPlaneMode(true); });
     note(col, "Keeps the screen steady when tracking drifts in a car, train or plane.");
 
+    r = row(col, "Ray tilt");
+    tiltOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setRayTilt(false); });
+    tiltOn_ = choice(r, Icon::Up, "On", [this] { b_.host().setRayTilt(true); });
+    note(col, "Controller rays point 30 degrees higher, to aim from your lap. A bumper also turns it on or off.");
+
     r = row(col, "Environment");
     envs_[0] = choice(r, Icon::None, "Void", [this] { b_.host().setEnvironment(Environment::Void); });
     envs_[1] = choice(r, Icon::None, "Theater", [this] { b_.host().setEnvironment(Environment::Cinema); });
@@ -374,6 +379,8 @@ class SettingsScreen : public Screen {
     for (ActionButton* b : {follow_, lock_, pinned_}) b->navNext[int(Dir::Up)] = chosen;
     planeOff_->setSelected(!p.plane);
     planeOn_->setSelected(p.plane);
+    tiltOff_->setSelected(!p.rayTilt);
+    tiltOn_->setSelected(p.rayTilt);
     Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
     for (int i = 0; i < 3; ++i) envs_[i]->setSelected(p.environment == envs[i]);
     if (envs_[2]->enabled != p.passthroughAvailable) {
@@ -541,6 +548,7 @@ class SettingsScreen : public Screen {
   Label* accentName_ = nullptr;
   ActionButton *follow_ = nullptr, *lock_ = nullptr, *pinned_ = nullptr;
   ActionButton *planeOff_ = nullptr, *planeOn_ = nullptr;
+  ActionButton *tiltOff_ = nullptr, *tiltOn_ = nullptr;
   ActionButton* envs_[3] = {};
   Label* placementNote_ = nullptr;
   StateLine *jfState_ = nullptr, *seerrState_ = nullptr;

@@ -1,7 +1,8 @@
 // Player controls (scrub bar, transport, track buttons), the quick bar
 // under the screen (screen placement on one row; environment, peek,
 // brightness and plane mode on the other), the track pickers, the hand dock
-// (Back and Menu for hands without buttons) and the tracking badge.
+// (Back and Menu for hands without buttons), the tracking badge and a short
+// notice line.
 #pragma once
 
 #include <functional>
@@ -70,6 +71,7 @@ class PlayerUI {
   ui::Panel quickBar{1080, 272};
   ui::Panel dock{224, 124};
   ui::Panel badge{150, 150};
+  ui::Panel notice{560, 124};
   ui::Panel picker{560, 640};
   ui::Panel upNext{760, 252};
 
@@ -89,6 +91,8 @@ class PlayerUI {
   ui::Box* quickBox() const { return quickBox_; }
   ui::Box* dockBox() const { return dockBox_; }
   ui::Node* badgeButton() const { return badgeButton_; }
+  ui::Box* noticeBox() const { return noticeBox_; }
+  void setNotice(const std::string& text);
   ui::Node* adjustButton() const { return adjust_; }
   ui::Node* centerButton() const { return center_; }
   ui::Node* planeButton() const { return plane_; }
@@ -135,6 +139,8 @@ class PlayerUI {
   ui::Box* dockBox_ = nullptr;
   ui::Button* badgeButton_ = nullptr;
   ui::Box* badgeBox_ = nullptr;
+  ui::Box* noticeBox_ = nullptr;
+  ui::Label* noticeText_ = nullptr;
   ui::Label* subScaleValue_ = nullptr;
   ui::Box* upNextBox_ = nullptr;
   ui::Button* upNextPlay_ = nullptr;

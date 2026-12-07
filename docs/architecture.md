@@ -305,7 +305,7 @@ the Up Next card; with nothing open it leaves playback.
 
 `InputFrame` carries up to three pointers (left, right, mouse), each with a
 ray, select, grab, thumbstick and push, plus nav keys and a nav stick. The
-app turns the stick into repeating key presses, so stick and d-pad behave the
+app turns the stick into repeating key presses, so stick and arrow keys behave the
 same. XR bindings exist for the Valve Frame controller
 (`/interaction_profiles/valve/frame_controller_valve`, only when
 `XR_VALVE_frame_controller_interaction` is listed), Index, Touch, the KHR
@@ -321,17 +321,26 @@ Either hand alone is enough: trigger, squeeze, stick (and its click) and
 two buttons, Back and Menu. Tap and hold come from `TapHold`
 (`input/gestures.h`), so one button does two things without a modifier.
 
+On the Frame the two controllers mirror each other: the left d-pad sits
+where the right face buttons do, and the view button where the menu
+button does. Each button does the same on both hands, so either one alone
+does everything. The sticks navigate; the d-pad does not. X and d-pad
+right do nothing yet. If the runtime refuses the right Y button (Valve's
+input page leaves it out), the profile goes in again without it and Menu
+stays on d-pad up.
+
 | Action | Frame | Index | Touch | Desktop |
 |---|---|---|---|---|
 | Select | trigger | trigger | trigger | left mouse |
-| Accept the focused item | A, or trigger with the ray on nothing | right A, same | A, same | Enter |
+| Accept the focused item | A, d-pad down, or trigger with the ray on nothing | right A, same | A, same | Enter |
 | Grab screen | squeeze | squeeze force | squeeze | middle mouse, G, or drag the picture |
 | Push / pull, resize | stick up/down, left/right while grabbing | same | same | wheel or W/S while grabbing |
-| Navigate | sticks, left d-pad | sticks | sticks | arrows, gamepad |
-| Back | B, left bumper | right B, left A | B, Y | Esc, Backspace |
-| Controls (quick bar while browsing) | menu, view (tap) | left B | menu (tap) | Tab, M |
-| Peek while held | right bumper, or hold menu/view | hold left B | X, or hold menu | hold P |
-| Peek on or off | tap right bumper | | tap X | tap P |
+| Navigate | sticks | sticks | sticks | arrows, gamepad |
+| Back | B, d-pad left | right B, left A | B, Y | Esc, Backspace |
+| Controls (quick bar while browsing) | Y, d-pad up (tap) | left B | menu (tap) | Tab, M |
+| Peek while held | menu, view, or hold Y or d-pad up | hold left B | X, or hold menu | hold P |
+| Peek on or off | tap menu or view | | tap X | tap P |
+| Ray tilt on or off | either bumper | | | T |
 | Play/pause | tap a stick | tap a stick | tap a stick | Space |
 | Recenter | hold a stick down 0.6 s | same | same | R |
 
@@ -341,14 +350,19 @@ screen; it shows only for a hand the runtime tracks (a pointer with the
 hand interaction profile and a valid aim pose), never for controllers.
 Pinch and drag scrolls like the trigger.
 
-In plane mode controller rays tilt up 30 degrees about the controller's
-own X axis, so a hand resting in the lap points at the screen. Controller
-and hand rays go through a 1 euro filter (`RayFilter`): steady when the
-hand is still, no lag when it moves.
+Ray tilt (`RayTilt`, off by default) turns controller rays up 30 degrees
+about the controller's own X axis, so a hand resting in the lap points at
+the screen. It works in any mode and never touches hand or mouse rays. A
+bumper, T on a desktop or the Settings page turns it on or off; a short
+notice over the top of the screen says which ("Ray tilt on"), and the
+angle eases in over about a quarter second so the ray does not jump. It
+is remembered (`ray.tilt`). Controller and hand rays then go through a 1
+euro filter (`RayFilter`): steady when the hand is still, no lag when it
+moves.
 
 ### Pointer model
 
-The stick and d-pad are the main way around: they always move focus, with
+The sticks (arrows on a desktop) are the main way around: they always move focus, with
 or without a ray, and the view scrolls to keep focus in sight.
 
 The ray points; it never scrolls anything by itself and never moves focus
@@ -405,8 +419,9 @@ and cursors come before handles, and cards past the runtime's layer limit
 ## Panels
 
 `app/panel_host.*` holds the panels shown as their own layers: player
-controls, quick bar, track picker, Up Next, the hand dock and the tracking
-badge. Each `HostedPanel` has a
+controls, quick bar, track picker, Up Next, the hand dock, the tracking
+badge and the notice (a short line over the top of the screen that fades
+after 1.6 s, `App::showNotice`). Each `HostedPanel` has a
 surface, a world placement, an optional box (hits outside it pass through)
 and flags the app sets each frame: shown (a layer), focusable (a focus
 scope), interactive (takes pointer hits), modal. `App::layoutPanels` places
@@ -470,7 +485,7 @@ for any one show.
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
 | Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
-| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). A section for the YouTube downloader goes under Playback |
+| Settings | `settings_screen.cpp` | two columns. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). A section for the YouTube downloader goes under Playback |
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state: a check when played, a count of unplayed episodes on shows, a
@@ -1201,11 +1216,11 @@ downloads without waiting.
 
 ### Cramped seats
 
-- Plane mode tilts controller rays up 30 degrees, smoothed by `RayFilter`.
 - Size and distance need no arm movement: the Adjust tile (quick bar) turns
   the stick into distance (up and down) and size (left and right) until
   Back, Accept or Menu; arrows step. While grabbing, stick left and right
   resizes and up and down pushes and pulls.
+- Ray tilt aims from the lap: a bumper turns controller rays up 30 degrees.
 - Recenter is a held stick click on either hand.
 - One controller does everything; hands have the dock.
 
