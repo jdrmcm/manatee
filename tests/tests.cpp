@@ -4,7 +4,8 @@
 // virtual list scrolling, the store migration, volume listing, the download
 // queue (range resume, pause, restart, no space), the sync rule, Seerr
 // JSON mapping, request states and the merged search, the head stabiliser
-// and plane mode follow, the pinned placement and mode switches, the accent
+// and plane mode follow, the pinned placement and mode switches, the comments
+// panel's place beside or over the screen, the accent
 // options, small input and playback rules, and videos by address (URLs,
 // yt-dlp and Deno handling, subprocesses), and background downloads (the
 // queue lock and hand over, charger detection, settings). No network, no
@@ -52,9 +53,11 @@
 #include "media/sync.h"
 #include "media/tracks.h"
 #include "browse/browser.h"
+#include "browse/youtube_comments.h"
 #include "net/http.h"
 #include "media/volumes.h"
 #include "scene/screen.h"
+#include "scene/side_panel.h"
 #include "scene/anchor.h"
 #include "scene/tracking.h"
 #include "input/gestures.h"
@@ -2593,6 +2596,129 @@ static void testBackground() {
   fs::remove_all(dir);
 }
 
+// The comments panel beside the screen, or over it when beside is too far
+// out (scene/side_panel.h).
+static void testSidePanel() {
+  const Vec2 px{float(browse::yt::CommentsPanel::kWidth), float(browse::yt::CommentsPanel::kHeight)};
+  auto mppAt = [](float d) { return d * std::tan(radians(1.0f)) / 26.0f; };
+  auto geom = [](float width, float dist, float aspect, float curve, Pose anchor = {}) {
+    ScreenPlacement p;
+    p.center = {0, 0, -dist};
+    p.width = width;
+    p.orientation = faceViewer(p.center, {});
+    return ScreenGeometry::make(p, anchor, aspect, curve);
+  };
+  const Vec3 eye{0, 0, 0};
+
+  // The default screen: beside, right of its edge with a gap, as tall as
+  // the screen, at its height, turned toward the viewer.
+  {
+    ScreenGeometry g = geom(2.8f, 2.4f, 16.f / 9.f, 0);
+    float mpp = mppAt(2.4f);
+    SidePanelFit f = fitSidePanel(g, eye, px, mpp, false, -g.height * 0.5f);
+    CHECK(!f.over);
+    CHECK(f.besideAngle < kSideBesideLimit);
+    Vec3 left = g.pose.inverseTransform(f.pose.transform({-f.width * 0.5f, 0, 0}));
+    CHECK(near(left.x, 1.4f + kSideGapPx * mpp, 0.01f));
+    CHECK(near(f.height, g.height, 0.01f));
+    CHECK(near(f.pose.position.y, 0, 1e-3f));
+    Vec3 n = f.pose.orientation.rotate({0, 0, 1});
+    CHECK(near(n, normalize(eye - f.pose.position), 1e-3f));
+    CHECK(near(f.metersPerPx * px.y, f.height, 1e-4f));
+  }
+  // Attached to the screen: the same place in the screen's own space
+  // wherever the anchor puts it (recenter, follow, pinned glides).
+  {
+    Pose moved{{0.4f, -0.2f, 0.3f}, Quat::axisAngle({0, 1, 0}, radians(35))};
+    ScreenGeometry a = geom(2.8f, 2.4f, 16.f / 9.f, 0), b = geom(2.8f, 2.4f, 16.f / 9.f, 0, moved);
+    float mpp = mppAt(2.4f);
+    SidePanelFit fa = fitSidePanel(a, eye, px, mpp, false, -a.height * 0.5f);
+    SidePanelFit fb = fitSidePanel(b, moved.position, px, mpp, false, -b.height * 0.5f);
+    CHECK(near(a.pose.inverseTransform(fa.pose.position), b.pose.inverseTransform(fb.pose.position), 1e-3f));
+    CHECK(near(fa.width, fb.width, 1e-4f));
+  }
+  // A small far screen: the panel keeps the least readable size, taller
+  // than the screen.
+  {
+    ScreenGeometry g = geom(0.5f, 2.4f, 16.f / 9.f, 0);
+    float mpp = mppAt(2.4f);
+    SidePanelFit f = fitSidePanel(g, eye, px, mpp, false, -g.height * 0.5f);
+    CHECK(!f.over);
+    CHECK(near(f.metersPerPx, mpp * kSideMinScale, 1e-6f));
+    CHECK(f.height > g.height);
+  }
+  // A curved screen: the panel starts past the bent edge.
+  {
+    ScreenGeometry g = geom(2.8f, 2.4f, 16.f / 9.f, 1);
+    SidePanelFit f = fitSidePanel(g, eye, px, mppAt(2.4f), false, -g.height * 0.5f);
+    CHECK(!f.over);
+    Vec3 edge = g.pose.inverseTransform(g.point(g.width * 0.5f, 0));
+    Vec3 left = g.pose.inverseTransform(f.pose.transform({-f.width * 0.5f, 0, 0}));
+    float th = g.width * 0.5f / g.radius;
+    CHECK(dot(left - edge, Vec3{std::cos(th), 0, std::sin(th)}) > 0.01f);
+  }
+  // Bed: overhead beside the screen, facing down at the viewer.
+  {
+    ScreenPlacement bed = presetPlacement(Preset::Bed, false);
+    ScreenGeometry g = ScreenGeometry::make(bed, {}, 16.f / 9.f, 0);
+    SidePanelFit f = fitSidePanel(g, eye, px, mppAt(2.0f), false, -g.height * 0.5f);
+    CHECK(!f.over);
+    CHECK(near(g.pose.inverseTransform(f.pose.position).y, 0, 1e-3f));
+    CHECK(f.pose.position.y > 1.5f);
+    CHECK(near(f.pose.orientation.rotate({0, 0, 1}), normalize(eye - f.pose.position), 1e-3f));
+  }
+  // A screen too wide and near: over its right part, inside it, in front
+  // of it, within the angle, above the controls, and partly see-through
+  // (the app's part).
+  {
+    ScreenGeometry g = geom(6.0f, 2.0f, 16.f / 9.f, 0);
+    float mpp = mppAt(2.0f), controlsTop = -g.height * 0.5f + 0.3f;
+    SidePanelFit f = fitSidePanel(g, eye, px, mpp, false, controlsTop);
+    CHECK(f.over);
+    CHECK(f.besideAngle > kSideBesideLimit);
+    Vec3 c = g.pose.inverseTransform(f.pose.position);
+    CHECK(c.x > 0 && c.x + f.width * 0.5f < g.width * 0.5f);
+    CHECK(c.z > 0);
+    CHECK(c.y - f.height * 0.5f >= controlsTop - 1e-3f);
+    CHECK(c.y + f.height * 0.5f <= g.height * 0.5f + 1e-3f);
+    float a = degrees(std::acos(dot(normalize(f.pose.position), normalize(g.pose.position))));
+    CHECK(a <= kSideOverMaxAngle + 0.5f);
+    // Its near edge stays in front of the screen after the turn.
+    Vec3 nearEdge = g.pose.inverseTransform(f.pose.transform({-f.width * 0.5f, 0, 0}));
+    Vec3 farEdge = g.pose.inverseTransform(f.pose.transform({f.width * 0.5f, 0, 0}));
+    CHECK(nearEdge.z > 0 && farEdge.z > 0);
+  }
+  // Hysteresis: some width sits beside coming from beside and over coming
+  // from over; wider ones are over either way. Near the limit the panel
+  // shrinks to stay beside.
+  {
+    float mpp = mppAt(2.4f);
+    bool sticky = false, shrank = false, monotonic = true, seenOver = false;
+    for (float w = 2.8f; w < 7.0f; w += 0.01f) {
+      ScreenGeometry g = geom(w, 2.4f, 16.f / 9.f, 0);
+      SidePanelFit fromBeside = fitSidePanel(g, eye, px, mpp, false, -g.height * 0.5f);
+      SidePanelFit fromOver = fitSidePanel(g, eye, px, mpp, true, -g.height * 0.5f);
+      if (!fromBeside.over && fromOver.over) sticky = true;
+      if (!fromBeside.over && fromBeside.metersPerPx < std::min(g.height / px.y, mpp * kSideMaxScale) - 1e-6f)
+        shrank = true;
+      if (seenOver && !fromBeside.over) monotonic = false;
+      seenOver |= fromBeside.over;
+      if (!fromBeside.over) {
+        float a = degrees(std::acos(dot(normalize(fromBeside.pose.position), normalize(g.pose.position))));
+        CHECK(a <= kSideBesideLimit + 0.05f);
+      }
+    }
+    CHECK(sticky);
+    CHECK(shrank);
+    CHECK(seenOver);
+    CHECK(monotonic);
+  }
+  // Comment text: emoji go, the words and their spacing stay.
+  CHECK(browse::yt::withoutEmoji("Great video \xF0\x9F\x98\x82\xF0\x9F\x91\x8D so good") == "Great video so good");
+  CHECK(browse::yt::withoutEmoji("caf\xC3\xA9 \xE2\x9D\xA4\xEF\xB8\x8F") == "caf\xC3\xA9");
+  CHECK(browse::yt::withoutEmoji("\xE6\x97\xA5\xE6\x9C\xAC") == "\xE6\x97\xA5\xE6\x9C\xAC");
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -2600,6 +2726,7 @@ int main() {
   testPinned();
   testAccents();
   testFacing();
+  testSidePanel();
   testMove();
   testResize();
   testCurvedHit();

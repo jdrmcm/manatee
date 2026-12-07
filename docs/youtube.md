@@ -47,7 +47,9 @@ Built in phases 2 and 3:
 | `browse/youtube_screen.cpp` | the YouTube tab: hero, Continue watching, Downloaded, Watched, Channels; offline Recently added and a row per channel |
 | `browse/youtube_search_screen.cpp` | search with the on-screen keyboard, videos and channels in a grid |
 | `browse/youtube_video_screen.cpp` | a video's page: picture, title, channel, views, date, length, description, Play or Resume, Start over, Download with a size choice, Channel, Comments with their count, related videos |
+| `browse/youtube_comments.*` | the comment row, the feed that loads comments or replies page by page into a list, and the panel beside the screen while a video plays |
 | `browse/youtube_comments_screen.cpp` | a video's comments: Top and Newest, each comment with its author's picture, name, time, likes and text (long text cut, opened in full when picked), replies on a page of the same kind, more as the list scrolls |
+| `scene/side_panel.*` | where the comments panel goes: beside the screen, or over its right part when beside is too far to the side |
 | `browse/youtube_channel_screen.cpp` | a channel's page: banner, picture, subscribers, description, its videos with Latest, Popular and Oldest |
 | `browse/youtube_look.*` | what the YouTube pages share: the row of video cards, the large picture with its fallback |
 
@@ -365,6 +367,14 @@ list comes within about 1400 panel pixels of its end, one request at a
 time. Switching sort starts the list again with that sort's token.
 Nothing about comments is stored online; each page is one request.
 
+While a YouTube video plays, the Comments button on the player opens the
+same comments in a panel beside the screen, and the video keeps playing
+(architecture.md, Comments beside the screen). It asks for the video's
+first page as `open-comments` does (the video's `next` answer, then the
+first page: two requests), then one request per page, sort or thread,
+as on the page. Replies open inside the panel. A downloaded video shows
+its kept page with the note, offline or when YouTube does not answer.
+
 When a YouTube video finishes downloading, the download thread asks
 YouTube for the video's `next` answer and the first page of top comments
 (two requests), fetches the authors' pictures (88 px, a few KB each) and
@@ -549,7 +559,11 @@ no progress for an unknown size, and the YouTube repository against a
 fake InnerTube (offline rows by date and channel, offline search, no
 request offline, store first then network, the visitor id sent back, the
 played and opened rows, comments by token and by video, comments kept
-with a download and read back offline with no request). From phase 1:
+with a download and read back offline with no request), the comments
+panel's place (beside a default, small, curved and Bed screen, the same
+place in the screen's frame wherever the anchor is, shrinking near the
+limit, over a screen too wide and near, the angle limits and the way
+back), and emoji left out of comment text. From phase 1:
 address classification and YouTube ids, item
 ids, version parsing, version comparison, sums files, SHA-256, the zip
 reader, finding programs on `PATH`, yt-dlp command lines, its JSON for
@@ -562,7 +576,8 @@ file download with no Jellyfin server.
 Scripted runs: `tools`, `tools-update`, `wait-tools`, `play-url`,
 `download-url`, `open-media-url`, and for the YouTube pages `open-youtube`,
 `open-youtube-search`, `open-video`, `open-channel`, `open-comments`,
-`download-video`, `youtube` and `sign-in` (see testing.md).
+`download-video`, `youtube`, `sign-in`, and `comments` for the player's
+comments panel (see testing.md).
 
 Checked on x86_64 in December 2026, headless, against YouTube, with no
 Jellyfin session: search ("veritasium": a channel card and 20 videos),
@@ -587,6 +602,17 @@ Veritasium trailer downloaded at 1080p (two files) kept 20 comments and
 their pictures, and with `--offline` its comments page showed them with
 the note. The Downloads tab showed "0 MB of 9 MB" as soon as yt-dlp had
 resolved and "55 MB of 168 MB" halfway through a 168 MB download.
+
+The comments panel, checked on x86_64 in December 2026, headless: "Me
+at the zoo" playing (6.0 s to 7.4 s while the panel opened and loaded),
+the panel beside the screen with focus on a comment and the controls
+hidden, the wheel loading the next page, Newest and back to Top, a
+thread's replies in place with more replies loading, Back out of the
+replies, Back to the player, Back closing the panel; the screen made
+wider (about 6 m at 2.4 m) and the panel opened again over its right
+part, as it was, with no request. The Veritasium trailer downloaded,
+with `--offline`: the kept comments and the note, no request, and the
+panel open again by itself for the next play.
 
 From phase 1, checked on x86_64 in
 December 2026: update fetched yt-dlp 2026.12.06 and Deno 2.9.8 with their

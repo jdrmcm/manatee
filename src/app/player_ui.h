@@ -99,6 +99,10 @@ class PlayerUI {
   ui::Box* pickerBox() const { return pickerBox_; }
   ui::Node* audioButton() const { return audio_; }
   ui::Node* subsButton() const { return subs_; }
+  // The comments button: shown for YouTube videos, lit while the panel is open.
+  ui::Node* commentsButton() const { return comments_; }
+  void setCommentsAvailable(bool on);
+  void setCommentsOpen(bool on);
 
   // Up Next card: next episode's still, its title, Play and close.
   void setUpNext(const std::string& title, const std::string& detail, const media::ImageRequest& image);
@@ -124,6 +128,7 @@ class PlayerUI {
   ui::Button* play_ = nullptr;
   ui::Button* audio_ = nullptr;
   ui::Button* subs_ = nullptr;
+  ui::Button* comments_ = nullptr;
   ui::Button* presets_[3] = {};
   ui::Button* curve_ = nullptr;
   ui::Button* adjust_ = nullptr;

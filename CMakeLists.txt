@@ -98,6 +98,7 @@ add_library(matinee_core STATIC
   src/scene/overlay_cards.cpp
   src/scene/tracking.cpp
   src/scene/anchor.cpp
+  src/scene/side_panel.cpp
   src/input/gestures.cpp
   src/input/tracking_sim.cpp
   src/app/app.cpp
@@ -123,6 +124,7 @@ add_library(matinee_core STATIC
   src/browse/youtube_search_screen.cpp
   src/browse/youtube_video_screen.cpp
   src/browse/youtube_channel_screen.cpp
+  src/browse/youtube_comments.cpp
   src/browse/youtube_comments_screen.cpp
 )
 target_include_directories(matinee_core PUBLIC src)

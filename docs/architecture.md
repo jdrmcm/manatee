@@ -23,7 +23,7 @@ src/
                         keyboard, focus, animation, panels
   scene/                screen placement and grab math, layer description,
                         head tracking stabiliser, the anchor (follow, lock,
-                        pinned)
+                        pinned), the place of a panel beside the screen
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
@@ -38,6 +38,7 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
                         stabiliser, pinned placement and mode switches,
+                        the comments panel beside or over the screen,
                         accent options, input and playback rules, track
                         choice, page stack, media addresses, yt-dlp and
                         Deno handling, subprocesses, InnerTube parsing,
@@ -301,8 +302,11 @@ The UI is built to carry the later library browser, not just the player bar.
 - Panel size in the world follows the screen distance so UI keeps the same
   angular size (26 px per degree).
 
-Back always closes the topmost thing: the picker, then the controls, then
-the Up Next card; with nothing open it leaves playback.
+Back always closes the topmost thing: the picker, then the comments
+panel, then the controls, then the Up Next card; with nothing open it
+leaves playback. With focus in the comments panel, Back first leaves a
+thread's replies, then hands focus back to the player (see Comments
+beside the screen).
 
 ## Input
 
@@ -433,6 +437,78 @@ them; the host turns them into layers, focus scopes and hit tests.
 The controls panel has 200 px of transparent room above the bar for scrub
 previews; only the box takes hits.
 
+### Comments beside the screen
+
+While a YouTube video plays (an item with a YouTube id, streamed or
+downloaded) the controls show a Comments button right of the subtitle
+button. It opens the video's comments in a panel of their own
+(`browse/youtube_comments.*`, `CommentsPanel`), so the video keeps its
+size and keeps playing. The panel is 640x1040 px and uses the same rows
+and loading as the comments page (`CommentRow`, `CommentsFeed`): Top and
+Newest, the picture, name, time, likes, pinned line, the creator's heart
+(on a line of its own, the rows being narrower), text cut after four
+lines with Read more, "N replies", more comments as the list nears its
+end, and offline the page kept with a download with its note. Replies
+open in place under a row that leads back ("Replies to @name"); the
+comments below keep their scroll and focus. Errors and "No comments yet"
+show as the list's status line, as on the page.
+
+Placement (`scene/side_panel.*`, `fitSidePanel`), recomputed every frame
+from the screen's geometry:
+
+- Beside: hinged 28 px (at the panel's density) right of the screen's
+  right edge, along the surface there (past the bend of a curved
+  screen), turned about the screen's own up axis to face the viewer (the
+  anchor's position, so it does not swivel as the head moves). Its
+  center is level with the screen's. It is as tall as the screen at
+  0.8 to 1.5 times the UI density (26 px per degree at the screen's
+  distance), so text stays readable on a small screen and never grows
+  huge on a large one.
+- Over: if the panel's center would sit more than 45 degrees from the
+  screen's center as seen from the viewer, it first shrinks (down to
+  0.8 times the density) to stay inside that angle; if it still cannot,
+  it goes over the right part of the screen instead, at the standard
+  density, level with the screen's center where it fits, above the
+  controls, its center no more than 32 degrees from the screen's center,
+  turned to face the viewer and lifted clear of the surface. Its box
+  is then 86% opaque, so the picture shows through a little (blending is
+  in linear light: more would hurt the text). It goes back beside under
+  41 degrees, so it does not flip at the edge. The default flat 16:9
+  screen (2.8 m at 2.4 m) has it beside at 41 degrees; the same screen
+  curved, and Cinema, shrink it a little to stay at 45; Cinema curved
+  and flat screens wider than about 74 degrees of view have it over.
+- It hangs on the screen's geometry, not on the world: grabbing,
+  resizing, presets, Recenter, Follow's glide and Pinned's glide move it
+  with the screen. Bed keeps it beside the screen overhead, in the
+  screen's own frame (to its right as the picture is seen, turned toward
+  the pillow), since that is where the screen is read from.
+- It is added before the controls, so over the screen the controls lie
+  on top of it.
+
+Input:
+
+- The pointer hovers, clicks and drags it like any panel; the wheel
+  scrolls the list under it. A pointer on it does not keep the controls
+  up.
+- The Comments button opens it and focus moves to the first comment
+  when it arrives (if focus is still on the button). Right from the
+  Comments button enters the panel at the first comment in view.
+- With focus in the panel, the stick moves only within it (up from the
+  first comment reaches the sort in use); left past its edge goes to the
+  Comments button. Accept acts on the focused comment even while the
+  controls are hidden. Reading does not keep the controls up: they hide
+  after 4 s as usual and the panel stays.
+- Back with focus in the panel: out of a thread's replies, else focus
+  goes to the Comments button (the controls show). Back with focus on
+  the player closes the panel (after the picker, before the controls).
+
+The panel stays while the video ends and closes when playback stops.
+Closed by Back or by playback stopping, it opens again (without taking
+focus) when the next YouTube video starts this session; closed with the
+Comments button or its own close button, it stays closed. Opened again
+for the same video it shows what it showed, without asking YouTube
+again.
+
 ## Library and browsing
 
 ### Where the browser lives
@@ -487,7 +563,7 @@ for any one show.
 | YouTube | `youtube_screen.cpp` | bar (search, YouTube, Paste URL, Downloads, Jellyfin when signed out, Settings), a notice while yt-dlp or Deno is missing, hero over the video's picture, rows: Continue watching, Downloaded, Watched, Channels; offline ("Downloads only"): Continue watching, Recently added, a row per channel |
 | YouTube search | `youtube_search_screen.cpp` | the search page's keyboard and field, videos and channels as a two-column grid of video cards, more as it scrolls; offline it searches the downloads |
 | Video | `youtube_video_screen.cpp` | the video's picture behind, title, channel picture, name and subscribers, views, date, length, description, Play or Resume (progress), Start over, Download (a size list, then the download state), Channel, Comments with the count (offline: only when kept with the download), why Play failed with Get or Update yt-dlp, related videos (offline: the channel's other downloads) |
-| Comments | `youtube_comments_screen.cpp` | left: the video's picture, the count, its title, Top and Newest; right: the comments with picture, name (the video's channel in the accent), time, pinned, likes, the creator's heart, text cut after 4 lines (picking the comment opens it in full, or opens the replies of a short one) and "N replies", which opens the same page for the thread with the comment on top; more load as the list nears its end; offline, the page kept with the download and a note |
+| Comments | `youtube_comments_screen.cpp` | left: the video's picture, the count, its title, Top and Newest; right: the comments with picture, name (the video's channel in the accent), time, pinned, likes, the creator's heart, text cut after 4 lines (picking the comment opens it in full, or opens the replies of a short one) and "N replies", which opens the same page for the thread with the comment on top; more load as the list nears its end; offline, the page kept with the download and a note. The rows and the loading are shared with the player's comments panel (`youtube_comments.*`) |
 | Channel | `youtube_channel_screen.cpp` | banner, picture, name, handle, subscribers, number of videos, description, Latest, Popular and Oldest, a four-column grid of the channel's videos, more as it scrolls; offline its downloads |
 | Requests | `requests_screen.cpp` | the user's Seerr requests, newest first, as a poster grid with the state under each title; refreshes every 15 s while open |
 | Link Seerr | `seerr_link_screen.cpp` | Seerr address (guessed), Link, Skip and Advanced (local address); then working, a Quick Connect code to approve by hand, or an API key field |

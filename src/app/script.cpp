@@ -327,6 +327,9 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "pick" && c.args.size() >= 2) {
       // As if picked in the player's audio or subtitle list (0: subtitles off).
       app.scriptPickTrack(c.args[0] == "audio", std::atoll(c.args[1].c_str()));
+    } else if (c.op == "comments") {
+      // The player's Comments button (a YouTube video playing).
+      app.scriptComments();
     } else if (c.op == "picker" && !c.args.empty()) {
       app.scriptOpenPicker(c.args[0] == "audio");
     } else if (c.op == "plane") {

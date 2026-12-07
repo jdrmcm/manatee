@@ -54,8 +54,13 @@ queued rows counted from a store, charger detection from a fake
 lock (one holder, a crashed holder's file is no lock), the handover
 against a forked holder (stops on SIGTERM; one that ignores it is
 killed; another app is left alone), the sleep inhibitor's helper ending
-when released, and the unit text. They run in about 2 s and need no GPU
-or network.
+when released, and the unit text. The comments panel's place:
+beside a default, small, curved and Bed screen (gap, height, facing the
+viewer), the same place in the screen's frame wherever the anchor is,
+shrinking near the 45 degree limit, over a screen too wide and near
+(inside it, in front of it, within 32 degrees, above the controls), and
+the way back under 41 degrees. They run in about 2.5 s and need no GPU or
+network.
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -129,6 +134,7 @@ Commands, separated by `;` or new lines:
 | `tracks` | print a `TRACKS` line: tracks, position, duration |
 | `pick audio\|sub ID` | select a track as the player's list does, and remember it for the show or movie (`sub 0`: off) |
 | `picker audio\|sub` | open the player's audio or subtitle list |
+| `comments` | press the player's Comments button (a YouTube video playing): focus goes to the button, the panel opens or closes |
 | `uptime` | print milliseconds since the process started |
 | `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
 | `seek T`, `pause`, `play` | playback |
@@ -222,6 +228,31 @@ the view, so a `wait-idle` there ends quickly; scrolling with `key down`
 or `wheel` loads more. Each page is one request: keep these runs short.
 The log says `youtube: comments, N` per page and `youtube: kept N
 comments with the download`.
+
+The comments panel beside a playing video (`shot`, not `shot-screen`,
+so the panel shows; the head turns right to bring it into the desktop
+view, whose field is narrower than the headset's). Keys move focus in
+the panel; the wheel with the mouse on it scrolls (`wheel -4` scrolls
+down); Back leaves the replies, then goes to the player, then closes it.
+Making the screen wide (three `adjust` steps) puts the panel over it:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait-idle 10; open-video jNQXAC9IVRw; wait-idle 15; key accept; wait-loaded; wait 1; comments; \
+            wait 1; wait-idle 8; head -20 0; key down; wait 1; shot /tmp/mt-yt/player-comments.png; pause; \
+            key accept; wait 1; wait-idle 10; shot /tmp/mt-yt/player-comments-replies.png; key back; key back; \
+            key back; adjust; key right; key right; key right; key back; wait 1; comments; wait 1; head -12 0; \
+            shot /tmp/mt-yt/player-comments-over.png; quit"
+./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait-idle 10; play-item yt:5THOUSvpCKk; wait-loaded; wait 1; comments; wait 1; head -20 0; \
+            shot /tmp/mt-yt/player-comments-offline.png; quit"
+```
+
+The log says `comments: open for ID, beside the screen` (or `over`),
+`comments: over the screen (N degrees)` when it moves, and `comments:
+closed`. Keys act on the next frame, so a `focus` straight after a key
+prints the focus from before it: put `wait 0.2` between them. Settings
+from a run (the screen's size) stay in the config dir for the next one.
 
 A download's size shows on the Downloads tab as soon as yt-dlp has
 resolved; `downloads` prints it (`total=`) while it runs:

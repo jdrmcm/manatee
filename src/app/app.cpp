@@ -16,6 +16,7 @@
 #include "media/media_url.h"
 #include "media/tracks.h"
 #include "media/youtube_repository.h"
+#include "scene/side_panel.h"
 #include "video/decode_policy.h"
 #include "video/mpv_backend.h"
 
@@ -262,6 +263,15 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   auto surface = [&](ui::Panel& p, const char* name) {
     return surfaces_->createSurface(p.width, p.height, false, name);
   };
+  // Comments first: over the screen they lie under the controls.
+  comments_ = std::make_unique<browse::yt::CommentsPanel>(focus_, [this] { return repo(); });
+  comments_->onClose = [this] { closeComments(true); };
+  comments_->mayTakeFocus = [this] {
+    ui::Node* f = focus_.focused();
+    return !f || f == ui_->commentsButton() || comments_->contains(f);
+  };
+  ui_->commentsButton()->onActivate = [this] { toggleComments(); };
+  commentsH_ = panels_.add(&comments_->panel, surface(comments_->panel, "comments"), [this] { return comments_->box(); });
   controlsH_ = panels_.add(&ui_->controls, surface(ui_->controls, "controls"), [this] { return ui_->controlsBox(); });
   quickH_ = panels_.add(&ui_->quickBar, surface(ui_->quickBar, "quickbar"), [this] { return ui_->quickBox(); });
   pickerH_ = panels_.add(&ui_->picker, surface(ui_->picker, "picker"), [this] { return ui_->pickerBox(); }, true);
@@ -343,6 +353,7 @@ void App::shutdown() {
   if (repo_) repo_->flush(2000);  // let the stop report out
   saveConfig();
   browser_.reset();
+  if (comments_) comments_->close();
   repo_.reset();
   tools_.reset();
   if (blocked_) LOGI("OFFLINE network requests refused: %d", blocked_->refused());
@@ -355,6 +366,7 @@ void App::shutdown() {
   screenSurface_.reset();
   browserSurface_.reset();
   panels_.clear();
+  comments_.reset();
   marks_.reset();
   video_.reset();
   *alive_ = false;
@@ -1187,6 +1199,12 @@ void App::startPlayback(media::Playable p) {
   videoFrameShown_ = mode_ == Mode::Play;
   media::Item item = p.item;
   playback_ = std::make_unique<media::PlaybackSession>(repo_.get(), std::move(p));
+  // Comments for YouTube videos; open again if they were open for the last one.
+  ui_->setCommentsAvailable(!youtubePlaying().empty());
+  if (youtubePlaying().empty())
+    closeComments(false);
+  else if (commentsKept_)
+    openComments(false);
   if (item.kind == media::ItemKind::Episode && repo_) {
     std::string id = item.id;
     repo_->nextEpisode(item, [this, id](const media::Result<media::Item>& r) {
@@ -1233,6 +1251,8 @@ void App::stopPlayback() {
   hasNext_ = false;
   showUpNext(false);
   ui_->closePicker(focus_, routers());
+  closeComments(false);
+  ui_->setCommentsAvailable(false);
   showControls(false);
   mode_ = Mode::Browse;
   aspect_ = 16.f / 9.f;
@@ -1276,6 +1296,55 @@ void App::showUpNext(bool show) {
     for (auto& p : pointers_) p.router.forgetWithin(&ui_->upNext.root);
     if (mode_ == Mode::Play && !focus_.focused()) focus_.setFocus(ui_->playButton());
   }
+}
+
+std::string App::youtubePlaying() const {
+  return playback_ ? media::youtubeIdOf(playback_->playable().item.id) : std::string();
+}
+
+bool App::focusInComments() const { return comments_ && comments_->isOpen() && comments_->contains(focus_.focused()); }
+
+void App::scriptComments() {
+  if (mode_ != Mode::Play) return;
+  showControls(true);
+  focus_.setFocus(ui_->commentsButton());
+  toggleComments();
+}
+
+void App::toggleComments() {
+  if (comments_->isOpen())
+    closeComments(true);
+  else
+    openComments(true);
+}
+
+void App::openComments(bool takeFocus) {
+  if (youtubePlaying().empty()) return;
+  bool was = comments_->isOpen();
+  comments_->open(playback_->playable().item, takeFocus);
+  commentsKept_ = true;
+  ui_->setCommentsOpen(true);
+  commentsH_->focusable = mode_ == Mode::Play;
+  updateFocusScopes();
+  if (!was) LOGI("comments: open for %s, %s the screen", youtubePlaying().c_str(), commentsOver_ ? "over" : "beside");
+  mainQueue_.post([] {});  // wakes an idle desktop loop to draw it
+}
+
+void App::closeComments(bool byUser) {
+  if (byUser) commentsKept_ = false;
+  if (!comments_ || !comments_->isOpen()) return;
+  bool hadFocus = focusInComments();
+  for (auto& p : pointers_) p.router.forgetWithin(&comments_->panel.root);
+  comments_->close();
+  ui_->setCommentsOpen(false);
+  commentsH_->focusable = false;
+  updateFocusScopes();
+  // Focus goes back to the button that opened them.
+  if (hadFocus && mode_ == Mode::Play) {
+    showControls(true);
+    focus_.setFocus(ui_->commentsButton());
+  }
+  LOGI("comments: closed%s", byUser ? "" : ", open again for the next video");
 }
 
 void App::updatePlayback(float dt) {
@@ -1489,6 +1558,10 @@ void App::update(const InputFrame& in) {
     v.adjusting = adjusting_;
     ui_->sync(st, placement_.curved, activePreset_, v);
   }
+  comments_->update();
+  // Right from the Comments button lands on the comment in view at the top.
+  ui_->commentsButton()->navNext[int(ui::Dir::Right)] =
+      comments_->isOpen() && mode_ == Mode::Play ? comments_->entry() : nullptr;
   for (auto& h : panels_.all())
     if (h->panel->root.visible) h->panel->update(0, fonts_);
 
@@ -1599,7 +1672,8 @@ void App::update(const InputFrame& in) {
   // Auto-hide while playing.
   if (mode_ == Mode::Play) {
     bool pointerOnUi = false;
-    for (auto& p : pointers_) pointerOnUi |= p.target == PointerCtx::Target::Panel;
+    // The comments panel stays while the controls hide.
+    for (auto& p : pointers_) pointerOnUi |= p.target == PointerCtx::Target::Panel && p.panel != commentsH_;
     if (controlsShown_ && !st.paused && !st.ended && ui_->pickerKind() == PlayerUI::Picker::None &&
         !pointerOnUi && !ui_->scrub()->dragging() && time_ - lastActivity_ > kControlsTimeout)
       showControls(false);
@@ -1626,6 +1700,9 @@ void App::update(const InputFrame& in) {
   ui_->quickBar.setOpacity(fade);
   ui_->picker.setOpacity(fade);
   ui_->upNext.setOpacity(ui::ease::outCubic(upNextFade_));
+  commentsFade_.set(comments_->isOpen() && mode_ == Mode::Play ? 1.f : 0.f);
+  moving |= commentsFade_.step(dt);
+  comments_->panel.setOpacity(ui::ease::outCubic(commentsFade_));
 
   // Lift subtitles above the controls while they show.
   {
@@ -1859,6 +1936,8 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   if (ctx.target == PointerCtx::Target::Panel) {
     ui::Node& root = ctx.panel->panel->root;
     ctx.router.update(&root, idle ? nullptr : ui::hitTest(root, bestPx), bestPx, p.select, false, time_);
+    // The wheel scrolls a list under it (the comments).
+    if (p.push != 0 && !p.grab) scrollAt(root, bestPx, {0, -p.push * kWheelStep});
     ctx.hasHit = true;
     ctx.hitPoint = p.ray.at(bestT);
     ctx.hitT = bestT;
@@ -1947,12 +2026,51 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
 }
 
 void App::handleKey(NavKey k) {
-  touchActivity();
+  // Reading the comments does not keep the controls up.
+  bool inComments = focusInComments();
+  if (!inComments) touchActivity();
+  if (inComments && k != NavKey::Menu && k != NavKey::Recenter && k != NavKey::PlayPause) {
+    ui::Node* f = focus_.focused();
+    switch (k) {
+      case NavKey::Back:
+        // Out of the replies, else back to the player (the panel stays).
+        if (!comments_->closeReplies()) {
+          showControls(true);
+          focus_.setFocus(ui_->commentsButton());
+        }
+        break;
+      case NavKey::Accept:
+        f->activate();
+        f->pressAnim.value = 1;
+        break;
+      default: {
+        ui::Dir d = k == NavKey::Up     ? ui::Dir::Up
+                    : k == NavKey::Down ? ui::Dir::Down
+                    : k == NavKey::Left ? ui::Dir::Left
+                                        : ui::Dir::Right;
+        // Focus stays in the panel; left past its edge goes back to the
+        // player, to the Comments button.
+        const PanelPlacement& pl = commentsH_->pl;
+        focus_.setScopes({{&comments_->panel.root, pl.sharedOffset, pl.metersPerPx, false}});
+        bool moved = focus_.move(d);
+        updateFocusScopes();
+        if (!moved && d == ui::Dir::Left) {
+          showControls(true);
+          focus_.setFocus(ui_->commentsButton());
+        }
+        break;
+      }
+    }
+    return;
+  }
   switch (k) {
     case NavKey::Back:
-      // Up one level: picker, controls, Up Next, then out of playback.
+      // Up one level: picker, comments, controls, Up Next, then out of
+      // playback.
       if (ui_->pickerKind() != PlayerUI::Picker::None)
         ui_->closePicker(focus_, routers());
+      else if (comments_->isOpen())
+        closeComments(false);  // a step out of the player: kept for the next video
       else if (controlsShown_)
         showControls(false);
       else if (upNextShown_) {
@@ -2109,6 +2227,27 @@ void App::layoutPanels() {
     u.sharedOffset = {x - u.width * 0.5f, -(y + u.height * 0.5f)};
   }
 
+  // Comments: beside the screen on the right, or over its right part when
+  // beside would be too far off to the side (fitSidePanel). They hang on
+  // the screen's geometry, so they move with every grab, resize, preset,
+  // recenter and glide.
+  {
+    PanelPlacement& c = commentsH_->pl;
+    Vec2 px{float(comments_->panel.width), float(comments_->panel.height)};
+    float overBottom = controlsTop + 16 * mpp;
+    SidePanelFit fit = fitSidePanel(geom_, anchors_.anchor().position, px, mpp, commentsOver_, overBottom);
+    if (fit.over != commentsOver_ && comments_->isOpen())
+      LOGI("comments: %s the screen (%.0f degrees)", fit.over ? "over" : "beside", fit.besideAngle);
+    commentsOver_ = fit.over;
+    comments_->setSeeThrough(fit.over);
+    c.pose = fit.pose;
+    c.width = fit.width;
+    c.height = fit.height;
+    c.metersPerPx = fit.metersPerPx;
+    Vec3 local = geom_.pose.inverseTransform(fit.pose.position);
+    c.sharedOffset = {local.x - fit.width * 0.5f, -(local.y + fit.height * 0.5f)};
+  }
+
   // Hand dock: lower left, under the screen, clear of the quick bar.
   float quickHalf = ui_->quickBox() ? ui_->quickBox()->frame.w * 0.5f * mpp : 0;
   {
@@ -2164,6 +2303,10 @@ void App::layoutPanels() {
   badgeH_->shown = badgeFade_.value > 0.002f;
   badgeH_->focusable = false;
   badgeH_->interactive = badgeFade_.value > 0.5f;
+  bool comments = play && comments_->isOpen();
+  commentsH_->shown = play && commentsFade_.value > 0.002f;
+  commentsH_->focusable = comments;
+  commentsH_->interactive = comments && commentsFade_.value > 0.5f;
   noticeH_->shown = noticeFade_.value > 0.002f;
   noticeH_->focusable = false;
   noticeH_->interactive = false;

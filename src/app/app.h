@@ -13,6 +13,7 @@
 #include "app/panel_host.h"
 #include "app/player_ui.h"
 #include "browse/browser.h"
+#include "browse/youtube_comments.h"
 #include "core/config.h"
 #include "core/tasks.h"
 #include "gfx/font.h"
@@ -160,6 +161,8 @@ class App : public browse::BrowserHost {
   // Scripts: pick a track as the player's lists do; open a list.
   void scriptPickTrack(bool audio, int64_t id);
   void scriptOpenPicker(bool audio);
+  // Scripts: press the player's Comments button (a YouTube video playing).
+  void scriptComments();
   // Scripts: queue an item (movie, episode, season or show) for download.
   void scriptDownload(const std::string& id);
   // Scripts: no download queued or running.
@@ -273,6 +276,18 @@ class App : public browse::BrowserHost {
   void updatePlayback(float dt);
   void playNext();
   void showUpNext(bool show);
+  // The comments beside the screen, for a YouTube video playing. The
+  // Comments button toggles them; `takeFocus` moves focus in once the
+  // first comment comes. Closed with the button or the panel's close
+  // button (`byUser`), they stay closed for the next video; closed by
+  // Back or when playback ends, they open again with the next YouTube
+  // video this session.
+  void toggleComments();
+  void openComments(bool takeFocus);
+  void closeComments(bool byUser);
+  bool focusInComments() const;
+  // The YouTube id of the video playing, else empty.
+  std::string youtubePlaying() const;
   bool previewAt(double t, ui::Preview& out);
 
   AppOptions opts_;
@@ -287,6 +302,11 @@ class App : public browse::BrowserHost {
   PanelHost panels_;
   HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
   HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr, *noticeH_ = nullptr;
+  std::unique_ptr<browse::yt::CommentsPanel> comments_;
+  HostedPanel* commentsH_ = nullptr;
+  bool commentsOver_ = false;  // over the screen, not beside it (fitSidePanel)
+  bool commentsKept_ = false;  // open again for the next YouTube video this session
+  ui::Smoothed commentsFade_{0, 0.12f};
 
   // Tracking and plane mode
   HeadStabilizer stab_;

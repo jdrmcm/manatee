@@ -134,6 +134,10 @@ void PlayerUI::buildUpNext() {
   upNext.root.visible = false;
 }
 
+void PlayerUI::setCommentsAvailable(bool on) { comments_->setVisible(on); }
+
+void PlayerUI::setCommentsOpen(bool on) { comments_->setSelected(on); }
+
 void PlayerUI::setUpNext(const std::string& title, const std::string& detail, const media::ImageRequest& image) {
   upNextTitle_->setText(title);
   upNextDetail_->setText(detail);
@@ -203,6 +207,9 @@ void PlayerUI::buildControls() {
   right->gap = th.space2;
   audio_ = right->add<Button>(Icon::Audio);
   subs_ = right->add<Button>(Icon::Subtitles);
+  // YouTube videos only: the comments beside the screen.
+  comments_ = right->add<Button>(Icon::Comment);
+  comments_->visible = false;
   // Down from the transport lands on the quick bar, not the track buttons.
   scrub_->navNext[int(Dir::Down)] = play_;
 }
