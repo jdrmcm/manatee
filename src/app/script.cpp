@@ -14,6 +14,8 @@
 #include "media/media_url.h"
 #include "media/youtube_repository.h"
 
+#include <nlohmann/json.hpp>
+
 namespace mt {
 
 bool ScriptRunner::parse(const std::string& text) {
@@ -36,7 +38,7 @@ bool ScriptRunner::parse(const std::string& text) {
 double ScriptRunner::timeout(double now) const {
   if (!active()) return 1e9;
   if (moving_ || waitingLoad_ || sampling_ || waitingIdle_) return 0.01;
-  if (waitingDownloads_ || waitingTools_) return 0.25;
+  if (waitingDownloads_ || waitingTools_ || waitingCast_ != -100) return 0.1;
   return std::max(0.0, waitUntil_ - now);
 }
 
@@ -110,8 +112,16 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
+  if (waitingCast_ != -100) {
+    if (app.scriptCastState() == waitingCast_ || now >= castDeadline_) {
+      if (now >= castDeadline_) LOGW("script: wait-cast timed out");
+      waitingCast_ = -100;
+    } else {
+      return;
+    }
+  }
   while (active() && now >= waitUntil_ && !moving_ && !waitingLoad_ && !waitingIdle_ && !waitingDownloads_ &&
-         !waitingTools_) {
+         !waitingTools_ && waitingCast_ == -100) {
     const Cmd& c = cmds_[pc_++];
     auto f = [&](size_t i, float def = 0) { return i < c.args.size() ? std::stof(c.args[i]) : def; };
     if (c.op == "wait") {
@@ -222,6 +232,38 @@ void ScriptRunner::step(double now, ScriptHost& host) {
         std::printf("YTACCOUNT none\n");
       }
       std::fflush(stdout);
+    } else if (c.op == "open-link") {
+      if (app.browser()) app.browser()->openYoutubeLink();
+    } else if (c.op == "cast") {
+      std::printf("%s\n", app.scriptCastLine().c_str());
+      std::fflush(stdout);
+    } else if (c.op == "cast-allow") {
+      app.setCasting(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "cast-forget") {
+      app.forgetPhones();
+    } else if (c.op == "wait-cast") {
+      // A state as the phone sees it: 1 playing, 2 paused, 3 loading, 0 ended, -1 none.
+      waitingCast_ = c.args.empty() ? 1 : std::atoi(c.args[0].c_str());
+      castDeadline_ = now + f(1, 60);
+    } else if (c.op == "cast-remote") {
+      // A message from the fake phone (tools/fake_lounge.py): name, then key=value pairs.
+      const char* base = std::getenv("MATINEE_LOUNGE_URL");
+      if (base && *base && !c.args.empty()) {
+        nlohmann::json j = {{"name", c.args[0]}, {"args", nlohmann::json::object()}};
+        for (size_t i = 1; i < c.args.size(); ++i) {
+          size_t eq = c.args[i].find('=');
+          if (eq != std::string::npos) j["args"][c.args[i].substr(0, eq)] = c.args[i].substr(eq + 1);
+        }
+        net::Request r;
+        r.method = "POST";
+        r.url = std::string(base) + "/fake/remote";
+        r.headers = {"Content-Type: application/json"};
+        r.body = j.dump();
+        net::Response res = app.transport().send(r);
+        if (!res.ok()) LOGW("script: cast-remote answered %d", res.status);
+      } else {
+        LOGW("script: cast-remote needs MATINEE_LOUNGE_URL");
+      }
     } else if (c.op == "youtube-sign-in") {
       if (app.browser()) app.browser()->openYoutubeSignIn();
     } else if (c.op == "youtube-sign-out") {

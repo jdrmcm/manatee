@@ -1,0 +1,8 @@
+626
+[[0,["c","8E1F47A2B3C4D5E6","",8]]
+,[1,["S","HJ_kL2mNoPqRsT"]]
+,[2,["loungeStatus",{"devices":"[{\"app\":\"matinee\",\"capabilities\":\"dsp,mic,dpa,ntb,que\",\"clientName\":\"tvhtml5\",\"experiments\":\"\",\"name\":\"matinee\",\"id\":\"3f0c6a52-6b0e-4a9b-9f60-2d1f0c1e7a11\",\"type\":\"LOUNGE_SCREEN\",\"hasCc\":\"true\",\"deviceInfo\":\"{\\\"brand\\\":\\\"Valve\\\",\\\"model\\\":\\\"Steam Frame\\\"}\"}]","connectionEventDetails":"{}"}]]
+,[3,["playlistModified",{"videoIds":""}]]
+,[4,["onAutoplayModeChanged",{"autoplayMode":"UNSUPPORTED"}]]
+,[5,["onPlaylistModeChanged",{"shuffleEnabled":"false","loopEnabled":"false"}]]
+]

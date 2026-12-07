@@ -1,5 +1,6 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt,
-// environment), YouTube (the account, yt-dlp, the cookies fallback), the
+// environment), YouTube (the account, linked phones and casting, yt-dlp,
+// the cookies fallback), the
 // server (addresses, Seerr, sign out), playback (each library's default
 // audio and subtitles), and downloads after the app closes. Two columns;
 // the page scrolls when the focus moves below the fold.
@@ -173,6 +174,14 @@ class SettingsScreen : public Screen {
     }
     if (auto* t = b_.host().mediaTools(); t && t->version() != toolsShown_) syncTools();
     if (auto* y = yt::youtube(repo()); y && y->version() != ytShown_) syncAccount();
+    if (b_.host().castVersion() != castShown_) syncCast();
+    if (confirmForget_ > 0) {
+      confirmForget_ -= dt;
+      if (confirmForget_ <= 0 || !castForget_->focused) {
+        confirmForget_ = 0;
+        syncCast();
+      }
+    }
     if (confirmYtOut_ > 0) {
       confirmYtOut_ -= dt;
       if (confirmYtOut_ <= 0 || !ytAccountButton_->focused) {
@@ -392,6 +401,32 @@ class SettingsScreen : public Screen {
       }
     };
 
+    // Casting from the phone's YouTube app.
+    r = row(col, "Phones");
+    castText_ = r->add<Label>("", look::kSmall);
+    castText_->color = theme().textDim;
+    castText_->grow = 1;
+    castText_->setWrap(kColumn - kLabelW - 330, 2);
+    castLink_ = r->add<ActionButton>(Icon::None, "Link with TV code", ActionButton::Kind::Pill);
+    castLink_->onActivate = [this] { b_.openYoutubeLink(); };
+    r = row(col, "Casting");
+    castOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setCasting(false); });
+    castOn_ = choice(r, Icon::None, "Allow phones", [this] { b_.host().setCasting(true); });
+    r->add<Node>()->grow = 1;
+    // Forgetting takes two presses: the first asks.
+    castForget_ = r->add<ActionButton>(Icon::None, "Forget phones", ActionButton::Kind::Pill);
+    castForget_->onActivate = [this] {
+      if (confirmForget_ > 0) {
+        confirmForget_ = 0;
+        b_.host().forgetPhones();
+        syncCast();
+      } else {
+        confirmForget_ = 4;
+        castForget_->setLabel("Forget them?");
+      }
+    };
+    note(col, "Linked phones can send YouTube videos here and control them while matinee runs.");
+
     r = row(col, "yt-dlp");
     toolsText_ = r->add<Label>("", look::kSmall);
     toolsText_->color = theme().textDim;
@@ -409,6 +444,36 @@ class SettingsScreen : public Screen {
               "account blocked.");
     syncTools();
     syncAccount();
+    syncCast();
+  }
+
+  void syncCast() {
+    BrowserHost::CastStatus c = b_.host().castStatus();
+    castShown_ = b_.host().castVersion();
+    std::string t;
+    if (!c.available) {
+      t = "Needs the network";
+    } else if (!c.linked) {
+      t = "No phone linked";
+    } else if (!c.phones.empty()) {
+      t = "Linked  \xC2\xB7  ";
+      for (size_t i = 0; i < c.phones.size(); ++i) t += (i ? ", " : "") + c.phones[i];
+      t += " connected";
+    } else if (!c.allowed) {
+      t = "Linked  \xC2\xB7  casting off";
+    } else if (c.bound) {
+      t = "Linked  \xC2\xB7  ready";
+    } else {
+      t = c.error.empty() ? "Linked  \xC2\xB7  connecting" : "Linked  \xC2\xB7  " + c.error;
+    }
+    castText_->setText(t);
+    castText_->color = c.linked && c.available ? theme().text : theme().textDim;
+    castText_->invalidate();
+    castLink_->setVisible(c.available);
+    castOff_->setSelected(!c.allowed);
+    castOn_->setSelected(c.allowed);
+    castForget_->setVisible(c.linked);
+    if (confirmForget_ <= 0) castForget_->setLabel("Forget phones");
   }
 
   void syncAccount() {
@@ -688,6 +753,10 @@ class SettingsScreen : public Screen {
   ActionButton *ytAccountButton_ = nullptr, *cookiesOff_ = nullptr, *cookiesOn_ = nullptr;
   uint64_t ytShown_ = 0;
   float confirmYtOut_ = 0;
+  Label* castText_ = nullptr;
+  ActionButton *castLink_ = nullptr, *castOff_ = nullptr, *castOn_ = nullptr, *castForget_ = nullptr;
+  uint64_t castShown_ = 0;
+  float confirmForget_ = 0;
 };
 
 }  // namespace

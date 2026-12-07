@@ -228,6 +228,7 @@ void Browser::openComments(const media::Item& v, const media::YtCommentsInfo& in
   push(makeYoutubeCommentsScreen(*this, v, info));
 }
 void Browser::openYoutubeSignIn() { push(makeYoutubeSignInScreen(*this)); }
+void Browser::openYoutubeLink() { push(makeYoutubeLinkScreen(*this)); }
 void Browser::openFeed(media::YtFeedKind kind) { push(makeYoutubeFeedScreen(*this, kind)); }
 void Browser::openPlaylist(const media::Item& p) { push(makeYoutubePlaylistScreen(*this, p)); }
 

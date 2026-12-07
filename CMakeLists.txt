@@ -70,6 +70,7 @@ add_library(matinee_media STATIC
   src/media/innertube.cpp
   src/media/youtube_repository.cpp
   src/media/youtube_auth.cpp
+  src/media/lounge.cpp
   src/media/background.cpp
 )
 target_include_directories(matinee_media PUBLIC src)
@@ -124,6 +125,7 @@ add_library(matinee_core STATIC
   src/browse/youtube_look.cpp
   src/browse/youtube_screen.cpp
   src/browse/youtube_signin_screen.cpp
+  src/browse/youtube_link_screen.cpp
   src/browse/youtube_feed_screen.cpp
   src/browse/youtube_search_screen.cpp
   src/browse/youtube_video_screen.cpp

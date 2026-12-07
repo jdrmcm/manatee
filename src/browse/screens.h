@@ -37,6 +37,8 @@ std::unique_ptr<Screen> makeYoutubeCommentsScreen(Browser& b, const media::Item&
                                                   const media::YtCommentsInfo& info);
 // Signed in to YouTube: the TV code sign-in, a feed as a grid, a playlist.
 std::unique_ptr<Screen> makeYoutubeSignInScreen(Browser& b);
+// Link with TV code, for casting from a phone.
+std::unique_ptr<Screen> makeYoutubeLinkScreen(Browser& b);
 std::unique_ptr<Screen> makeYoutubeFeedScreen(Browser& b, media::YtFeedKind kind);
 std::unique_ptr<Screen> makeYoutubePlaylistScreen(Browser& b, const media::Item& playlist);
 

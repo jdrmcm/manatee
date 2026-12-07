@@ -55,7 +55,20 @@ TV code sign-in against a fake Google (approve, deny, expire, refresh,
 a refused token, a revoked grant, sign-out with revoke, the file's mode,
 the known client pair when the TV page fails), the account's rows on the
 tab and a 401 answered by a refresh, the QR encoder, and the Firefox
-cookies fallback's errors and profile folder. Background downloads: the
+cookies fallback's errors and profile folder. Casting from a phone: the
+pairing code's format, the bind chunks (recorded shapes in
+`tests/lounge/`, fed whole and a byte at a time, a bracket inside a
+string, junk before a chunk), the pairing answers, the bodies and bind
+queries the screen sends, the state machine (a phone joins, casts a list
+of two, pause, seek, volume, play, next, previous, the end of a video,
+a setPlaylist for the video already playing, stop, a video played on the
+headset, the phone leaving, an emptied list), and the `Lounge` against a
+fake server in the test (a pairing code and the file's mode, the token
+renewed before its end, the session's messages, the screen's messages in
+order with the offset counting up, the last message seen sent back,
+a forgotten session, the hidden app closing the session and opening it
+again, Forget, casting off, goodbye on exit, the pairing kept over a
+restart, nothing sent offline). Background downloads: the
 settings and their defaults, the folders and store the service picks,
 queued rows counted from a store, charger detection from a fake
 `/sys/class/power_supply` (a controller's battery left out), the queue
@@ -133,6 +146,12 @@ Commands, separated by `;` or new lines:
 | `open-feed NAME` | open one of the account's feeds as a grid: `home`, `subscriptions`, `wl`, `playlists`, `history` |
 | `open-playlist ID` | open a playlist's page (`ytp:` optional; `WL` is Watch Later) |
 | `cookies on\|off` | the Firefox cookies fallback for videos that need an account |
+| `open-link` | open the Link with TV code page (it asks for a code at once) |
+| `cast` | print a `CAST` line: available, allowed, linked, session open, phones, the video, its state as the phone sees it, position, the phone's list and index, volume, error |
+| `cast-allow on\|off` | Settings, Casting from phones |
+| `cast-forget` | Forget phones |
+| `wait-cast STATE [S]` | wait until the state the phone sees is STATE (1 playing, 2 paused, 3 loading, 0 ended, -1 none; give up after S, default 60) |
+| `cast-remote NAME [KEY=VALUE ...]` | the fake phone sends a message (needs `MATINEE_LOUNGE_URL` and `tools/fake_lounge.py`): `connect`, `disconnect`, `drop`, or any Lounge message such as `setPlaylist videoId=ID videoIds=A,B currentIndex=0` |
 | `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
@@ -320,6 +339,59 @@ With no Jellyfin session and YouTube used before, the app opens on the
 YouTube tab. The log names the formats yt-dlp picked and the YouTube
 client the streams are for (`yt-dlp: resolved, formats 137+140, client
 TVHTML5`), and how long the stream refused before it answered.
+
+### Casting from a phone
+
+`tools/fake_lounge.py` stands in for YouTube's Lounge API and for a phone
+in it: it hands out a screen id, a token and a pairing code, opens bind
+sessions with the first answer's shape (`c`, `S`, `loungeStatus`), holds
+the long poll (ended after `--poll-s`, a noop every `--noop-s`), prints
+every message the app sends as a `SCREEN` line, and takes the phone's
+messages from `cast-remote`. `MATINEE_LOUNGE_URL` sends only the Lounge
+requests there; the videos still come from YouTube through yt-dlp, so the
+run plays real (short) videos. `MATINEE_CAST_HIDDEN_S=N` closes the
+session after N seconds hidden instead of five minutes.
+
+```sh
+python3 tools/fake_lounge.py --port 8099 --poll-s 20 > /tmp/mt-cast/lounge.out &
+MATINEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait 2; open-link; wait 3; shot-screen /tmp/mt-cast/link.png; cast-remote connect; wait 4; cast; \
+            cast-remote setPlaylist videoId=jNQXAC9IVRw currentTime=0 currentIndex=0 listId=PLfake \
+              videoIds=jNQXAC9IVRw,5THOUSvpCKk; wait-cast 1 90; wait 2; cast; shot /tmp/mt-cast/play.png; \
+            cast-remote pause; wait-cast 2 10; cast-remote seekTo newTime=12; wait 1.5; cast; \
+            cast-remote play; wait-cast 1 10; wait 9; wait-cast 1 90; cast; shot /tmp/mt-cast/next.png; \
+            cast-remote previous; wait 1; wait-cast 1 90; cast-remote next; wait 1; wait-cast 1 90; \
+            cast-remote setVolume volume=30 muted=false; wait 1; cast; cast-remote disconnect; wait 3; cast; \
+            cast-remote drop; wait 4; cast; quit"
+MATINEE_CAST_HIDDEN_S=3 MATINEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/matinee --headless --mute \
+  --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait 2; cast; open-settings; cast-remote connect; cast-remote setVideo videoId=jNQXAC9IVRw currentTime=5; \
+            wait-cast 1 90; session hidden; wait 1; cast-remote play; wait 4; cast; session focused; wait 3; cast; \
+            key back; key back; cast-allow off; wait 2; cast; cast-allow on; wait 3; cast; quit"
+```
+
+The second run starts with the pairing the first left in `lounge.json`,
+opens the video from Settings (Back returns there), stays paused while
+hidden (the phone's play is ignored), closes the session after 3 s
+hidden and opens it again when shown. The log has a `cast:` line for
+pairing, connect, disconnect and each message from the phone; the fake's
+output has the phone's messages (`PHONE`) and the app's answers
+(`SCREEN nowPlaying`, `onStateChange` with `currentTime`, `duration` and
+`state`, `onVolumeChanged`, ...).
+
+Against YouTube, a pairing code can be shown and a session opened, but
+no phone can join from a script. Keep it to one run:
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+  --script "wait 2; open-link; wait 6; cast; shot-screen /tmp/mt-yt/link.png; wait 8; cast; quit"
+```
+
+The log says `cast: new screen made`, `cast: lounge token, good for 14
+days`, `cast: pairing code ready`, `cast: connected`, and on quit `cast:
+told the phone the screen is going (200)`. A second run with the same
+config dir reuses the screen and token: no `new screen` and no token
+line.
 
 ## Pointer runs
 

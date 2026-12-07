@@ -65,6 +65,8 @@ class ScriptRunner {
   bool waitingIdle_ = false;
   bool waitingDownloads_ = false;
   bool waitingTools_ = false;
+  int waitingCast_ = -100;  // a cast state code to wait for
+  double castDeadline_ = 0;
   double toolsDeadline_ = 0;
   double downloadsDeadline_ = 0;
   // Animated pointer move

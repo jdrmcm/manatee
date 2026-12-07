@@ -1,0 +1,20 @@
+348
+[[6,["remoteConnected",{"app":"ios-phone-youtube","pairingType":"cast","capabilities":"que,dsdtr,atp,vsp","clientName":"ios","experiments":"","name":"iPhone","id":"a1b2c3d4e5","device":"{\"app\":\"ios-phone-youtube\",\"clientName\":\"ios\",\"platform\":\"MOBILE\"}","user":"","userAvatarUri":"","obfuscatedGaiaId":"","ownerObfuscatedGaiaId":""}]]]
+843
+[[7,["loungeStatus",{"devices":"[{\"app\":\"matinee\",\"capabilities\":\"dsp,mic,dpa,ntb,que\",\"clientName\":\"tvhtml5\",\"experiments\":\"\",\"name\":\"matinee\",\"id\":\"3f0c6a52-6b0e-4a9b-9f60-2d1f0c1e7a11\",\"type\":\"LOUNGE_SCREEN\",\"hasCc\":\"true\",\"deviceInfo\":\"{\\\"brand\\\":\\\"Valve\\\",\\\"model\\\":\\\"Steam Frame\\\"}\"},{\"app\":\"ios-phone-youtube\",\"pairingType\":\"cast\",\"capabilities\":\"que,dsdtr,atp,vsp\",\"clientName\":\"ios\",\"experiments\":\"\",\"name\":\"iPhone\",\"id\":\"a1b2c3d4e5\",\"type\":\"REMOTE_CONTROL\",\"device\":\"{\\\"app\\\":\\\"ios-phone-youtube\\\",\\\"clientName\\\":\\\"ios\\\",\\\"platform\\\":\\\"MOBILE\\\"}\",\"user\":\"\",\"userAvatarUri\":\"\",\"obfuscatedGaiaId\":\"\",\"ownerObfuscatedGaiaId\":\"\"}]","connectionEventDetails":"{\"deviceId\":\"a1b2c3d4e5\",\"ui\":\"true\"}"}]]]
+27
+[[8,["getNowPlaying",{}]]]
+339
+[[9,["setPlaylist",{"videoId":"jNQXAC9IVRw","currentTime":"0","currentIndex":"0","listId":"RQx9_ab-c[1]","videoIds":"jNQXAC9IVRw,dQw4w9WgXcQ","ctt":"","params":"","playerParams":"","audioOnly":"false","eventDetails":"{\"eventType\":\"VIDEO_ADDED\",\"videoId\":\"jNQXAC9IVRw\"}","prioritizeMobileSenderPlaybackStateOnConnection":"true"}]]]
+17
+[[10,["pause"]]]
+36
+[[11,["seekTo",{"newTime":"7.5"}]]]
+67
+[[12,["setVolume",{"volume":"40","muted":"false"}]],[13,["play"]]]
+16
+[[14,["noop"]]]
+16
+[[15,["next"]]]
+92
+[[16,["remoteDisconnected",{"app":"ios-phone-youtube","name":"iPhone","id":"a1b2c3d4e5"}]]]

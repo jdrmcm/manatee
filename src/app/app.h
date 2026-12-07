@@ -207,6 +207,15 @@ class App : public browse::BrowserHost {
   void setYoutubeCookies(bool on) override;
   int64_t backgroundSince() const override;
   void backgroundSeen() override;
+  CastStatus castStatus() const override;
+  uint64_t castVersion() const override { return castVersion_ + (lounge_ ? lounge_->version() : 0); }
+  media::Lounge* lounge() override { return lounge_.get(); }
+  void setCasting(bool on) override;
+  void forgetPhones() override;
+  void castLinkOpen(bool open) override;
+  // Scripts: the cast state in one line, and the state code the phone sees.
+  std::string scriptCastLine() const;
+  int scriptCastState() const { return media::lounge::stateCode(castView()); }
 
  private:
   enum class Mode { Browse, Starting, Play };
@@ -289,6 +298,15 @@ class App : public browse::BrowserHost {
   bool focusInComments() const;
   // The YouTube id of the video playing, else empty.
   std::string youtubePlaying() const;
+  // Casting from a phone (media/lounge.h): messages from the bind channel,
+  // what they ask of the player, the player as the phone sees it, and the
+  // state reports.
+  void castMessages(const std::vector<media::lounge::Message>& msgs);
+  void castAct(const media::lounge::Action& a);
+  void castOpen(const std::string& videoId, double at);
+  media::lounge::PlayerView castView() const;
+  void castTick();
+  void updateCastWanted();
   bool previewAt(double t, ui::Preview& out);
 
   AppOptions opts_;
@@ -352,6 +370,13 @@ class App : public browse::BrowserHost {
   std::unique_ptr<media::MediaTools> tools_;  // before repo_: the repository uses it
   std::unique_ptr<media::YoutubeAuth> youtubeAuth_;  // before repo_: the repository uses it
   std::unique_ptr<media::LibraryRepository> repo_;
+  std::unique_ptr<media::Lounge> lounge_;  // none with --offline
+  media::lounge::Cast cast_;
+  bool castAllowed_ = true;     // youtube.cast
+  int castLinkPages_ = 0;       // Link with TV code pages open
+  int castVolume_ = 100;
+  bool castMuted_ = false;
+  uint64_t castVersion_ = 1;
   net::BlockedTransport* blocked_ = nullptr;  // --offline
   std::unique_ptr<browse::Browser> browser_;
   std::unique_ptr<Surface> browserSurface_;

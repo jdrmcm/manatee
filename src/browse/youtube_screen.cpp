@@ -7,7 +7,8 @@
 // Signed in to YouTube, the account's feeds follow Continue watching:
 // Home, Subscriptions, Watch Later, Playlists and History, each ending in
 // a See all card, and Channels lists the subscriptions. Signed out, the
-// bar offers Sign in. Offline the account's rows hide.
+// bar offers Sign in. Offline the account's rows hide. Link phone opens
+// Link with TV code, for casting from the phone's YouTube app.
 //
 // It works without a Jellyfin session; then the bar offers Jellyfin.
 #include <cmath>
@@ -58,6 +59,10 @@ class YoutubeScreen : public Screen {
     ytSignIn_ = tabs->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Tab);
     ytSignIn_->onActivate = [this] { b_.openYoutubeSignIn(); };
     ytSignIn_->setVisible(false);
+    // Link with TV code, for casting from the phone's YouTube app.
+    link_ = tabs->add<ActionButton>(Icon::None, "Link phone", ActionButton::Kind::Tab);
+    link_->onActivate = [this] { b_.openYoutubeLink(); };
+    link_->setVisible(b_.host().castStatus().available);
     offlineChip_ = tabs->add<Label>("Downloads only", look::kMeta, FontWeight::Medium);
     offlineChip_->color = theme().textDim;
     offlineChip_->padding = Insets{14, 4, 0, 0};
@@ -165,6 +170,7 @@ class YoutubeScreen : public Screen {
     offlineChip_->setVisible(!online);
     signIn_->setVisible(!r->signedIn());
     ytSignIn_->setVisible(online && y->auth() && !y->signedIn());
+    link_->setVisible(online && b_.host().castStatus().available);
     url_->setVisible(online);
     std::string notice = y->auth() && online ? y->auth()->notice() : std::string();
     if (notice != accountText_->text()) {
@@ -318,7 +324,7 @@ class YoutubeScreen : public Screen {
   media::Item hero_item_;
   ScrollList* page_ = nullptr;
   ActionButton *search_ = nullptr, *tab_ = nullptr, *url_ = nullptr, *downloads_ = nullptr, *signIn_ = nullptr,
-               *ytSignIn_ = nullptr,
+               *ytSignIn_ = nullptr, *link_ = nullptr,
                *settings_ = nullptr, *heroPlay_ = nullptr, *heroMore_ = nullptr, *statusSearch_ = nullptr,
                *getTools_ = nullptr;
   Label *offlineChip_ = nullptr, *heroKind_ = nullptr, *heroTitle_ = nullptr, *statusText_ = nullptr,

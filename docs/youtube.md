@@ -5,8 +5,8 @@ videos and, signed in, the home feed, subscriptions, Watch Later,
 playlists and history. Videos play online through mpv and yt-dlp, and a
 download button keeps them in the same store and on the same volumes as
 Jellyfin downloads. Offline, the section shows only what is downloaded.
-Later the app can act as a "Link with TV code" target, so the YouTube app
-on a phone can send videos to the headset.
+The app is also a "Link with TV code" target, so the YouTube app on a
+phone can send videos to the headset and control them.
 
 Browsing uses YouTube's own internal API (InnerTube, the JSON API the
 YouTube web and TV apps call). Streams always come from yt-dlp, which keeps
@@ -20,7 +20,7 @@ up with YouTube's changes far faster than the app could.
 | 2 | YouTube tab (works without Jellyfin), search, video and channel pages, related videos, online playback, streams opened again after they expire | built |
 | 3 | Download button on video pages, quality choice, YouTube downloads in the download store, offline pages (by channel, by date added, search over downloads); comments, with the first page kept with a download | built |
 | 4 | Sign-in with a TV code; home feed, subscriptions, Watch Later, playlists, history; Firefox cookies for videos that need an account | built (signed-in pages checked against a fake only) |
-| 5 | Link with TV code: the app as a cast target for the phone's YouTube app | planned |
+| 5 | Link with TV code: the app as a cast target for the phone's YouTube app | built (pairing and the session checked against YouTube, a whole cast against a fake only) |
 
 ## Pieces
 
@@ -66,11 +66,15 @@ Built in phase 4:
 | `browse/youtube_feed_screen.cpp` | a feed or a playlist as a four-column grid, more as it scrolls |
 | `tools/fake_youtube.py` | a stand-in for Google's sign-in and the TV client, for runs without an account |
 
-Planned:
+Built in phase 5:
 
 | File | Job |
 |---|---|
-| `media/lounge.*` | the Lounge cast target (phase 5) |
+| `media/lounge.*` | the Lounge cast target: the bind chunk parser, the pairing answers, the bodies and queries the screen sends, the state machine (`lounge::Cast`, no network), and `Lounge` (the pairing, `<config>/lounge.json`, the long poll, sending, backoff, the hidden app) |
+| `app/app.*` | the glue: the phone's messages to the player (`castMessages`, `castAct`, `castOpen`), the player as the phone sees it (`castView`), the reports (`castTick`), when the session runs (`updateCastWanted`) |
+| `browse/youtube_link_screen.cpp` | the Link with TV code page |
+| `browse/settings_screen.cpp`, `browse/youtube_screen.cpp` | Settings, YouTube: Phones, Casting, Forget phones; Link phone on the tab |
+| `tools/fake_lounge.py` | a stand-in for the Lounge API and a phone in it |
 
 ## yt-dlp and Deno
 
@@ -673,18 +677,217 @@ Not checked, because approving a code needs a real account:
 
 ## Link with TV code (phase 5)
 
-The phone's YouTube app can "Link with TV code" and then send videos and
-control playback. The app plays the screen side of the Lounge protocol:
-register a screen id, get a lounge token, ask for a pairing code to show,
-then hold a long-poll bind channel (`/api/lounge/bc/bind`, device
-`LOUNGE_SCREEN`) and answer `setPlaylist`, `play`, `pause`, `seekTo`,
-`setVolume` with `nowPlaying` and `onStateChange`. A paired screen stays
-paired across restarts (the screen id and token are saved). References:
+The phone's YouTube app can "Link with TV code" and then send videos to
+the headset and control them, as it does with a TV. The app plays the
+screen side of YouTube's Lounge protocol, the one the YouTube TV app
+speaks. Everything goes through YouTube's servers: the phone and the
+headset need not be on the same network, and nothing listens on the
+headset. References:
 [yt-cast-receiver](https://github.com/patrickkfkan/yt-cast-receiver)
-implements the screen side in Node.js; [pyytlounge](https://github.com/FabioGNR/pyytlounge)
-and [iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV)
-implement the remote side, which shows the same messages from the other
-end. Sent videos play through the same path as the YouTube pages.
+(the screen side in Node.js, which this follows),
+[pyytlounge](https://github.com/FabioGNR/pyytlounge) and
+[iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV) (the
+remote side, the same messages from the other end), and
+[kodi-yt-caster](https://github.com/luimu64/kodi-yt-caster) (a screen
+whose notes cover what phones did with it).
+
+### Pairing
+
+All on `https://www.youtube.com/api/lounge/pairing/`, no account:
+
+1. `GET generate_screen_id` answers a screen id as plain text. It is made
+   once and kept.
+2. `POST get_lounge_token_batch` with `screen_ids=<id>` answers
+   `{"screens":[{"screenId","loungeToken","expiration",
+   "refreshIntervalInMillis"}]}`: a lounge token that lasts 14 days, to
+   be renewed after 13 (December 2026). The app asks again when the
+   refresh time comes, a day before the end at the latest, or when
+   YouTube refuses the token (401, or 400 and 404 on opening a session).
+3. `POST get_pairing_code?ctx=pair` with `access_type=permanent`,
+   `app=matinee`, `lounge_token`, `screen_id`, `screen_name=matinee` and
+   `device_id` answers 12 digits as plain text. The page shows them in
+   groups of three, as the YouTube TV app does (`123 456 789 012`; a
+   13th digit would join the last group). A new code comes every five
+   minutes while the page is open, and with New code.
+
+The user enters the code in the phone's YouTube app (their picture,
+Settings, Watch on TV, Enter TV code). The phone then lists "matinee"
+among its TVs and joins the screen's session; the app takes the first
+phone it sees as proof of the link (`linked` in the file). The screen id,
+the token with its times, a device id (a UUID of this install) and
+`linked` live in `<config>/lounge.json`, mode 0600, so the pairing
+survives restarts: the next run binds with the same screen and the phone
+finds it. Forget phones deletes the file; the next session makes a new
+screen, which no phone knows, so each phone has to link again (the old
+entry stays in the phone's list until removed there; it no longer
+reaches the app).
+
+A page open with no phone linked yet holds a session too, since the
+phone can only join a screen that is bound.
+
+### The session
+
+`/api/lounge/bc/bind`, as device `LOUNGE_SCREEN`. Each request carries
+`device`, `id` (the device id), `name`, `app`, `theme=cl`,
+`capabilities=dsp,mic,dpa,ntb,que`, `cst=m`, `mdxVersion=2`,
+`loungeIdToken`, `VER=8`, `v=2`, a random `zx` and `t=1`; opening and
+sending also carry `deviceInfo` (brand Valve, model Steam Frame,
+client `TVHTML5`), which phones use to match the screen.
+
+- Open: `POST` with `RID=<n>`, `CVER=1` and the body `count=0`. The answer
+  is a chunk of messages: `c` with the session id (`SID`), `S` with the
+  gsession id, `loungeStatus` with the devices in the lounge, and a few
+  more (`playlistModified`, `onAutoplayModeChanged`,
+  `getDiscoveryDeviceId`).
+- Poll: `GET` with `RID=rpc`, `SID`, `gsessionid`, `CI=0`, `TYPE=xmlhttp`
+  and `AID`, the index of the last message seen. The answer streams: the
+  phone's messages as they come, a `noop` now and then, until the server
+  ends it, and then the app polls again at once. Nothing for 100 s counts
+  as a dead link.
+- Send: `POST` with `SID`, `gsessionid`, `RID` (counting up), `AID`, and
+  the body `count=N&ofs=<offset>&req0__sc=<name>&req0_<field>=<value>...`;
+  the offset counts the screen's messages in the session from 0. Sends go
+  out in order on one thread; with no session they are dropped (the
+  state goes out again when the next one opens).
+
+Messages come as chunks: a length line, then a JSON array of `[index,
+[name, payload]]`, where the payload is an object whose values are all
+text (`devices` is JSON inside a string), a list (`c`), a string (`S`),
+or nothing (`pause`). The parser does not use the length line: it takes
+each top level array by its brackets, minding strings, so a chunk split
+anywhere across reads comes out whole, and it skips anything else up to
+the end of the line.
+
+Errors: 400 ("Unknown SID") or 410 on a poll or a send means YouTube
+forgot the session: a new one opens at once and numbers its messages from
+the start. 401 means the token: the next try renews it. No answer or
+another status: try again after 2, 4, 8 ... up to 120 s. Three polls in a
+row that end within 2 s wait 10 s.
+
+### Messages
+
+From the phone, handled by `lounge::Cast` (pure, tested without a
+network) and acted on by the app:
+
+| Message | What happens |
+|---|---|
+| `loungeStatus` | the phones in the lounge (`REMOTE_CONTROL` devices); a new one gets the whole state |
+| `remoteConnected`, `remoteDisconnected` | a phone joins (the whole state goes to it) or leaves; playback goes on |
+| `setPlaylist`, `setVideo` | the list (`videoIds`, `currentIndex`, `listId`, `ctt`, `params`) and the video to open at `currentTime`; the same video already playing is not opened again |
+| `updatePlaylist` | a new list; the video keeps playing; an empty list stops it |
+| `play`, `pause`, `seekTo` (`newTime`) | the player |
+| `setVolume` (`volume`, `muted`) | mpv's volume (the headset's own volume is the system's) |
+| `next`, `previous` | the next or previous video of the list; previous on the first goes to its start |
+| `stopVideo` | closes the player |
+| `getNowPlaying`, `getVolume`, `getSubtitlesTrack` | answered |
+| `setAutoplayMode`, `getAutoplayMode` | answered `UNSUPPORTED`: the app does not pick related videos by itself |
+| `noop`, `c`, `S` | the session's own |
+
+To the phone:
+
+| Message | When | Fields |
+|---|---|---|
+| `nowPlaying` | a phone joins, a video opens, asked | `videoId`, `currentTime`, `duration`, `state`, `loadedTime`, `seekableStartTime`, `seekableEndTime`, `cpn`, and with the phone's list `listId`, `currentIndex`, `ctt`, `params`; empty with nothing open |
+| `onStateChange` | the state changes, a jump of more than 1.5 s (a seek), every 5 s while playing | `state`, `currentTime`, `duration`, `loadedTime`, `seekableStartTime`, `seekableEndTime`, `cpn` |
+| `onVolumeChanged` | a phone joins, `setVolume`, asked | `volume`, `muted` |
+| `onHasPreviousNextChanged` | a phone joins, the list or the place in it changes | `hasPrevious`, `hasNext` |
+| `onAutoplayModeChanged` | a phone joins, asked | `autoplayMode=UNSUPPORTED` |
+| `onAdStateChange` | a phone joins, a video opens | `adState=0` (no ad: streams come from yt-dlp) |
+| `loungeScreenDisconnected` | the session ends on purpose (quit, casting off, hidden, Forget) | none |
+
+States as the phone reads them: -1 nothing open, 0 ended, 1 playing, 2
+paused, 3 loading. Times are seconds as text ("12.345").
+
+### Playback
+
+A video from the phone plays through the same path as the YouTube pages:
+the item `yt:<id>` goes to the repository's `playable`, yt-dlp resolves
+it (H.264 with separate sound, the 403 wait), or the download plays when
+there is one. The player opens from wherever the user is (home, the
+YouTube tab, Settings, a video already playing, which closes); Back
+returns to that page. Opening takes a few seconds (yt-dlp), and the phone
+sees "loading" (3) until the first frame.
+
+The phone's list goes on by itself: when its current video ends, the next
+opens. A video started on the headset that is not in the phone's list
+replaces the list with that one video, so the phone shows what plays.
+When the phone leaves, playback goes on, and so does its list.
+
+### When it runs
+
+Only while matinee runs: the download service never binds. The session
+runs while casting is allowed (Settings, YouTube, Casting: Allow phones,
+the default) and a phone has linked, or while the Link with TV code page
+is open. Not with `--offline`.
+
+Hidden (headset off or asleep): the app pauses as before. The session
+stays open for five minutes, so taking the headset off for a moment keeps
+the phone's link; after that the app tells the phone it is going and
+closes the session, and opens it again when shown. An idle long poll is
+one connection woken by a noop about every 30 s, which costs little, but
+over a night it would keep Wi-Fi from sleeping for nothing. While hidden,
+a video from the phone opens paused, and `play` is ignored until the
+headset is back on. (`MATINEE_CAST_HIDDEN_S` changes the five minutes,
+for tests.)
+
+### Settings and pages
+
+Settings, YouTube:
+
+- Phones: "No phone linked", "Linked · ready", "Linked · iPhone
+  connected", "Linked · casting off", or the last error; Link with TV
+  code opens the page.
+- Casting: Off or Allow phones. Linking a phone turns it on.
+- Forget phones (two presses).
+
+The YouTube tab has Link phone in its bar while online. The page itself
+shows the steps on the phone, the code, and "Waiting for your phone";
+when a phone joins it says "Linked with NAME" and goes back.
+
+The log has a `cast:` line for the new screen, the token, the code, each
+connect and disconnect with its reason, each message from the phone
+(with the video id and time for `setPlaylist`, the time for `seekTo`, the
+level for `setVolume`), each phone joining or leaving, and failed sends.
+No token, screen id or code goes to the log.
+
+### Found without a code (not built)
+
+The YouTube app also finds TVs on the same network by itself, through
+DIAL: the TV answers SSDP searches (`M-SEARCH` for
+`urn:dial-multiscreen-org:service:dial:1` on 239.255.255.250:1900) with
+the address of a small HTTP server, which describes the device and the
+`YouTube` app; the phone POSTs a `pairingCode` to that app, and the TV
+registers it (`POST pairing/register_pairing_code` with the screen id),
+which pairs it like a typed code. yt-cast-receiver implements this. It
+would mean a UDP listener and an HTTP server on the headset, open on
+whatever network it joins, so it waits; the typed code needs neither.
+
+### What still needs a phone
+
+Checked against YouTube in December 2026, headless: a screen id, a lounge
+token (good for 14 days, renewal after 13) and a pairing code
+(`232 934 232 796` on the page); a bind session opened (`c`, `S`,
+`loungeStatus`, `getDiscoveryDeviceId` in the first answer) and the long
+poll held for 75 s; a second run with the same config bound with the
+saved screen and token, asking nothing new; on quit the goodbye answered
+200.
+
+Checked only against `tools/fake_lounge.py`: everything after a phone
+joins. The fake's messages follow the shapes yt-cast-receiver, pyytlounge
+and kodi-yt-caster handle, so these may differ from what a phone sends
+today:
+
+- that the phone accepts `app=matinee` and shows "matinee", and that
+  entering the code links it;
+- the phone's remote showing the right video, position and play or pause
+  from `nowPlaying` and `onStateChange`, and its seek bar following the
+  5 s reports;
+- `remoteConnected` and `loungeStatus` as the phone sends them, and
+  whether it reconnects by itself after the app's session ends and opens
+  again (hidden, restart);
+- the queue messages (`setPlaylist` with a list, `updatePlaylist`,
+  `next`, `previous`) from the phone's queue;
+- volume from the phone (it changes mpv's volume only).
 
 ## Risks
 
@@ -759,13 +962,35 @@ same call again, sign-out dropping the rows); the QR encoder (finders,
 format bits read back, version 6, too long); the cookies fallback's
 errors and the Flathub profile.
 
+Phase 5 unit tests (no network): the pairing code's format, the bind
+chunks in `tests/lounge/` (the first answer and a phone's session, fed
+whole and a byte at a time), the pairing answers, the bodies and queries,
+the state machine through a whole cast, and `Lounge` against a fake server
+(pairing, the file, token renewal, the session, sends in order, a
+forgotten session, hidden, Forget, off, goodbye, a restart, offline).
+
 Scripted runs: `tools`, `tools-update`, `wait-tools`, `play-url`,
 `download-url`, `open-media-url`, and for the YouTube pages `open-youtube`,
 `open-youtube-search`, `open-video`, `open-channel`, `open-comments`,
 `download-video`, `youtube`, `sign-in`, and `comments` for the player's
 comments panel; for the account `youtube-sign-in`, `youtube-sign-out`,
-`youtube-account`, `open-feed`, `open-playlist` and `cookies` (see
-testing.md).
+`youtube-account`, `open-feed`, `open-playlist` and `cookies`; for
+casting `open-link`, `cast`, `cast-allow`, `cast-forget`, `wait-cast` and
+`cast-remote` (see testing.md).
+
+Phase 5, checked on x86_64 in December 2026, headless: against YouTube,
+the pairing and a session as in "What still needs a phone". Against
+`tools/fake_lounge.py`, with real videos through yt-dlp: the page with
+its code, a phone joining (the whole state sent, the pairing marked
+linked), a list of two ("Me at the zoo", the Veritasium trailer) opened
+from the start page, pause, a seek to 12 s while paused, play, the first
+video ending and the second opening by itself, previous, next, volume
+30, the phone leaving with playback going on, a forgotten session (400)
+replaced at once; in a second run, the saved pairing bound at start, a
+`setVideo` at 5 s opened from Settings (Back returned there), hidden:
+paused, the phone's play ignored, the session closed after 3 s
+(`MATINEE_CAST_HIDDEN_S=3`) and opened again when shown with the paused
+state sent; casting off and on.
 
 Phase 4, checked on x86_64 in December 2026, headless: against Google, a
 device code requested and shown (the TV page gave the known client pair;

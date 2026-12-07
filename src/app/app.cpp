@@ -310,6 +310,23 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   youtubeAuth_ = std::make_unique<media::YoutubeAuth>(dir + "/youtube.json", transport_.get(), !opts.offline);
   youtubeAuth_->onChange = [this] { mainQueue_.post([] {}); };
   youtubeAuth_->loadAccountInfo();
+  // A cast target for the phone's YouTube app, while the app runs. Not
+  // offline: it lives on YouTube's servers.
+  if (!opts.offline) {
+    lounge_ = std::make_unique<media::Lounge>(dir + "/lounge.json", transport_.get(), true);
+    lounge_->onChange = [this] { mainQueue_.post([] {}); };
+    lounge_->onSession = [this] {
+      mainQueue_.post([this] {
+        cast_.sessionStarted();
+        ++castVersion_;
+      });
+    };
+    lounge_->onMessages = [this](std::vector<media::lounge::Message> msgs) {
+      mainQueue_.post([this, msgs = std::move(msgs)] { castMessages(msgs); });
+    };
+    castAllowed_ = config_.getBool("youtube.cast", true);
+    updateCastWanted();
+  }
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -358,6 +375,7 @@ void App::shutdown() {
   if (repo_) repo_->flush(2000);  // let the stop report out
   saveConfig();
   browser_.reset();
+  lounge_.reset();  // tells a connected phone the screen went
   if (comments_) comments_->close();
   repo_.reset();
   youtubeAuth_.reset();
@@ -538,6 +556,178 @@ void App::setYoutubeCookies(bool on) {
   LOGI("youtube: Firefox cookies for blocked videos %s", on ? "on" : "off");
 }
 
+// ---------------------------------------------------------------- casting
+
+void App::updateCastWanted() {
+  if (!lounge_) return;
+  // Before a phone linked, only while the code is on show.
+  lounge_->setWanted(castLinkPages_ > 0 || (castAllowed_ && lounge_->linked()));
+}
+
+void App::setCasting(bool on) {
+  if (castAllowed_ == on) return;
+  castAllowed_ = on;
+  config_.setBool("youtube.cast", on);
+  configDirty_ = true;
+  ++castVersion_;
+  LOGI("cast: casting from phones %s", on ? "allowed" : "off");
+  updateCastWanted();
+}
+
+void App::forgetPhones() {
+  if (!lounge_) return;
+  lounge_->forget();
+  cast_.sessionStarted();
+  ++castVersion_;
+  updateCastWanted();
+}
+
+void App::castLinkOpen(bool open) {
+  castLinkPages_ = std::max(0, castLinkPages_ + (open ? 1 : -1));
+  updateCastWanted();
+}
+
+App::CastStatus App::castStatus() const {
+  CastStatus c;
+  if (!lounge_) return c;
+  c.available = true;
+  c.allowed = castAllowed_;
+  c.linked = lounge_->linked();
+  c.bound = lounge_->bound();
+  c.error = lounge_->error();
+  if (c.bound)
+    for (auto& r : cast_.remotes()) c.phones.push_back(r.name.empty() ? "a phone" : r.name);
+  return c;
+}
+
+media::lounge::PlayerView App::castView() const {
+  media::lounge::PlayerView v;
+  v.volume = castVolume_;
+  v.muted = castMuted_;
+  std::string yt = youtubePlaying();
+  if (!yt.empty() && (mode_ == Mode::Play || mode_ == Mode::Starting)) {
+    const PlayerState& st = video_->state();
+    v.videoId = yt;
+    v.loading = !st.loaded || st.duration <= 0;
+    v.paused = st.paused || pauseOnLoad_;
+    v.ended = st.ended;
+    v.position = st.position;
+    v.duration = st.duration;
+  } else if (mode_ == Mode::Starting && media::isYoutubeId(pendingPlay_)) {
+    v.videoId = media::youtubeIdOf(pendingPlay_);
+    v.loading = true;
+  }
+  return v;
+}
+
+void App::castMessages(const std::vector<media::lounge::Message>& msgs) {
+  if (!lounge_) return;
+  size_t phones = cast_.remotes().size();
+  for (const auto& m : msgs) {
+    if (m.name == "setPlaylist" || m.name == "setVideo") {
+      std::string ids = m.arg("videoIds"), at = m.arg("currentTime");
+      size_t n = ids.empty() ? 1 : size_t(std::count(ids.begin(), ids.end(), ',')) + 1;
+      LOGI("cast: %s %s at %s s (%zu in the list)", m.name.c_str(), m.arg("videoId").c_str(),
+           at.empty() ? "0" : at.c_str(), n);
+    } else if (m.name == "seekTo")
+      LOGI("cast: seekTo %s s", m.arg("newTime").c_str());
+    else if (m.name == "setVolume")
+      LOGI("cast: setVolume %s%s", m.arg("volume").c_str(), m.arg("muted") == "true" ? " muted" : "");
+    else if (m.name != "loungeStatus" && m.name != "getNowPlaying" && m.name != "getVolume")
+      LOGI("cast: %s", m.name.c_str());
+    std::vector<media::lounge::Action> acts;
+    std::vector<media::lounge::Out> out;
+    cast_.handle(m, castView(), acts, out);
+    for (const auto& a : acts) castAct(a);
+    lounge_->send(std::move(out));
+  }
+  size_t now = cast_.remotes().size();
+  if (now != phones) {
+    if (now > phones) LOGI("cast: phone connected (%zu now)", now);
+    else LOGI("cast: phone disconnected (%zu left)%s", now, playback_ ? ", playback goes on" : "");
+    ++castVersion_;
+  }
+  if (now > 0 && !lounge_->linked()) {
+    // Linking a phone means casting is wanted.
+    lounge_->markLinked();
+    if (!castAllowed_) setCasting(true);
+    updateCastWanted();
+  }
+}
+
+void App::castAct(const media::lounge::Action& a) {
+  using A = media::lounge::Action;
+  bool loaded = playback_ && (mode_ == Mode::Play || mode_ == Mode::Starting);
+  switch (a.kind) {
+    case A::Load: castOpen(a.videoId, a.time); break;
+    case A::Play:
+      if (!loaded || lifecycle_ == Lifecycle::Hidden) break;  // nobody to watch it
+      if (video_->state().ended) video_->seek(0, true);
+      pauseOnLoad_ = false;
+      video_->setPaused(false);
+      break;
+    case A::Pause:
+      if (!loaded) break;
+      if (!video_->state().loaded) pauseOnLoad_ = true;
+      video_->setPaused(true);
+      break;
+    case A::Seek:
+      if (loaded) video_->seek(a.time, true);
+      break;
+    case A::Volume:
+      castVolume_ = a.volume;
+      castMuted_ = a.muted;
+      video_->setVolume(a.muted ? 0 : a.volume);
+      break;
+    case A::Stop:
+      if (mode_ != Mode::Browse) stopPlayback();
+      break;
+  }
+  touchActivity();
+}
+
+void App::castOpen(const std::string& videoId, double at) {
+  if (!repo_ || videoId.empty()) return;
+  if (youtubePlaying() == videoId && playback_ && mode_ == Mode::Play && !video_->state().ended) {
+    if (at > 0) video_->seek(at, true);
+    return;
+  }
+  if (mode_ != Mode::Browse) stopPlayback();
+  media::Item it;
+  it.id = "yt:" + videoId;
+  it.kind = media::ItemKind::Video;
+  it.webUrl = media::youtubeWatchUrl(videoId);
+  LOGI("cast: opening %s at %.0f s", videoId.c_str(), at);
+  resumeAt_ = at > 0 ? at : -1;
+  play(it, at <= 0);
+  // Asleep: open it, but wait for the user.
+  if (lifecycle_ == Lifecycle::Hidden) pauseOnLoad_ = true;
+}
+
+void App::castTick() {
+  if (!lounge_) return;
+  updateCastWanted();
+  if (!lounge_->bound() || cast_.remotes().empty()) return;
+  std::vector<media::lounge::Out> out;
+  cast_.tick(castView(), time_, out);
+  lounge_->send(std::move(out));
+}
+
+std::string App::scriptCastLine() const {
+  CastStatus c = castStatus();
+  media::lounge::PlayerView v = castView();
+  std::string q;
+  for (auto& id : cast_.queue()) q += (q.empty() ? "" : ",") + id;
+  char buf[512];
+  std::snprintf(buf, sizeof buf,
+                "CAST available=%d allowed=%d linked=%d bound=%d phones=%zu video=%s state=%d pos=%.1f queue=%s "
+                "index=%d volume=%d error=%s",
+                int(c.available), int(c.allowed), int(c.linked), int(c.bound), c.phones.size(),
+                v.videoId.empty() ? "-" : v.videoId.c_str(), media::lounge::stateCode(v), v.position,
+                q.empty() ? "-" : q.c_str(), cast_.index(), castVolume_, c.error.empty() ? "-" : c.error.c_str());
+  return buf;
+}
+
 void App::setBackgroundDownloads(bool on) {
   media::background::Settings bg = media::background::loadSettings(config_);
   if (bg.enabled == on) return;
@@ -644,6 +834,7 @@ void App::setLifecycle(Lifecycle l) {
     if (configDirty_) saveConfig();
   }
   if (was == Lifecycle::Hidden && mode_ == Mode::Play) showControls(true);  // awake, paused, controls up
+  if (lounge_) lounge_->setHidden(l == Lifecycle::Hidden);
   for (auto& p : pointers_) p.router.cancel();
   peekHeld_ = false;
 }
@@ -1373,7 +1564,18 @@ void App::updatePlayback(float dt) {
     double lead = upNextLead(st.chapters, st.duration, kUpNextLead);
     if (st.ended || (remaining <= lead && st.position > st.duration * 0.5)) showUpNext(true);
   }
-  if (st.ended && endedAt_ < 0) endedAt_ = time_;
+  if (st.ended && endedAt_ < 0) {
+    endedAt_ = time_;
+    // The phone's queue goes on to its next video.
+    std::string yt = youtubePlaying();
+    media::lounge::Action next;
+    if (!yt.empty() && cast_.index() >= 0 && cast_.index() < int(cast_.queue().size()) &&
+        cast_.queue()[cast_.index()] == yt && cast_.ended(next)) {
+      LOGI("cast: video ended, next in the phone's list (%d of %zu)", cast_.index() + 1, cast_.queue().size());
+      castAct(next);
+      return;
+    }
+  }
   if (!st.ended) endedAt_ = -1;
   if (upNextShown_ && endedAt_ >= 0) {
     float k = float((time_ - endedAt_) / kAutoplayDelay);
@@ -1685,6 +1887,7 @@ void App::update(const InputFrame& in) {
   }
 
   updatePlayback(dt);
+  castTick();
 
   // Auto-hide while playing.
   if (mode_ == Mode::Play) {

@@ -28,6 +28,11 @@ These exist but have not been proven on real hardware or servers.
   needs a real account).
 - The Firefox cookies fallback with an age-restricted video and Flathub's
   Firefox on the Frame.
+- Casting from the phone's YouTube app. The pairing code and the session
+  work against YouTube; a phone linking, its remote's position and play
+  or pause, the queue and its reconnecting have only met
+  `tools/fake_lounge.py` (youtube.md, Link with TV code, What still needs
+  a phone).
 - Background downloads on the Frame: the systemd unit, a close from Steam
   (does it send a signal?), the charger supply's name in sysfs, and
   whether the sleep lock holds against Steam's own suspend.
@@ -83,11 +88,13 @@ These exist but have not been proven on real hardware or servers.
 ## YouTube
 
 The design and the reasons are in [youtube.md](youtube.md). Phases 1 to
-4 exist: yt-dlp and Deno as an updatable part, Paste media URL, the
+5 exist: yt-dlp and Deno as an updatable part, Paste media URL, the
 YouTube tab (also without Jellyfin), search, video and channel pages,
 playback, downloads with a size choice, comments (the first page kept
 with a download), the offline pages, sign-in with a TV code and the
-account's feeds, and Firefox cookies for videos that need an account.
+account's feeds, Firefox cookies for videos that need an account, and
+Link with TV code, so the phone's YouTube app can send and control
+videos.
 
 - Report playback to the account's history. The TV client's `player`
   answer carries `playbackTracking` (videostats playback and watchtime
@@ -100,7 +107,11 @@ account's feeds, and Firefox cookies for videos that need an account.
 - Like, subscribe and add to Watch Later from the video page (TV client
   `like/like`, `subscription/subscribe`, `browse/edit_playlist`).
 - The subscriptions page per channel (each channel tab's own feed).
-- Phase 5: Link with TV code, so the phone's YouTube app can send videos.
+- Casting: check a whole session with a real phone (youtube.md, What
+  still needs a phone); being found on the same network without a code
+  (DIAL and SSDP, as the YouTube TV app is); the phone's captions and
+  playback speed messages; autoplay of a related video when the phone's
+  list ends.
 - A daily check for a new yt-dlp while online.
 - Channel and playlist downloads ("the last 5 from this channel"), still
   one at a time.

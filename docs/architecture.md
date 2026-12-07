@@ -12,8 +12,8 @@ src/
   media/                repository interface, Jellyfin client, Seerr client,
                         local store, image loader, playback reporting,
                         downloads, offline library, progress sync, media
-                        addresses, yt-dlp, YouTube's InnerTube API (no GL,
-                        no UI)
+                        addresses, yt-dlp, YouTube's InnerTube API, the
+                        Lounge cast target (no GL, no UI)
   net/                  HTTP over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses
@@ -42,10 +42,12 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         accent options, input and playback rules, track
                         choice, page stack, media addresses, yt-dlp and
                         Deno handling, subprocesses, InnerTube parsing,
-                        the YouTube repository and download queue
+                        the YouTube repository and download queue, the
+                        Lounge messages, state machine and session
 tests/innertube/        trimmed InnerTube answers the parsers are tested on
-tools/                  test clip generator, fake Jellyfin and Seerr
-                        servers, network shim for offline tests, CJK font
+tests/lounge/           bind chunks in the shapes YouTube sends
+tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
+                        and Lounge servers, network shim for offline tests, CJK font
                         subset, aarch64 cross build
 assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
 patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
@@ -1155,8 +1157,26 @@ the YouTube repository. Signed in, the tab adds the account's feeds from
 InnerTube's TV client with the token; everything else stays anonymous,
 and yt-dlp never gets the account. A Settings switch lets yt-dlp try a
 video that needs an account once more with Firefox's cookies
-(`MediaTools::setCookiesFallback`). The design, comments, sign-in and
-the cast target are in [youtube.md](youtube.md).
+(`MediaTools::setCookiesFallback`).
+
+The app is also a cast target for the phone's YouTube app ("Link with TV
+code", YouTube's Lounge protocol). `media/lounge.*` holds two parts:
+`lounge::Cast`, a state machine with no network that turns the phone's
+messages into player actions (`Load`, `Play`, `Pause`, `Seek`, `Volume`,
+`Stop`) and the player's state into the messages the phone expects, and
+`Lounge`, which owns the pairing (`<config>/lounge.json`, mode 0600), a
+thread for the long poll of the bind channel, a thread that sends in
+order, and a timer for the hidden app. The app owns both (not the
+library store, and not the download service). Messages reach the main
+thread through the main queue; `App::castMessages` runs them through the
+state machine and acts on the player (`App::castOpen` plays `yt:<id>`
+through the usual `play` path from whatever page is open), and
+`App::castTick` reports the player each frame while a phone is
+connected. The session runs while casting is allowed and a phone has
+linked, or while the Link with TV code page is open; `App::setLifecycle`
+tells the `Lounge` when the app is hidden, and it closes the session
+after five minutes of that. The design, comments, sign-in and the cast
+target are in [youtube.md](youtube.md).
 
 ## Seerr
 
@@ -1554,7 +1574,9 @@ its decoder and surfaces are destroyed with the session and instance, and
 the front end tries again every second. The new app opens the same item
 paused at that position. The desktop maps window focus to Visible and
 minimising to Hidden; `session lost` in a script runs the same teardown and
-restart. The download queue lock is held by `main`, outside the app, so a
+restart. Hidden for five minutes also closes the session with the phone's
+YouTube app, if one is open (youtube.md, Link with TV code); it opens
+again when the app is shown. The download queue lock is held by `main`, outside the app, so a
 restart keeps it.
 
 SIGTERM, SIGINT and SIGHUP end the run like a quit (both front ends check

@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <sstream>
 
@@ -44,6 +45,7 @@
 #include "media/innertube.h"
 #include "media/youtube_repository.h"
 #include "media/youtube_auth.h"
+#include "media/lounge.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
@@ -3224,6 +3226,474 @@ static void testCookiesFallback() {
   CHECK(tools.cookiesFallback());
 }
 
+// ---------------------------------------------------------------- casting
+
+static std::string loungeFixture(const char* name) {
+  return readFile(std::string(MATINEE_TEST_DATA) + "/lounge/" + name);
+}
+
+static bool hasField(const media::lounge::Out& o, const std::string& k, const std::string& v) {
+  for (auto& [a, b] : o.args)
+    if (a == k && b == v) return true;
+  return false;
+}
+
+static const media::lounge::Out* findOut(const std::vector<media::lounge::Out>& out, const char* name) {
+  for (auto& o : out)
+    if (o.name == name) return &o;
+  return nullptr;
+}
+
+// The Lounge messages: the code's format, the bind chunks (recorded shapes
+// in tests/lounge/, fed whole and a byte at a time), the pairing answers,
+// the bodies and queries the screen sends, and the state machine: a phone
+// joins, casts a list, pauses, seeks, sets the volume, skips, leaves.
+static void testLoungeMessages() {
+  using namespace media::lounge;
+  CHECK(formatPairingCode("123456789012") == "123 456 789 012");
+  CHECK(formatPairingCode("1234567890123") == "123 456 789 0123");
+  CHECK(formatPairingCode(" 123-456 ") == "123 456");
+  CHECK(formatPairingCode("12345678901") == "123 456 789 01");
+  CHECK(formatPairingCode("").empty());
+
+  std::string open = loungeFixture("bind_open.txt");
+  ChunkParser p;
+  p.feed(open);
+  std::vector<Message> m = p.take();
+  CHECK(m.size() == 6 && p.bad() == 0);
+  CHECK(m.size() == 6 && m[0].name == "c" && m[0].list.size() == 3 && m[0].list[0] == "8E1F47A2B3C4D5E6" &&
+        m[0].list[2] == "8");
+  CHECK(m.size() == 6 && m[1].name == "S" && m[1].list.size() == 1 && m[1].list[0] == "HJ_kL2mNoPqRsT");
+  CHECK(m.size() == 6 && m[2].name == "loungeStatus" && m[2].arg("devices").find("LOUNGE_SCREEN") != std::string::npos);
+  CHECK(m.size() == 6 && m[5].index == 5 && m[5].arg("loopEnabled") == "false");
+
+  // The poll's chunks a byte at a time: nothing until a chunk is whole.
+  std::string polled = loungeFixture("bind_poll.txt");
+  ChunkParser q;
+  std::vector<Message> all;
+  bool early = false;
+  for (size_t i = 0; i < polled.size(); ++i) {
+    q.feed(&polled[i], 1);
+    auto got = q.take();
+    if (!got.empty() && polled[i] != ']') early = true;
+    for (auto& g : got) all.push_back(g);
+  }
+  CHECK(!early && q.bad() == 0);
+  CHECK(all.size() == 11);
+  if (all.size() == 11) {
+    CHECK(all[0].name == "remoteConnected" && all[0].arg("name") == "iPhone" && all[0].index == 6);
+    CHECK(all[3].name == "setPlaylist" && all[3].arg("listId") == "RQx9_ab-c[1]" &&
+          all[3].arg("videoIds") == "jNQXAC9IVRw,dQw4w9WgXcQ");
+    CHECK(all[4].name == "pause" && all[4].args.empty() && all[4].list.empty());
+    CHECK(all[6].name == "setVolume" && all[7].name == "play" && all[7].index == 13);
+    CHECK(all[10].name == "remoteDisconnected" && all[10].index == 16);
+  }
+  ChunkParser junk;
+  junk.feed(")]}'\n12\n[[1,[\"noop\"]]]\n5\n[1,2,\n");
+  auto j = junk.take();
+  CHECK(j.size() == 1 && j[0].name == "noop");
+  junk.feed("oops]\n");
+  CHECK(junk.take().empty() && junk.bad() == 1);
+
+  std::string s;
+  CHECK(parseScreenId("abc123def\n", s) && s == "abc123def");
+  CHECK(!parseScreenId("<html>", s) && !parseScreenId("", s));
+  Token t;
+  const int64_t day = 86400000;
+  CHECK(parseTokenBatch(R"({"screens":[{"screenId":"S1","loungeToken":"LT","expiration":)" +
+                            std::to_string(1000 + 14 * day) + R"(,"refreshIntervalInMillis":)" +
+                            std::to_string(13 * day) + "}]}",
+                        1000, t));
+  CHECK(t.screenId == "S1" && t.token == "LT" && t.expiresMs == 1000 + 14 * day && t.refreshMs == 1000 + 13 * day);
+  CHECK(parseTokenBatch(R"({"screens":[{"loungeToken":"LT","expiration":"500000000"}]})", 0, t) &&
+        t.expiresMs == 500000000 && t.refreshMs > 0 && t.refreshMs < t.expiresMs);
+  CHECK(!parseTokenBatch(R"({"screens":[]})", 0, t) && !parseTokenBatch("nope", 0, t));
+  CHECK(parsePairingCode("123456789012\n", s) && s == "123456789012");
+  CHECK(!parsePairingCode("<html>error</html>", s) && !parsePairingCode("123", s));
+
+  std::string body = sendBody(4, {{"nowPlaying", {{"videoId", "a b"}, {"state", "1"}}}, {"onVolumeChanged", {}}});
+  CHECK(body == "count=2&ofs=4&req0__sc=nowPlaying&req0_videoId=a%20b&req0_state=1&req1__sc=onVolumeChanged");
+  ScreenInfo si;
+  si.deviceId = "DEV";
+  BindState b;
+  b.rid = 41000;
+  std::string oq = bindQuery(BindKind::Open, si, "TOK", b, "zx1");
+  CHECK(oq.find("device=LOUNGE_SCREEN") != std::string::npos && oq.find("loungeIdToken=TOK") != std::string::npos);
+  CHECK(oq.find("RID=41000") != std::string::npos && oq.find("CVER=1") != std::string::npos &&
+        oq.find("deviceInfo=") != std::string::npos && oq.find("SID=") == std::string::npos);
+  CHECK(oq.find("name=matinee") != std::string::npos && oq.find("theme=cl") != std::string::npos);
+  b.sid = "SID1";
+  b.gsessionid = "GS1";
+  b.aid = 9;
+  std::string pq = bindQuery(BindKind::Poll, si, "TOK", b, "zx2");
+  CHECK(pq.find("RID=rpc") != std::string::npos && pq.find("SID=SID1") != std::string::npos &&
+        pq.find("AID=9") != std::string::npos && pq.find("gsessionid=GS1") != std::string::npos &&
+        pq.find("TYPE=xmlhttp") != std::string::npos && pq.find("CI=0") != std::string::npos);
+  std::string sq = bindQuery(BindKind::Send, si, "TOK", b, "zx3");
+  CHECK(sq.find("RID=41000") != std::string::npos && sq.find("AID=9") != std::string::npos &&
+        sq.find("TYPE=") == std::string::npos);
+
+  // The state machine.
+  PlayerView v;
+  CHECK(stateCode(v) == kIdle);
+  Cast c;
+  std::vector<Action> act;
+  std::vector<Out> out;
+  // The screen alone: nothing owed.
+  c.handle(m[2], v, act, out);
+  CHECK(act.empty() && out.empty() && c.remotes().empty());
+  c.tick(v, 0, out);
+  CHECK(out.empty());
+  // The phone joins: everything it expects.
+  c.handle(all[0], v, act, out);
+  CHECK(c.remotes().size() == 1 && c.remotes()[0].name == "iPhone");
+  CHECK(findOut(out, "nowPlaying") && findOut(out, "onVolumeChanged") && findOut(out, "onAutoplayModeChanged") &&
+        findOut(out, "onHasPreviousNextChanged") && findOut(out, "onAdStateChange"));
+  CHECK(findOut(out, "nowPlaying") && findOut(out, "nowPlaying")->args.empty());  // nothing playing
+  out.clear();
+  // The same phone in loungeStatus: already told.
+  c.handle(all[1], v, act, out);
+  CHECK(out.empty() && c.remotes().size() == 1);
+  c.handle(all[2], v, act, out);
+  CHECK(out.size() == 1 && out[0].name == "nowPlaying");
+  out.clear();
+  // A list of two: open the first, say it loads.
+  c.handle(all[3], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Load && act[0].videoId == "jNQXAC9IVRw" && act[0].time == 0);
+  CHECK(c.queue().size() == 2 && c.index() == 0 && c.listId() == "RQx9_ab-c[1]");
+  const Out* np = findOut(out, "nowPlaying");
+  CHECK(np && hasField(*np, "videoId", "jNQXAC9IVRw") && hasField(*np, "state", "3") &&
+        hasField(*np, "currentIndex", "0") && hasField(*np, "listId", "RQx9_ab-c[1]"));
+  const Out* pn = findOut(out, "onHasPreviousNextChanged");
+  CHECK(pn && hasField(*pn, "hasNext", "true") && hasField(*pn, "hasPrevious", "false"));
+  act.clear();
+  out.clear();
+  // Playing: a state change, then a report every few seconds, not more.
+  v.videoId = "jNQXAC9IVRw";
+  v.duration = 19;
+  v.position = 0.5;
+  c.tick(v, 10, out);
+  const Out* sc = findOut(out, "onStateChange");
+  CHECK(sc && hasField(*sc, "state", "1") && hasField(*sc, "currentTime", "0.5") && hasField(*sc, "duration", "19"));
+  CHECK(out.size() == 1);  // the video itself was already told
+  out.clear();
+  v.position = 2.5;
+  c.tick(v, 12, out);
+  CHECK(out.empty());
+  v.position = 5.6;
+  c.tick(v, 15.1, out);
+  CHECK(out.size() == 1 && out[0].name == "onStateChange");
+  out.clear();
+  // pause, seekTo, setVolume, play
+  c.handle(all[4], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Pause);
+  v.paused = true;
+  c.tick(v, 15.2, out);
+  CHECK(out.size() == 1 && hasField(out[0], "state", "2"));
+  out.clear();
+  act.clear();
+  c.handle(all[5], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Seek && act[0].time == 7.5);
+  v.position = 7.5;  // a jump while paused
+  c.tick(v, 15.4, out);
+  CHECK(out.size() == 1 && hasField(out[0], "currentTime", "7.5"));
+  out.clear();
+  act.clear();
+  c.handle(all[6], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Volume && act[0].volume == 40 && !act[0].muted);
+  CHECK(out.size() == 1 && hasField(out[0], "volume", "40") && hasField(out[0], "muted", "false"));
+  act.clear();
+  out.clear();
+  c.handle(all[7], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Play);
+  act.clear();
+  // next: the second video; the list has no next after it.
+  c.handle(all[9], v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Load && act[0].videoId == "dQw4w9WgXcQ" && c.index() == 1);
+  pn = findOut(out, "onHasPreviousNextChanged");
+  CHECK(pn && hasField(*pn, "hasNext", "false") && hasField(*pn, "hasPrevious", "true"));
+  act.clear();
+  out.clear();
+  Action next;
+  CHECK(!c.ended(next));
+  // previous goes back; at the first, previous seeks to its start.
+  Message prev;
+  prev.name = "previous";
+  c.handle(prev, v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Load && act[0].videoId == "jNQXAC9IVRw" && c.index() == 0);
+  act.clear();
+  c.handle(prev, v, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Seek && act[0].time == 0);
+  act.clear();
+  out.clear();
+  // At the end of the first, the queue goes on.
+  CHECK(c.ended(next) && next.kind == Action::Load && next.videoId == "dQw4w9WgXcQ" && c.index() == 1);
+  // A setPlaylist for the video already playing does not reload it.
+  PlayerView v2;
+  v2.videoId = "dQw4w9WgXcQ";
+  v2.duration = 200;
+  v2.position = 3;
+  Message same = all[3];
+  same.args["videoId"] = "dQw4w9WgXcQ";
+  same.args["currentIndex"] = "1";
+  c.handle(same, v2, act, out);
+  CHECK(act.empty() && findOut(out, "nowPlaying") && hasField(*findOut(out, "nowPlaying"), "state", "1"));
+  out.clear();
+  // stopVideo, then a video played on the headset ends the phone's list.
+  Message stop;
+  stop.name = "stopVideo";
+  c.handle(stop, v2, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Stop);
+  act.clear();
+  PlayerView local;
+  local.videoId = "localVid123";
+  local.duration = 50;
+  c.tick(local, 30, out);
+  CHECK(c.queue().size() == 1 && c.queue()[0] == "localVid123" && c.index() == 0 && c.listId().empty());
+  np = findOut(out, "nowPlaying");
+  CHECK(np && hasField(*np, "videoId", "localVid123"));
+  out.clear();
+  // Nothing playing: idle.
+  c.tick(PlayerView{}, 31, out);
+  CHECK(!out.empty() && findOut(out, "onStateChange") && hasField(*findOut(out, "onStateChange"), "state", "-1"));
+  out.clear();
+  // The phone leaves: no more reports.
+  c.handle(all[10], local, act, out);
+  CHECK(c.remotes().empty() && act.empty());
+  c.tick(local, 60, out);
+  CHECK(out.empty());
+  // updatePlaylist with nothing left stops the video.
+  Message upd;
+  upd.name = "updatePlaylist";
+  upd.args["videoIds"] = "";
+  c.handle(upd, local, act, out);
+  CHECK(act.size() == 1 && act[0].kind == Action::Stop && c.queue().empty());
+  // A new session forgets the phones.
+  c.handle(all[0], v, act, out);
+  c.sessionStarted();
+  CHECK(c.remotes().empty());
+}
+
+// A Lounge server in the test: the pairing answers, sessions that open
+// with the recorded first answer, a poll that streams whatever the test
+// queues, sends that it records, and an expired session (400).
+class FakeLoungeServer : public net::Transport {
+ public:
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<std::string> urls, sent;
+  std::deque<std::string> chunks;
+  int sessions = 0, polls = 0;
+  bool gone = false, endPoll = false;
+  std::string openAnswer;
+  net::Response send(const net::Request& r) override {
+    std::unique_lock<std::mutex> lk(mu);
+    urls.push_back(r.method + " " + r.url);
+    net::Response res;
+    res.status = 200;
+    auto has = [&](const char* s) { return r.url.find(s) != std::string::npos; };
+    if (has("/pairing/generate_screen_id")) {
+      res.body = "screen" + std::to_string(count("generate_screen_id"));
+    } else if (has("/pairing/get_lounge_token_batch")) {
+      res.body = R"({"screens":[{"screenId":"x","loungeToken":"LT)" + std::to_string(count("token_batch")) +
+                 R"(","expiration":)" + std::to_string(int64_t(1700000000000) + 14 * 86400000LL) +
+                 R"(,"refreshIntervalInMillis":1123200000}]})";
+    } else if (has("/pairing/get_pairing_code")) {
+      sent.push_back(r.body);
+      res.body = "987654321098";
+    } else if (has("/bc/bind") && r.method == "POST" && !has("SID=")) {
+      ++sessions;
+      gone = false;
+      res.body = openAnswer;
+    } else if (has("/bc/bind") && r.method == "POST") {
+      if (gone) {
+        res.status = 400;
+        return res;
+      }
+      sent.push_back(r.body);
+      cv.notify_all();
+    } else if (has("/bc/bind") && has("RID=rpc")) {
+      ++polls;
+      endPoll = false;
+      while (true) {
+        if (gone) {
+          res.status = 400;
+          return res;
+        }
+        if (endPoll || (r.cancel && r.cancel->load())) return res;
+        if (!chunks.empty()) {
+          std::string c = chunks.front();
+          chunks.pop_front();
+          lk.unlock();
+          r.onData(c.data(), c.size());
+          lk.lock();
+          continue;
+        }
+        cv.wait_for(lk, std::chrono::milliseconds(10));
+      }
+    } else {
+      res.status = 404;
+    }
+    return res;
+  }
+  int count(const char* part) {  // under mu
+    int n = 0;
+    for (auto& u : urls) n += u.find(part) != std::string::npos;
+    return n;
+  }
+  int counted(const char* part) {
+    std::lock_guard<std::mutex> lock(mu);
+    return count(part);
+  }
+  bool sentHas(const std::string& part) {
+    std::lock_guard<std::mutex> lock(mu);
+    for (auto& s : sent)
+      if (s.find(part) != std::string::npos) return true;
+    return false;
+  }
+  void push(const std::string& chunk) {
+    std::lock_guard<std::mutex> lock(mu);
+    chunks.push_back(chunk);
+    cv.notify_all();
+  }
+};
+
+static bool waitFor(const std::function<bool()>& f, int ms = 3000) {
+  for (int i = 0; i < ms / 5; ++i) {
+    if (f()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return f();
+}
+
+// The Lounge against the fake: a pairing code and the file it leaves, the
+// token refreshed before it ends, the session and the phone's messages,
+// the screen's messages in order, a session YouTube forgot, the hidden
+// app closing the session and opening it again, Forget, and goodbye.
+static void testLoungeSession() {
+  using namespace media;
+  std::string dir = "/tmp/matinee-test-lounge";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::string path = dir + "/lounge.json";
+  FakeLoungeServer f;
+  f.openAnswer = loungeFixture("bind_open.txt");
+  std::atomic<int64_t> clock{1700000000000};
+  {
+    Lounge l(path, &f, true);
+    l.clock = [&] { return clock.load(); };
+    std::mutex gotMu;
+    std::vector<lounge::Message> got;
+    int sessions = 0;
+    l.onMessages = [&](std::vector<lounge::Message> m) {
+      std::lock_guard<std::mutex> lock(gotMu);
+      for (auto& x : m) got.push_back(x);
+    };
+    l.onSession = [&] {
+      std::lock_guard<std::mutex> lock(gotMu);
+      ++sessions;
+    };
+    auto gotName = [&](const char* n) {
+      std::lock_guard<std::mutex> lock(gotMu);
+      return std::any_of(got.begin(), got.end(), [&](const lounge::Message& m) { return m.name == n; });
+    };
+    std::string code, error;
+    CHECK(l.pairingCode(code, error) && code == "987654321098");
+    CHECK(f.sentHas("screen_id=screen1") && f.sentHas("screen_name=matinee") && f.sentHas("lounge_token=LT1") &&
+          f.sentHas("access_type=permanent"));
+    struct stat st{};
+    CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+    CHECK(readFile(path).find("screen1") != std::string::npos && !l.linked());
+    // The same token while it is good; a new one near its end.
+    CHECK(l.pairingCode(code, error) && f.counted("token_batch") == 1);
+    clock = clock.load() + 13 * 86400000LL + 1000;
+    CHECK(l.pairingCode(code, error) && f.counted("token_batch") == 2 && f.counted("generate_screen_id") == 1);
+
+    // The session: the first answer's messages (not "c" or "S"), then the poll's.
+    l.setWanted(true);
+    CHECK(waitFor([&] { return l.bound(); }));
+    CHECK(waitFor([&] { return gotName("loungeStatus"); }) && !gotName("c") && !gotName("S"));
+    CHECK(f.counted("loungeIdToken=LT2") >= 1);
+    f.push("100\n[[6,[\"remoteConnected\",{\"id\":\"p1\",\"name\":\"iPhone\"}]]]\n");
+    f.push("[[7,[\"setPlaylist\",{\"videoId\":\"jNQXAC9IVRw\",\"currentTime\":\"4\"}]]]\n");
+    f.push("[[8,[\"noop\"]]]\n");
+    CHECK(waitFor([&] { return gotName("setPlaylist"); }) && !gotName("noop"));
+    // The screen's messages: in order, the offset counting up.
+    l.send({{"nowPlaying", {{"videoId", "jNQXAC9IVRw"}, {"state", "3"}}}});
+    l.send({{"onStateChange", {{"state", "1"}}}, {"onVolumeChanged", {{"volume", "100"}}}});
+    CHECK(l.waitIdle(2000));
+    CHECK(f.sentHas("count=1&ofs=0&req0__sc=nowPlaying&req0_videoId=jNQXAC9IVRw&req0_state=3"));
+    CHECK(f.sentHas("count=2&ofs=1&req0__sc=onStateChange"));
+    // The next poll carries the last message seen.
+    {
+      std::lock_guard<std::mutex> lock(f.mu);
+      f.endPoll = true;
+      f.cv.notify_all();
+    }
+    CHECK(waitFor([&] { return f.counted("AID=8") >= 1; }));
+    l.markLinked();
+    CHECK(l.linked() && readFile(path).find("\"linked\": true") != std::string::npos);
+
+    // YouTube forgot the session: a new one, numbered from the start.
+    {
+      std::lock_guard<std::mutex> lock(f.mu);
+      f.gone = true;
+      f.cv.notify_all();
+    }
+    CHECK(waitFor([&] { return f.sessions == 2 && l.bound(); }));
+    l.send({{"nowPlaying", {}}});
+    CHECK(l.waitIdle(2000) && f.sentHas("count=1&ofs=0&req0__sc=nowPlaying"));
+
+    // Hidden for long: the phone is told and the session ends; shown
+    // again, it opens again.
+    l.hiddenStop = 0.1;
+    l.setHidden(true);
+    CHECK(waitFor([&] { return !l.bound(); }));
+    CHECK(waitFor([&] { return f.sentHas("loungeScreenDisconnected"); }));
+    l.setHidden(false);
+    CHECK(waitFor([&] { return f.sessions == 3 && l.bound(); }));
+    CHECK(sessions == 3);
+
+    // Forget: the file goes, a new screen comes for the next session.
+    l.forget();
+    CHECK(!l.linked() && !std::filesystem::exists(path));
+    CHECK(waitFor([&] { return f.counted("generate_screen_id") == 2 && l.bound(); }));
+    CHECK(f.sessions == 4 && readFile(path).find("screen2") != std::string::npos);
+
+    // Off: the session ends.
+    l.setWanted(false);
+    CHECK(waitFor([&] { return !l.bound(); }));
+    l.setWanted(true);
+    CHECK(waitFor([&] { return l.bound(); }));
+  }
+  // Going away tells the phone.
+  int byes = 0;
+  {
+    std::lock_guard<std::mutex> lock(f.mu);
+    for (auto& s : f.sent) byes += s.find("loungeScreenDisconnected") != std::string::npos;
+  }
+  CHECK(byes >= 3);
+  // The pairing survives a restart: the same screen, no new token.
+  {
+    int tokens = f.counted("token_batch");
+    Lounge l(path, &f, true);
+    l.clock = [&] { return clock.load(); };
+    std::string code, error;
+    CHECK(l.pairingCode(code, error) && f.counted("token_batch") == tokens &&
+          f.counted("generate_screen_id") == 2);
+  }
+  // Offline: nothing goes out.
+  {
+    size_t before = f.urls.size();
+    Lounge l(dir + "/off.json", &f, false);
+    std::string code, error;
+    CHECK(!l.pairingCode(code, error) && !error.empty());
+    l.setWanted(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!l.bound() && f.urls.size() == before);
+  }
+}
+
 int main() {
   testServerAddresses();
   testInputAndPlaybackRules();
@@ -3267,6 +3737,8 @@ int main() {
   testYoutubeSignedIn();
   testQr();
   testCookiesFallback();
+  testLoungeMessages();
+  testLoungeSession();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

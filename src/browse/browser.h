@@ -11,6 +11,7 @@
 
 #include "core/tasks.h"
 #include "media/innertube.h"
+#include "media/lounge.h"
 #include "media/media_tools.h"
 #include "media/repository.h"
 #include "media/seerr.h"
@@ -98,6 +99,26 @@ class BrowserHost {
   virtual int64_t backgroundSince() const { return 0; }
   // The Downloads tab showed them: stop counting.
   virtual void backgroundSeen() {}
+
+  // Casting from the phone's YouTube app (media/lounge.h).
+  struct CastStatus {
+    bool available = false;  // this run can be a cast target (online)
+    bool allowed = true;     // Settings, Casting from phones
+    bool linked = false;     // a phone linked with the code
+    bool bound = false;      // the session with YouTube is open
+    std::vector<std::string> phones;  // connected now
+    std::string error;
+  };
+  virtual CastStatus castStatus() const { return {}; }
+  // Goes up when the status changes.
+  virtual uint64_t castVersion() const { return 0; }
+  virtual media::Lounge* lounge() { return nullptr; }
+  virtual void setCasting(bool on) {}
+  // Drops the pairing: every linked phone has to link again.
+  virtual void forgetPhones() {}
+  // The Link with TV code page is open: hold the session even before a
+  // phone has linked.
+  virtual void castLinkOpen(bool open) {}
 };
 
 class Browser;
@@ -208,6 +229,8 @@ class Browser : public ui::NodeObserver {
   // Sign in to YouTube with a TV code; one of the account's feeds as a
   // grid; a playlist's page (openItem() opens it for "ytp:" ids).
   void openYoutubeSignIn();
+  // Link with TV code: the pairing code for the phone's YouTube app.
+  void openYoutubeLink();
   void openFeed(media::YtFeedKind kind);
   void openPlaylist(const media::Item& playlist);
 
