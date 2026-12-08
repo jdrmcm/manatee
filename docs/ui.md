@@ -50,6 +50,9 @@ Every control draws its state the same way, through the helpers in
   starts a pulse (`Node::trigger`): a 50 ms dip that eases back over
   190 ms, so a short press is still seen.
 
+Scrolling lists clip only along their scroll, so a row, pill or card
+that grows under the ray keeps its sides.
+
 A pointer click focuses what it lands on without showing focus
 (`FocusManager::setPointerFocus`): the button goes back to rest as soon
 as the ray leaves it. Focus shows again on the next stick or key step.
@@ -75,6 +78,13 @@ state the last input left.
   surface, the heading above it and a note under it.
 - `Card` (pages): artwork that lifts with a sheen and shadow under the
   ray; a ring for keyboard focus.
+- `MetaRow` (pages): a line of chips: text, a dimmer text ("Ends at"),
+  the rating in an outline, badges (4K, Dolby Vision), a star score, and
+  Rotten Tomatoes and IMDb marks drawn from shapes. On detail pages faint
+  dots sit between the facts.
+- `CardRow`, `FactColumn` and `LinkTile` (detail and person pages): a
+  titled row of cards; a heading over label and value pairs; a link as a
+  small QR code that lifts like a card and opens large.
 - `ScrubBar`: a thin track that thickens under the ray, a thumb that
   appears with it, the time in a small dark bubble with the preview above.
 

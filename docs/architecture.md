@@ -40,6 +40,8 @@ src/
 tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
+                        detail page facts and badges, people, ratings,
+                        XR overlay cards,
                         stabiliser, pinned placement and mode switches,
                         the comments panel beside or over the screen,
                         accent options, input and playback rules, track
@@ -467,7 +469,10 @@ of a corner handle together). The XR front end draws the cards into cells
 of one 512 px texture each frame they show and submits them as quad
 layers after all others: on top, at their true depth in both eyes. Rays
 and cursors come before handles, and cards past the runtime's layer limit
-(16 on the Steam Frame) are left out, handles first.
+(16 on the Steam Frame) are left out, handles first; a card with no room
+left in the texture is left out without stopping the rest. A turn arc's
+card covers the arc alone, beyond the corner: a card round its whole
+circle would lie over a quarter of the picture.
 
 ## Panels
 
@@ -602,8 +607,9 @@ for any one show.
 |---|---|---|
 | Home | `home_screen.cpp` | tab bar (search, home, libraries, YouTube, requests, downloads, offline, sign in when signed out, settings), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
 | Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
-| Detail | `detail_screen.cpp` | backdrop, logo or title, facts (year, rating, score, runtime, 4K/HDR), synopsis, Play/Resume with progress, Start over, Watched, Download; shows add season tabs, episode row and the focused episode's synopsis; cast row |
-| Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date and runtime, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour |
+| Detail | `detail_screen.cpp` | the hero: backdrop, logo or title, a line of facts, ratings and picture and sound badges, tagline, synopsis, Play/Resume with progress, Start over, Watched, Download, and beside them who stars in it and who directed or created it; then rows: seasons and episodes (shows), trailers and extras, chapters, cast and crew, the rest of the box set, More Like This, Recommended (Seerr); then About: facts in columns, languages, picture and sound, links as QR codes, tags (see Detail and person pages) |
+| Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date, runtime and when it would end, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour, chapters, cast with guest stars and crew, About |
+| Person | `person_screen.cpp` | photo, name, what they are known for and their age, birth date and place (and death), biography, IMDb and TMDB codes; In Your Library (their titles newest first, with their part in each); with Seerr, More from them (the rest of their work, a plus on what can be requested) |
 | Search | `search_screen.cpp` | text field and on-screen keyboard, results grid updating 0.3 s after typing stops; library and Seerr results in one grid |
 | Sign-in | `signin_screen.cpp` | server address with the keyboard (Advanced: a local address and Find; YouTube, which needs no server), then a Quick Connect code and polling |
 | Downloads | `downloads_screen.cpp` | by the title, how many finished in the background since the app last ran; storage bar and location, pause or resume all, remove watched, Paste media URL, the queue with progress, downloaded movies, shows and web videos by size; a show opens its own list by season, a YouTube video its page |
@@ -619,6 +625,48 @@ for any one show.
 | Server | `server_screen.cpp` | Jellyfin and Seerr: the address in use, main and local address fields, Save and Find; opened from Settings |
 | Media URL | `media_url_screen.cpp` | an address from the clipboard or the keyboard, Paste, Play, Download; yt-dlp and Deno versions and Update yt-dlp (see youtube.md) |
 | Settings | `settings_screen.cpp` | two columns that scroll together when the focus goes below the fold. Appearance: the accent as a row of filled circles, the current one checked. Screen: placement (Follow, Lock, Pinned), plane mode, ray tilt, environment. Server: the Jellyfin and Seerr address in use, Addresses (the Server page), Link for Seerr, the account and Sign out (two presses). Playback: each library's default audio and subtitles (the same popups as the library page's pills). YouTube: the account (picture, name, handle) with Sign in or Sign out (two presses), yt-dlp and Deno versions and Update, Blocked videos (Off, or Use Firefox cookies: `youtube.cookies`). Downloads: After closing, Off, On, or Finish on charger (the two settings `downloads.background` and `downloads.charger`) |
+
+### Detail and person pages
+
+The page shows at once from the item it was opened with, then from the
+store, then from the server; nothing waits for Seerr. Each row is its own
+request, sent once the item says it can have an answer: similar titles
+(movies and shows), trailers and special features (skipped when the
+item's counts say there are none), the box set (films with a TMDB
+collection id: the server's box sets are listed and the one with that id
+is used), and with Seerr linked ratings, recommendations and, for library
+films, Seerr's view of the title (budget, takings, release dates,
+original language; for shows the next episode's air date). Rows stay
+hidden until they have something; similar titles leave out the film
+itself and the box set's films. Every answer goes through the store like
+the rest, so the next visit fills at once.
+
+The line of facts reads year, rating, runtime, "Ends at" (now plus what
+is left, on the system locale's 12 or 24 hour clock, kept current) and
+genres; for shows the years, rating, network, Continuing or Ended, seasons
+and episodes. The second line has the community rating, Rotten Tomatoes
+critics and audience (Seerr's, else Jellyfin's critic rating) and IMDb,
+then badges from the first media source: 4K or HD, Dolby Vision, HDR10+,
+HDR10 or HLG, Dolby Atmos (or TrueHD, DTS), 5.1 or 7.1, SDH
+(`media/item_facts.*`, which also names codecs, languages, dates, ages
+and amounts of money). Chapters show as a row only when the server made
+pictures of them; one starts the film at its time
+(`BrowserHost::playFrom`). The IMDb and TMDB links are QR codes a phone
+can open; selecting one opens it large with the address.
+
+Any cast or crew card opens the person's page, with the title's backdrop
+dimmed behind it. A library person comes from `/Items/{id}` (biography,
+birth and death dates, birth place, provider ids); one from Seerr
+(`tmdbp:` ids) from `/person/{id}`, and their library titles are found by
+name. Their titles come from `/Items?personIds=` with People, read for
+their part and then dropped. Seerr's `combined_credits` give the rest,
+without what is already in the row above; a plus marks what can be
+requested, and selecting it opens the title's page, where Request is.
+
+Offline the pages show what the stored item holds (cast and crew, facts,
+badges and languages from the download's streams) and leave out the rows;
+a person's page shows what was stored when it was last seen, else the
+name and picture from the cast list, and the downloads they are in.
 
 Cards (`cards.*`) draw artwork, a focus ring, lift and shadow, and watched
 state (YouTube pages use a video card: a 16:9 picture with its length in
@@ -709,6 +757,11 @@ A call can answer twice: first from the local store (`cached`, not
 cached answer arrives with `ok` clear and `cached` set, so screens keep
 what they show. Screens refresh when `userDataVersion()` changes (after a
 stop report or a watched toggle).
+
+Detail and person pages have their own calls: `similar`, `extras`,
+`collection`, `person`, `personItems`, and from Seerr `ratings`,
+`recommended` and `personCredits`. Repositories without them never
+answer, and the page leaves those parts out.
 
 Search results are `SearchResult`s with a source (library or request); a
 request service result carries its state in `item.request`.
@@ -1572,6 +1625,15 @@ Discovery rows come from `/discover/trending`, `/discover/movies`,
 `/discover/tv` and `/discover/movies/upcoming`, fetched in parallel, 20
 items each, and stored like every other answer. Home asks for them only
 after its library rows are on screen, so they never delay the first paint.
+
+Detail pages ask Seerr for `/movie/{id}/ratingscombined` (Rotten
+Tomatoes and IMDb) or `/tv/{id}/ratings` (Rotten Tomatoes; a 404 means
+none), `/{movie,tv}/{id}/recommendations`, and for people `/person/{id}`
+and `/person/{id}/combined_credits`. Movie and show details also give
+budget, revenue, release dates by kind (the US ones, else the earliest),
+production companies or networks, the next episode, creators, and the
+director, writers and producers from the credits. All of it is stored
+like the rest.
 
 Artwork refs for Seerr titles use the item id `tmdb` and the TMDB path as
 the tag; `image()` turns them into URLs at TMDB sizes a little above the

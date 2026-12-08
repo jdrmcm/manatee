@@ -35,7 +35,12 @@ which choice wins), the page stack (replace, back to a page below), and
 for Seerr: JSON mapping (results, movie and show details,
 seasons, quota), request states (media status, requests, download
 progress, request answers) and the merged search with its duplicates
-left out; and the two addresses (the same-server rule, the Seerr
+left out; detail pages (Jellyfin's chapters, studios, tags, provider
+ids, HDR types and audio layouts; the picture and sound badges and
+languages; box sets and a person's titles with their parts; Seerr's
+money, release dates, crew, networks, next episode, ratings, people and
+credits; dates, ages, money and the 12 and 24 hour clock); the XR overlay
+cards (rays first, a turn arc's small card); and the two addresses (the same-server rule, the Seerr
 fingerprint, the keeper moving to and from the local address, store
 names that survive an address change). The head stabiliser gets synthetic pose streams (drift while
 only inferred, a 0.9 m jump while tracked, a dropout with garbage and
@@ -606,6 +611,29 @@ python3 tools/fake_jellyfin.py --port 8097 --library --anime --seed --sub-mode D
 The fake also answers `/Items/{id}/Ancestors` and a library's file sample
 for the language pills.
 
+For detail and person pages the library has more: the Lantern Keeper
+films as a box set (Embers, `000000000000000000000000000c0002`, carries
+a 4K Dolby Vision and Atmos stream list, chapters with pictures, a
+trailer, two special features and, with `--seed`, a resume point), four
+more films and two more shows to be similar to, and people with photos,
+biographies, birth dates and places (one has died). Test Show has a
+network, cast, crew, tags and a critic rating; its episodes have guest
+stars, crew and chapters within the clip. Posters, backdrops, logos and
+chapter pictures for these are drawn with ffmpeg. With the fake Seerr
+running too, the same titles get ratings, recommendations, budgets and
+release dates, and people their filmography:
+
+```sh
+python3 tools/fake_jellyfin.py --port 8097 --library --seed --media media/tracks.mkv &
+python3 tools/fake_seerr.py --port 5055 --jellyfin http://127.0.0.1:8097 &
+./build/matinee --headless --mute --config-dir /tmp/mt-seerr --size 1600x900 \
+  --script "wait-idle 15; open 000000000000000000000000000c0002; wait-idle 10; shot-screen /tmp/mt-seerr/movie.png; \
+            key down; key down; key down; key accept; wait-idle 10; shot-screen /tmp/mt-seerr/person.png; quit"
+```
+
+The three downs reach the cast row (past trailers and chapters); accept
+opens the first person.
+
 Only test against a real server with read-only use in mind: playback runs
 report progress and can change an item's played state and resume point.
 
@@ -691,8 +719,11 @@ capabilities and the socket, and nothing plays. While it runs,
 `tools/fake_seerr.py` stands in for Seerr 3.5. It signs in through the
 Jellyfin server given with `--jellyfin` (Jellyfin Quick Connect, as Seerr
 does) and serves an invented catalog with artwork through
-`/imageproxy/tmdb`, search, discovery, movie and show details, seasons,
-requests and quota. Requests move on by themselves: pending, approved after
+`/imageproxy/tmdb`, search, discovery, movie and show details (with
+budgets, release dates, crew, networks and the next episode), ratings,
+recommendations, people and their credits, seasons, requests and quota.
+The fake Jellyfin's Lantern Keeper films and the four after them (TMDB
+930001 to 930007) are in its catalog as available. Requests move on by themselves: pending, approved after
 `--approve-after` seconds (6), downloading with progress for
 `--download-seconds` (30), then available and linked to the fake
 Jellyfin's movie or show. Two titles go wrong on purpose: Copper Sky is

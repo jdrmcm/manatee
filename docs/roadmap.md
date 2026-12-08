@@ -8,6 +8,13 @@ These exist but have not been proven on real hardware or servers.
 
 - Seerr search, requests and discovery rows against a real Seerr. Sign-in
   has worked once; the rest has only met `tools/fake_seerr.py`.
+- The fuller detail and person pages against a real Jellyfin and Seerr:
+  the box set found by its TMDB collection id, chapter pictures, extras,
+  people's birth places, and Seerr's ratings, recommendations and person
+  answers. Only the fakes have served them.
+- On the Frame: the turn arc's smaller card (a large card used to show
+  over the picture near the corners), and rows and pills that grow under
+  the ray without losing their sides.
 - Downloads to a real microSD card.
 - Battery drain per hour of playback.
 - Plane mode on a real trip.
@@ -133,7 +140,10 @@ videos.
 
 ## Browsing
 
-- Jellyfin collections and playlists.
+- Jellyfin collections and playlists as pages of their own (a film's
+  page already shows the rest of its box set).
+- A film's whole TMDB collection from Seerr on its page, with Request for
+  the films the library lacks.
 - A "because you watched" row and a random pick.
 - More than one user, with a profile picker.
 - Download a single episode from a long press on its card.
