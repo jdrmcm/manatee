@@ -273,9 +273,70 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
   }
 }
 
+// ---------------------------------------------------------------- states
+
+Look lookOf(const Node& n) {
+  Look k;
+  k.hover = n.enabled ? float(n.hoverAnim) : 0.f;
+  k.focus = n.focusAnim;
+  k.press = n.pressAmount();
+  k.lift = std::max(k.hover, k.focus);
+  return k;
+}
+
+Rect liftedRect(const Rect& f, const Look& k, float scale) {
+  float s = 1.0f + (scale - 1.0f) * k.lift - theme().pressDip * k.press;
+  Vec2 c = f.center();
+  return {c.x - f.w * 0.5f * s, c.y - f.h * 0.5f * s, f.w * s, f.h * s};
+}
+
+void drawElevation(Painter& p, const Rect& r, float radius, float lift, bool rest) {
+  const Theme& th = theme();
+  float a = rest ? lerpf(th.restShadow.alpha, th.liftShadow.alpha, lift) : th.liftShadow.alpha * lift;
+  if (a < 0.003f) return;
+  float blur = rest ? lerpf(th.restShadow.blur, th.liftShadow.blur, lift) : th.liftShadow.blur;
+  float dy = rest ? lerpf(th.restShadow.offsetY, th.liftShadow.offsetY, lift) : th.liftShadow.offsetY * lift;
+  p.shadow(r.offset(0, dy), radius, blur, Color{0, 0, 0, a});
+}
+
+void drawSheen(Painter& p, const Rect& r, float radius, float k) {
+  if (k < 0.003f) return;
+  Color top = theme().sheen.withAlpha(theme().sheen.a * k);
+  p.rect(r, radius, top, top.withAlpha(0));
+}
+
+void drawFlash(Painter& p, const Rect& r, float radius, float press) {
+  if (press < 0.003f) return;
+  p.rect(r, radius, theme().flash.withAlpha(theme().flash.a * press));
+}
+
+void drawFocusRing(Painter& p, const Rect& r, float radius, float k) {
+  if (k < 0.003f) return;
+  const Theme& th = theme();
+  float g = th.focusRingGap + th.focusRingWidth * 0.5f;
+  p.stroke(r.inset(-g), radius + g, th.focusRingWidth, th.focus.withAlpha(th.focus.a * k * k));
+}
+
+void drawSurface(Painter& p, const Rect& r, float radius, float shadowBlur, bool popup) {
+  const Theme& th = theme();
+  if (shadowBlur > 0) p.shadow(r.offset(0, shadowBlur * 0.3f), radius, shadowBlur, th.shadow);
+  p.rect(r, radius, popup ? th.popupTop : th.panelTop, popup ? th.popup : th.panel);
+  p.stroke(r, radius, 1.5f, th.panelBorder);
+}
+
+void drawChevron(Painter& p, Vec2 c, float size, Color col) {
+  float u = size / 24.0f;
+  p.line({c.x - 3 * u, c.y - 7 * u}, {c.x + 4 * u, c.y}, 2.6f * u, col);
+  p.line({c.x + 4 * u, c.y}, {c.x - 3 * u, c.y + 7 * u}, 2.6f * u, col);
+}
+
 // ---------------------------------------------------------------- Box
 
 void Box::drawSelf(Painter& p) {
+  if (frosted || popup) {
+    drawSurface(p, frame, radius, shadowBlur, popup);
+    return;
+  }
   if (shadowBlur > 0) p.shadow(frame.offset(0, shadowBlur * 0.25f), radius, shadowBlur, theme().shadow);
   if (fill.a > 0) p.rect(frame, radius, fill);
   if (border.a > 0) p.stroke(frame, radius, 1.5f, border);
@@ -418,45 +479,44 @@ void Button::setLabel(const std::string& l) {
 Vec2 Button::measureContent(FontSystem& fonts) {
   const Theme& th = theme();
   if (!shapedValid_ && !label_.empty()) {
-    int px = style_ == Style::Tile ? th.textSmall : th.textBody;
-    shaped_ = fonts.shape(label_, px, FontWeight::Medium);
+    shaped_ = fonts.shape(label_, th.textBody, FontWeight::SemiBold);
     shapedValid_ = true;
   }
-  switch (style_) {
-    case Style::Round: return {th.buttonSize, th.buttonSize};
-    case Style::Pill:
-      return {std::ceil(th.space5 + iconSize + (label_.empty() ? 0 : th.space3 + shaped_.width) + th.space5),
-              th.buttonSize};
-    case Style::Tile:
-      return {std::max(96.f, std::ceil(shaped_.width + th.space4 * 2)), 96};
-  }
+  if (style_ == Style::Pill)
+    return {std::ceil(th.space5 + iconSize + (label_.empty() ? 0 : th.space3 + shaped_.width) + th.space5 + 4),
+            th.buttonSize};
   return {th.buttonSize, th.buttonSize};
 }
 
 void Button::drawSelf(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim, pr = pressAnim;
-  float scale = 1.0f + (th.focusScale - 1.0f) * f - 0.05f * pr;
-  Vec2 c = frame.center();
-  Rect r{c.x - frame.w * 0.5f * scale, c.y - frame.h * 0.5f * scale, frame.w * scale, frame.h * scale};
-  float radius = style_ == Style::Tile ? th.radiusItem * 1.4f : r.h * 0.5f;
+  Look k = lookOf(*this);
+  Rect r = liftedRect(frame, k, th.liftButton);
+  float scale = r.w / std::max(1.f, frame.w);
+  Vec2 c = r.center();
+  float radius = r.h * 0.5f;
 
-  // Alpha blends in linear light, where a faint white reads as a solid gray
-  // disc. Cubing the fade makes it look even to the eye.
-  float fa = f * f * f;
-  Color bg = th.hover.withAlpha(h * (1 - f));
-  if (selected_) bg = mix(bg, Color::hex(0xFFFFFF24), 1 - f);
-  if (bg.a > 0) p.rect(r, radius, bg);
-  if (f > 0.001f) {
-    p.shadow(r.offset(0, 4), radius, 18, th.shadow.withAlpha(fa * 0.8f));
-    p.rect(r, radius, th.focus.withAlpha(fa));
+  Color fill, fg;
+  if (selected_) {
+    fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
+    fg = th.textOnAccent;
+  } else if (primary) {
+    fill = mix(th.primary, th.primaryHover, k.lift);
+    fg = th.textOnPrimary;
+  } else {
+    Color rest = quiet ? th.control.withAlpha(0) : th.control;
+    fill = mix(rest, th.controlHover, k.lift);
+    fg = enabled ? th.text : th.textFaint;
   }
-  Color fg = mix(enabled ? th.text : th.textDim, th.textOnFocus, f);
-  if (selected_ && f < 0.5f) fg = mix(th.accent, fg, f * 2);
+  drawElevation(p, r, radius, k.lift, primary || selected_);
+  if (fill.a > 0.002f) p.rect(r, radius, fill);
+  drawSheen(p, r, radius, k.lift * (quiet && !selected_ ? 0.5f : 1.f));
+  drawFlash(p, r, radius, k.press);
+  drawFocusRing(p, r, radius, k.focus);
 
   if (style_ == Style::Round) {
     drawIcon(p, icon_, c, iconSize * scale, fg);
-  } else if (style_ == Style::Pill) {
+  } else {
     float x = r.x + th.space5 * scale;
     drawIcon(p, icon_, {x + iconSize * 0.5f * scale, c.y}, iconSize * scale, fg);
     if (!label_.empty()) {
@@ -464,14 +524,78 @@ void Button::drawSelf(Painter& p) {
       float baseline = c.y + (shaped_.ascender + shaped_.descender) * 0.5f;
       p.text(shaped_, {std::round(bx), std::round(baseline)}, fg);
     }
-  } else {
-    drawIcon(p, icon_, {c.x, c.y - 12 * scale}, iconSize * scale, fg);
-    if (!label_.empty()) {
-      float baseline = c.y + 30 * scale;
-      p.text(shaped_, {std::round(c.x - shaped_.width * 0.5f), std::round(baseline)},
-             mix(fg, fg.withAlpha(0.75f), 1 - f));
-    }
   }
+}
+
+// ---------------------------------------------------------------- Tile
+
+Tile::Tile(Icon icon, std::string title, std::string value)
+    : icon_(icon), title_(std::move(title)), value_(std::move(value)) {
+  focusable = true;
+}
+
+void Tile::setValue(const std::string& v) {
+  if (v == value_) return;
+  value_ = v;
+  shapedValid_ = false;
+  invalidateLayout();
+}
+
+Vec2 Tile::measureContent(FontSystem& fonts) {
+  const Theme& th = theme();
+  if (!shapedValid_) {
+    titleShaped_ = fonts.shape(title_, th.textBody, FontWeight::SemiBold);
+    valueShaped_ = fonts.shape(value_, th.textSmall, FontWeight::Medium);
+    shapedValid_ = true;
+  }
+  float text = std::max(titleShaped_.width, valueShaped_.width);
+  bool art = image_.req.valid();
+  float lead = art ? 112 : 56;
+  float w = 16 + lead + 16 + text + (chevron ? 40 : 22);
+  return {std::ceil(std::max(minWidth, w)), 88};
+}
+
+bool Tile::animateSelf(float dt) {
+  bool redraw = false;
+  bool fading = image_.step(redraw);
+  if (redraw) invalidate();
+  return fading;
+}
+
+void Tile::drawSelf(Painter& p) {
+  const Theme& th = theme();
+  Look k = lookOf(*this);
+  Rect r = liftedRect(frame, k, th.liftButton - 0.01f);
+  float s = r.w / std::max(1.f, frame.w);
+  float radius = th.radiusCard * s;
+  drawElevation(p, r, radius, k.lift);
+  p.rect(r, radius, mix(th.tile, th.controlHover, k.lift));
+  drawSheen(p, r, radius, k.lift);
+  drawFlash(p, r, radius, k.press);
+  drawFocusRing(p, r, radius, k.focus);
+
+  Color fg = enabled ? th.text : th.textFaint;
+  float x = r.x + 16 * s;
+  float cy = r.center().y;
+  if (image_.req.valid()) {
+    // The picture in a rounded frame: what the tile chooses.
+    Rect img{x, cy - 28 * s, 112 * s, 56 * s};
+    p.rect(img, 10 * s, Color::hex(0x050608FF));
+    image_.draw(p, img, 10 * s, Color{1, 1, 1, 1});
+    p.stroke(img, 10 * s, 1.5f, Color::hex(0xFFFFFF1F));
+    x = img.right() + 16 * s;
+  } else {
+    // The icon in a round well: accent when on.
+    Vec2 ic{x + 28 * s, cy};
+    Color well = on_ ? th.accent : mix(Color::hex(0xFFFFFF1F), Color::hex(0xFFFFFF2E), k.lift);
+    p.circle(ic, 28 * s, well);
+    drawIcon(p, icon_, ic, 28 * s, on_ ? th.textOnAccent : fg);
+    x = ic.x + 28 * s + 16 * s;
+  }
+  float mid = cy;
+  p.text(titleShaped_, {std::round(x), std::round(mid - 4 * s)}, fg);
+  p.text(valueShaped_, {std::round(x), std::round(mid + 24 * s)}, on_ ? th.accent : th.textDim);
+  if (chevron) drawChevron(p, {r.right() - 24 * s, cy}, 22 * s, th.textDim);
 }
 
 // ---------------------------------------------------------------- ListItem
@@ -488,20 +612,23 @@ Vec2 ListItem::measureContent(FontSystem& fonts) {
     if (!detail_.empty()) detailShaped_ = fonts.shape(detail_, th.textSmall, FontWeight::Regular);
     shapedValid_ = true;
   }
-  float w = 56 + std::max(titleShaped_.width, detail_.empty() ? 0.f : detailShaped_.width) + th.space5;
-  return {std::ceil(w), detail_.empty() ? 60.f : 76.f};
+  float w = 60 + std::max(titleShaped_.width, detail_.empty() ? 0.f : detailShaped_.width) + th.space5;
+  return {std::ceil(w), detail_.empty() ? 64.f : 80.f};
 }
 
 void ListItem::drawSelf(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim;
-  Rect r = frame.inset(2);
-  if (h * (1 - f) > 0.001f) p.rect(r, th.radiusItem, th.hover.withAlpha(h * (1 - f)));
-  if (f > 0.001f) p.rect(r, th.radiusItem, th.focus.withAlpha(f * f * f));
-  Color fg = mix(th.text, th.textOnFocus, f);
-  Color dim = mix(th.textDim, Color::hex(0x41464DFF), f);
-  if (selected) drawIcon(p, Icon::Check, {r.x + 28, r.center().y}, 24, mix(th.accent, fg, f));
-  float x = r.x + 56;
+  Look k = lookOf(*this);
+  Rect r = liftedRect(frame.inset(2), k, th.liftRow);
+  if (k.lift > 0.002f) {
+    drawElevation(p, r, th.radiusItem, k.lift * 0.6f);
+    p.rect(r, th.radiusItem, th.controlHover.withAlpha(th.controlHover.a * k.lift));
+  }
+  drawFlash(p, r, th.radiusItem, k.press);
+  drawFocusRing(p, r.inset(4), th.radiusItem - 2, k.focus);
+  Color fg = th.text;
+  if (selected) drawIcon(p, Icon::Check, {r.x + 30, r.center().y}, 24, th.accent);
+  float x = r.x + 60;
   // Too long for the row: one line ending in an ellipsis.
   float avail = r.right() - x - th.space4;
   if (titleShaped_.width > avail + 0.5f || detailShaped_.width > avail + 0.5f) {
@@ -516,9 +643,178 @@ void ListItem::drawSelf(Painter& p) {
     float baseline = r.center().y + (titleShaped_.ascender + titleShaped_.descender) * 0.5f;
     p.text(titleShaped_, {x, std::round(baseline)}, fg);
   } else {
-    p.text(titleShaped_, {x, std::round(r.y + 34)}, fg);
-    p.text(detailShaped_, {x, std::round(r.y + 60)}, dim);
+    p.text(titleShaped_, {x, std::round(r.y + 35)}, fg);
+    p.text(detailShaped_, {x, std::round(r.y + 62)}, th.textDim);
   }
+}
+
+// ---------------------------------------------------------------- Row
+
+Row::Row(std::string title, Kind kind, Icon icon) : title_(std::move(title)), kind_(kind), icon_(icon) {
+  focusable = kind != Kind::Info;
+}
+
+void Row::setTitle(const std::string& t) {
+  if (t == title_) return;
+  title_ = t;
+  shaped_ = false;
+  invalidate();
+}
+
+void Row::setSubtitle(const std::string& s) {
+  if (s == subtitle_) return;
+  subtitle_ = s;
+  shaped_ = false;
+  invalidateLayout();  // the row grows with the lines under the title
+}
+
+void Row::setValue(const std::string& v) {
+  if (v == value_) return;
+  value_ = v;
+  shaped_ = false;
+  invalidate();
+}
+
+void Row::setOn(bool on) {
+  if (on == on_ && !value_.empty()) return;
+  on_ = on;
+  setValue(on ? "On" : "Off");
+  invalidate();
+}
+
+void Row::shape(FontSystem& fonts) {
+  if (shaped_) return;
+  titleS_ = fonts.shape(title_, type::kPageBody, FontWeight::Medium);
+  valueS_ = fonts.shape(value_, type::kPageMeta, FontWeight::Regular);
+  subtitleS_ = subtitle_.empty() ? std::vector<ShapedText>{}
+                                 : layoutText(fonts, subtitle_, type::kPageSmall, FontWeight::Regular, wrapWidth, 3).lines;
+  shaped_ = true;
+}
+
+Vec2 Row::measureContent(FontSystem& fonts) {
+  shape(fonts);
+  // With lines under the title: the title line at the top, the lines
+  // under it, the same room below as above.
+  float h = subtitleS_.empty() ? theme().rowHeight : 20 + 34 + 6 + 28 * float(subtitleS_.size()) + 18;
+  return {0, h};
+}
+
+bool Row::animateSelf(float dt) {
+  bool redraw = false;
+  bool fading = image_.step(redraw);
+  if (redraw) invalidate();
+  return fading;
+}
+
+void Row::drawSelf(Painter& p) {
+  const Theme& th = theme();
+  shape(p.fonts());
+  Look k = lookOf(*this);
+  if (!focusable) k = {};
+  Rect r = liftedRect(frame, k, th.liftRow);
+  float radius = th.radiusItem;
+  if (k.lift > 0.002f) {
+    drawElevation(p, r, radius, k.lift * 0.8f);
+    p.rect(r, radius, mix(th.group, th.rowHover, k.lift));
+    drawSheen(p, r, radius, k.lift * 0.6f);
+  }
+  drawFlash(p, r, radius, k.press);
+  drawFocusRing(p, r, radius, k.focus);
+  // The hairline under the row, from the text on; gone around a lifted row.
+  if (!last && k.lift < 0.999f)
+    p.rect({frame.x + 28, frame.bottom() - 1, frame.w - 28, 1}, 0, th.separator.withAlpha(th.separator.a * (1 - k.lift)));
+
+  float x = r.x + 28;
+  // The middle of the title line; the lines under the title hang below.
+  float top = subtitleS_.empty() ? r.center().y : r.y + 20 + 17;
+  if (image_.req.valid()) {
+    Rect img{x, top - 24, 48, 48};
+    p.rect(img, 24, th.placeholder);
+    image_.draw(p, img, 24, Color{1, 1, 1, 1});
+    x += 64;
+  } else if (icon_ != Icon::None) {
+    drawIcon(p, icon_, {x + 15, top}, 30, kind_ == Kind::Action ? th.accent : th.text);
+    x += 54;
+  }
+  float right = r.right() - 28;
+  if (kind_ == Kind::Chevron) {
+    drawChevron(p, {right - 8, top}, 24, mix(th.textFaint, th.textDim, k.lift));
+    right -= 36;
+  }
+  Color valueCol = kind_ == Kind::Toggle ? (on_ ? th.accent : th.textDim) : valueAccent ? th.accent : th.textDim;
+  if (!value_.empty()) {
+    float base = top + (valueS_.ascender + valueS_.descender) * 0.5f;
+    float vx = right - valueS_.width;
+    float maxW = (r.right() - x) * 0.55f;
+    if (valueS_.width > maxW) {
+      TextLayout t = layoutText(p.fonts(), value_, type::kPageMeta, FontWeight::Regular, maxW, 1);
+      if (!t.lines.empty()) valueS_ = t.lines[0];
+      vx = right - valueS_.width;
+    }
+    p.text(valueS_, {std::round(vx), std::round(base)}, valueCol);
+    if (valueIcon != Icon::None) drawIcon(p, valueIcon, {vx - 22, top}, 26, valueCol);
+    right = vx - (valueIcon != Icon::None ? 48 : 24);
+  }
+  Color titleCol = kind_ == Kind::Action ? (danger ? th.danger : th.accent) : enabled ? th.text : th.textFaint;
+  float tb = top + (titleS_.ascender + titleS_.descender) * 0.5f;
+  if (titleS_.width > right - x) {
+    TextLayout t = layoutText(p.fonts(), title_, type::kPageBody, FontWeight::Medium, std::max(40.f, right - x), 1);
+    if (!t.lines.empty()) titleS_ = t.lines[0];
+  }
+  p.text(titleS_, {std::round(x), std::round(tb)}, titleCol);
+  float y = r.y + 20 + 34 + 6 + 21;
+  for (auto& line : subtitleS_) {
+    p.text(line, {std::round(x), std::round(y)}, th.textDim);
+    y += 28;
+  }
+}
+
+// ---------------------------------------------------------------- Group
+
+Group::Group(float width, const std::string& headingText, const std::string& noteText) : width_(width) {
+  axis = Axis::Column;
+  align = Align::Stretch;
+  this->width = width;
+  gap = 10;
+  if (!headingText.empty()) {
+    heading = add<Label>(headingText, type::kPageMeta, FontWeight::SemiBold);
+    heading->color = theme().textDim;
+    heading->padding = Insets{28, 0, 0, 0};
+  }
+  rows = add<Node>();
+  rows->axis = Axis::Column;
+  rows->align = Align::Stretch;
+  note = add<Label>(noteText, type::kPageSmall);
+  note->color = theme().textDim;
+  note->padding = Insets{28, 0, 28, 0};
+  note->setWrap(width - 56, 3);
+  note->visible = !noteText.empty();
+}
+
+Row* Group::addRow(std::string title, Row::Kind kind, Icon icon) {
+  Row* r = rows->add<Row>(std::move(title), kind, icon);
+  r->wrapWidth = width_ - 28 - 160;
+  return r;
+}
+
+void Group::setNote(const std::string& text) {
+  note->setText(text);
+  note->setVisible(!text.empty());
+}
+
+void Group::afterArrange() {
+  Node* lastShown = nullptr;
+  for (auto& c : rows->children) {
+    if (auto* r = dynamic_cast<Row*>(c.get())) r->last = false;
+    if (c->visible) lastShown = c.get();
+  }
+  if (auto* r = dynamic_cast<Row*>(lastShown)) r->last = true;
+}
+
+void Group::drawSelf(Painter& p) {
+  bool any = false;
+  for (auto& c : rows->children) any |= c->visible;
+  if (any) p.rect(rows->frame, theme().radiusCard, theme().group);
 }
 
 // ---------------------------------------------------------------- ScrollList
@@ -692,7 +988,7 @@ void ScrubBar::drawSelf(Painter& p) {
   const Theme& th = theme();
   float active = std::max<float>(focusAnim, std::max<float>(hoverAnim, dragging_ ? 1.f : 0.f));
   Rect t = trackRect();
-  float grow = 4 * active;
+  float grow = 6 * active;
   Rect tr{t.x, t.y - grow * 0.5f, t.w, t.h + grow};
   float rad = tr.h * 0.5f;
   double shown = displayPosition();
@@ -706,13 +1002,16 @@ void ScrubBar::drawSelf(Painter& p) {
   for (double ch : chapters_) {
     if (duration_ <= 0 || ch <= 0.5 || ch >= duration_ - 0.5) continue;
     float x = tr.x + tr.w * float(ch / duration_);
-    p.rect({x - 1.5f, tr.y - 1, 3, tr.h + 2}, 0, Color::hex(0x15171BFF));
+    p.rect({x - 1.5f, tr.y - 1, 3, tr.h + 2}, 0, th.panel.withAlpha(1));
   }
-  // Thumb.
-  float thumbR = 7 + 4 * active;
+  // Thumb: shows when the bar is pointed at, held or focused.
   Vec2 tc{tr.x + tr.w * frac, tr.center().y};
-  if (focusAnim > 0.01f) p.circle(tc, thumbR + 6, th.focus.withAlpha(0.25f * focusAnim));
-  p.circle(tc, thumbR * (0.6f + 0.4f * active), th.trackFill.withAlpha(0.6f + 0.4f * active));
+  if (active > 0.01f) {
+    float thumbR = 11 * active;
+    p.shadow({tc.x - thumbR, tc.y - thumbR + 2, 2 * thumbR, 2 * thumbR}, thumbR, 10, th.shadow.withAlpha(active));
+    p.circle(tc, thumbR, th.trackFill);
+  }
+  drawFocusRing(p, {tc.x - 11, tc.y - 11, 22, 22}, 11, focusAnim);
 
   // Hover or drag time bubble.
   float ha = hoverAlpha_;
@@ -720,10 +1019,10 @@ void ScrubBar::drawSelf(Painter& p) {
   if (ha > 0.01f && (hoverX_ >= 0 || byNav) && duration_ > 0) {
     float x = dragging_ || byNav ? tc.x : clampf(hoverX_, tr.x, tr.right());
     double tt = dragging_ ? dragTime_ : byNav ? position_ : timeAt(x);
-    ShapedText s = p.fonts().shape(formatTime(tt), th.textSmall, FontWeight::Medium);
-    float bw = s.width + 24, bh = 34;
+    ShapedText s = p.fonts().shape(formatTime(tt), th.textSmall, FontWeight::SemiBold);
+    float bw = s.width + 28, bh = 38;
     float bx = clampf(x - bw * 0.5f, frame.x, frame.right() - bw);
-    Rect bubble{bx, tr.y - bh - 12, bw, bh};
+    Rect bubble{bx, tr.y - bh - 14, bw, bh};
     p.pushOpacity(ha);
     // Preview thumbnail above the time, when a provider is set. The panel
     // needs headroom above the bar for it.
@@ -732,12 +1031,12 @@ void ScrubBar::drawSelf(Painter& p) {
       float w = 256, h = w * float(pv.height) / float(pv.width);
       float px = clampf(x - w * 0.5f, frame.x, frame.right() - w);
       Rect img{px, bubble.y - h - 10, w, h};
-      p.shadow(img, 10, 14, th.shadow);
-      p.rect(img.inset(-3), 12, th.focus);
-      p.image(pv.texture, img, Color{1, 1, 1, 1}, 10, pv.uv);
+      p.shadow(img.offset(0, 6), 14, 24, th.shadow);
+      p.image(pv.texture, img, Color{1, 1, 1, 1}, 14, pv.uv);
+      p.stroke(img, 14, 2, Color::hex(0xFFFFFF40));
     }
-    p.rect(bubble, 10, th.focus);
-    p.text(s, {std::round(bx + 12), std::round(bubble.y + 24)}, th.textOnFocus);
+    drawSurface(p, bubble, bh * 0.5f, 12, true);
+    p.text(s, {std::round(bx + 14), std::round(bubble.center().y + (s.ascender + s.descender) * 0.5f)}, th.text);
     p.popOpacity();
   }
 }

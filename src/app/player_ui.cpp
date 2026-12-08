@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <map>
 
+#include "ui/text.h"
+
 namespace mt {
 
 using namespace ui;
@@ -25,22 +27,19 @@ std::string languageName(const std::string& code) {
   return it != names.end() ? it->second : code;
 }
 
-// One environment in the picker: a check for the current one, its
-// thumbnail (black for Void) and its name.
-class EnvItem : public Node {
+// One environment in the picker: its picture (black for Void) with the
+// name under it. The ray lifts it; the current one carries an accent
+// check and ring.
+class EnvCard : public Node {
  public:
-  EnvItem(std::string name, const media::ImageRequest& thumb, bool selected) : selected(selected), name_(std::move(name)) {
+  static constexpr float kW = 240, kH = 120;
+  EnvCard(std::string name, const media::ImageRequest& thumb, bool selected) : selected(selected), name_(std::move(name)) {
     focusable = true;
     slot_.set(thumb);
+    width = kW;
+    height = kH + 48;
   }
   bool selected;
-  Vec2 measureContent(FontSystem& fonts) override {
-    if (!shaped_) {
-      text_ = fonts.shape(name_, theme().textBody, FontWeight::Medium);
-      shaped_ = true;
-    }
-    return {std::ceil(56 + kThumbW + 20 + text_.width + theme().space5), 92};
-  }
   bool animateSelf(float dt) override {
     bool redraw = false;
     bool more = slot_.step(redraw);
@@ -49,26 +48,52 @@ class EnvItem : public Node {
   }
   void drawSelf(Painter& p) override {
     const Theme& th = theme();
-    float f = focusAnim, h = hoverAnim;
-    Rect r = frame.inset(2);
-    if (h * (1 - f) > 0.001f) p.rect(r, th.radiusItem, th.hover.withAlpha(h * (1 - f)));
-    if (f > 0.001f) p.rect(r, th.radiusItem, th.focus.withAlpha(f * f * f));
-    Color fg = mix(th.text, th.textOnFocus, f);
-    if (selected) drawIcon(p, Icon::Check, {r.x + 28, r.center().y}, 24, mix(th.accent, fg, f));
-    Rect img{r.x + 56, std::round(r.center().y - kThumbH * 0.5f), kThumbW, kThumbH};
-    p.rect(img, 10, Color::hex(0x050608FF));
-    if (slot_.req.valid()) slot_.draw(p, img, 10, Color{1, 1, 1, 1});
-    float x = img.right() + 20;
-    float baseline = r.center().y + (text_.ascender + text_.descender) * 0.5f;
-    p.text(text_, {x, std::round(baseline)}, fg);
+    if (!shaped_) {
+      TextLayout t = layoutText(p.fonts(), name_, th.textBody, FontWeight::SemiBold, kW, 1);
+      if (!t.lines.empty()) text_ = t.lines[0];
+      shaped_ = true;
+    }
+    Look k = lookOf(*this);
+    Rect base{frame.x, frame.y, kW, kH};
+    Rect img = liftedRect(base, k, th.liftCard);
+    float radius = th.radiusItem * img.w / kW;
+    drawElevation(p, img, radius, k.lift, true);
+    p.rect(img, radius, Color::hex(0x050608FF));
+    if (slot_.req.valid()) slot_.draw(p, img, radius, Color{1, 1, 1, 1});
+    else p.rect(img, radius, Color::hex(0x15171CFF), Color::hex(0x030304FF));
+    drawSheen(p, img, radius, k.lift);
+    drawFlash(p, img, radius, k.press);
+    p.stroke(img, radius, 1.5f, Color::hex(0xFFFFFF1A));
+    if (selected) {
+      p.stroke(img.inset(-3), radius + 3, 3, th.accent);
+      Vec2 bc{img.right() - 20, img.y + 20};
+      p.circle(bc, 14, th.accent);
+      drawIcon(p, Icon::Check, bc, 18, th.textOnAccent);
+    }
+    drawFocusRing(p, selected ? img.inset(-3) : img, radius, k.focus);
+    float baseline = base.bottom() + 16 + text_.ascender + 4 * k.lift;
+    p.text(text_, {std::round(base.center().x - text_.width * 0.5f), std::round(baseline)},
+           selected ? th.text : mix(th.textDim, th.text, k.lift));
   }
 
  private:
-  static constexpr float kThumbW = 128, kThumbH = 64;
   std::string name_;
   ShapedText text_;
   bool shaped_ = false;
   ImageSlot slot_;
+};
+
+// An icon in a round well, as on a tile (not pressable).
+class IconWell : public Node {
+ public:
+  explicit IconWell(Icon icon) : icon_(icon) { width = height = 56; }
+  void drawSelf(Painter& p) override {
+    p.circle(frame.center(), 28, Color::hex(0xFFFFFF1F));
+    drawIcon(p, icon_, frame.center(), 28, theme().text);
+  }
+
+ private:
+  Icon icon_;
 };
 
 std::string channelName(int ch) {
@@ -139,18 +164,18 @@ void PlayerUI::buildUpNext() {
   root.padding = Insets::all(kMargin);
   root.align = Align::Stretch;
   upNextBox_ = root.add<Box>();
-  upNextBox_->fill = th.panel;
-  upNextBox_->border = th.panelBorder;
-  upNextBox_->radius = 24;
-  upNextBox_->shadowBlur = 18;
+  upNextBox_->frosted = true;
+  upNextBox_->radius = th.radiusPanel - 8;
+  upNextBox_->shadowBlur = 24;
   upNextBox_->axis = Axis::Row;
   upNextBox_->padding = Insets::all(18);
-  upNextBox_->gap = 22;
+  upNextBox_->gap = 24;
   upNextBox_->align = Align::Center;
   upNextImage_ = upNextBox_->add<Image>();
   upNextImage_->width = 300;
   upNextImage_->height = 169;
-  upNextImage_->radius = 14;
+  upNextImage_->radius = th.radiusItem;
+  upNextImage_->placeholder = th.placeholder;
   Node* col = upNextBox_->add<Node>();
   col->axis = Axis::Column;
   col->gap = 6;
@@ -159,18 +184,18 @@ void PlayerUI::buildUpNext() {
   auto* heading = col->add<Label>("Up Next", th.textSmall, FontWeight::SemiBold);
   heading->accentColor = true;
   upNextTitle_ = col->add<Label>("", th.textBody, FontWeight::SemiBold);
-  upNextTitle_->setWrap(370, 1);
+  upNextTitle_->setWrap(380, 1);
   upNextDetail_ = col->add<Label>("", th.textSmall);
-  upNextDetail_->setWrap(370, 2);
+  upNextDetail_->setWrap(380, 2);
   upNextDetail_->color = th.textDim;
   Node* buttons = col->add<Node>();
   buttons->axis = Axis::Row;
   buttons->gap = th.space3;
   buttons->align = Align::Center;
   buttons->padding = Insets{0, 8, 0, 0};
-  upNextPlay_ = buttons->add<Button>(Icon::Next, "Play", Button::Style::Pill);
-  upNextPlay_->iconSize = 24;
-  upNextPlay_->setSelected(true);  // reads as the main action
+  upNextPlay_ = buttons->add<Button>(Icon::Play, "Play", Button::Style::Pill);
+  upNextPlay_->iconSize = 22;
+  upNextPlay_->primary = true;  // the main action
   upNextPlay_->onActivate = [this] { if (act_.playNext) act_.playNext(); };
   auto* close = buttons->add<Button>(Icon::Close);
   close->iconSize = 24;
@@ -192,6 +217,7 @@ void PlayerUI::setLive(bool on, const std::string& label) {
   audio_->setVisible(!on);
   subs_->setVisible(!on);
   chapter_->setVisible(false);
+  remaining_->setVisible(!on);
   if (on) {
     time_->setText(label);
     play_->setIcon(Icon::Close);
@@ -221,58 +247,89 @@ void PlayerUI::buildControls() {
   root.axis = Axis::Column;
   root.justify = Align::End;
   controlsBox_ = root.add<Box>();
-  controlsBox_->height = 224 - 2 * kMargin;
-  controlsBox_->fill = th.panel;
-  controlsBox_->border = th.panelBorder;
+  controlsBox_->height = 244 - 2 * kMargin;
+  controlsBox_->frosted = true;
   controlsBox_->radius = th.radiusPanel;
-  controlsBox_->shadowBlur = 16;
+  controlsBox_->shadowBlur = 28;
   controlsBox_->axis = Axis::Column;
-  controlsBox_->padding = Insets{28, 6, 28, 14};
+  controlsBox_->padding = Insets{32, 4, 32, 16};
   controlsBox_->align = Align::Stretch;
 
+  // The bar, with the time gone and the time left under its ends and the
+  // chapter between them.
   scrub_ = controlsBox_->add<ScrubBar>();
+  scrub_->height = 50;
   scrub_->onSeek = [this](double t, bool final) { if (act_.seek) act_.seek(t, final); };
+  Node* times = controlsBox_->add<Node>();
+  times->axis = Axis::Row;
+  times->align = Align::Center;
+  times->padding = Insets{8, 0, 8, 0};
+  time_ = times->add<Label>("0:00", th.textSmall, FontWeight::SemiBold);
+  time_->color = th.textDim;
+  time_->width = 300;
+  chapter_ = times->add<Label>("", th.textSmall, FontWeight::Medium);
+  chapter_->color = th.textDim;
+  chapter_->grow = 1;
+  chapter_->textAlign = Align::Center;
+  chapter_->setWrap(560, 1);
+  chapter_->visible = false;
+  times->add<Node>()->grow = 1;
+  remaining_ = times->add<Label>("", th.textSmall, FontWeight::SemiBold);
+  remaining_->color = th.textDim;
+  remaining_->width = 300;
+  remaining_->textAlign = Align::End;
 
   Node* row = controlsBox_->add<Node>();
   row->axis = Axis::Row;
   row->align = Align::Center;
-  row->height = 76;
+  row->grow = 1;
 
+  // Tracks on the left, the transport in the middle (Play largest), the
+  // comments on the right; the side groups have the same width so the
+  // transport sits in the middle.
   Node* left = row->add<Node>();
-  left->axis = Axis::Column;
-  left->width = 320;
-  left->justify = Align::Center;
-  time_ = left->add<Label>("0:00 / 0:00", th.textBody, FontWeight::Medium);
-  chapter_ = left->add<Label>("", th.textSmall);
-  chapter_->color = th.textDim;
-  chapter_->visible = false;
+  left->axis = Axis::Row;
+  left->width = 300;
+  left->align = Align::Center;
+  left->gap = th.space2;
+  audio_ = left->add<Button>(Icon::Audio);
+  audio_->quiet = true;
+  subs_ = left->add<Button>(Icon::Subtitles);
+  subs_->quiet = true;
 
   row->add<Node>()->grow = 1;
   Node* mid = row->add<Node>();
   mid->axis = Axis::Row;
-  mid->gap = th.space4;
+  mid->gap = th.space5;
   mid->align = Align::Center;
   auto* back = skipBack_ = mid->add<Button>(Icon::SkipBack);
+  back->quiet = true;
+  back->iconSize = 34;
+  back->width = back->height = 72;
   back->onActivate = [this] { if (act_.skip) act_.skip(-10); };
   play_ = mid->add<Button>(Icon::Pause);
-  play_->iconSize = 34;
+  play_->primary = true;
+  play_->width = play_->height = 88;
+  play_->iconSize = 38;
   play_->onActivate = [this] { if (act_.togglePause) act_.togglePause(); };
   auto* fwd = skipFwd_ = mid->add<Button>(Icon::SkipForward);
+  fwd->quiet = true;
+  fwd->iconSize = 34;
+  fwd->width = fwd->height = 72;
   fwd->onActivate = [this] { if (act_.skip) act_.skip(10); };
   row->add<Node>()->grow = 1;
 
   Node* right = row->add<Node>();
   right->axis = Axis::Row;
-  right->width = 320;
+  right->width = 300;
   right->justify = Align::End;
   right->align = Align::Center;
   right->gap = th.space2;
-  audio_ = right->add<Button>(Icon::Audio);
-  subs_ = right->add<Button>(Icon::Subtitles);
   // YouTube videos only: the comments beside the screen.
   comments_ = right->add<Button>(Icon::Comment);
+  comments_->quiet = true;
   comments_->visible = false;
-  // Down from the transport lands on the quick bar, not the track buttons.
+  // Down from the bar lands on Play, not the track buttons.
   scrub_->navNext[int(Dir::Down)] = play_;
 }
 
@@ -283,56 +340,76 @@ void PlayerUI::buildQuickBar() {
   root.justify = Align::Center;
   root.align = Align::Center;
   quickBox_ = root.add<Box>();
-  quickBox_->fill = th.panel;
-  quickBox_->border = th.panelBorder;
-  quickBox_->radius = 34;
-  quickBox_->shadowBlur = 14;
+  quickBox_->frosted = true;
+  quickBox_->radius = th.radiusPanel;
+  quickBox_->shadowBlur = 24;
   quickBox_->axis = Axis::Column;
-  quickBox_->align = Align::Center;
-  // Room for a focused tile to grow without crossing the edge.
-  quickBox_->padding = Insets::all(th.space3);
-  quickBox_->gap = th.space1;
+  quickBox_->align = Align::Start;
+  quickBox_->padding = Insets{20, 14, 20, 20};
+  quickBox_->gap = th.space2;
 
+  auto caption = [&](const char* text) {
+    auto* l = quickBox_->add<Label>(text, th.textSmall, FontWeight::SemiBold);
+    l->color = th.textDim;
+    l->padding = Insets{10, 4, 0, 0};
+  };
   auto row = [&] {
     Node* r = quickBox_->add<Node>();
     r->axis = Axis::Row;
-    r->gap = th.space1;
+    r->gap = th.space3;
     r->align = Align::Center;
     return r;
   };
-  auto sep = [&](Node* r) {
-    auto* b = r->add<Box>();
-    b->width = 2;
-    b->height = 48;
-    b->fill = Color::hex(0xFFFFFF1C);
-  };
-  auto tile = [&](Node* r, Icon icon, const char* label, std::function<void()> f) {
-    auto* b = r->add<Button>(icon, label, Button::Style::Tile);
-    b->onActivate = std::move(f);
-    return b;
+  auto tile = [&](Node* r, Icon icon, const char* title, std::function<void()> f) {
+    auto* t = r->add<Tile>(icon, title, "");
+    t->onActivate = std::move(f);
+    return t;
   };
 
-  // The screen: curve, plane mode, placement. Size, distance and turn
-  // come from grabbing the screen and its corners.
-  Node* screen = row();
-  curve_ = tile(screen, Icon::Flat, "Flat", [this] { if (act_.toggleCurve) act_.toggleCurve(); });
-  sep(screen);
-  plane_ = tile(screen, Icon::Plane, "Plane", [this] { if (act_.togglePlane) act_.togglePlane(); });
-  // Follow, Lock or Pinned: one tile that steps through them.
-  follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
-
-  // The view: passthrough, the environment (its picker), brightness, night.
+  // What is around the screen: the environment (its picker), passthrough,
+  // and how bright it all is.
+  caption("View");
   Node* view = row();
+  env_ = tile(view, Icon::Landscape, "Environment", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
+  env_->chevron = true;
+  env_->minWidth = 320;
   passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
-  env_ = tile(view, Icon::Landscape, "Void", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
-  sep(view);
-  dimmer_ = view->add<Button>(Icon::Minus);
+  // Brightness: a tile that holds its own minus and plus.
+  auto* light = view->add<Box>();
+  light->fill = th.tile;
+  light->radius = th.radiusCard;
+  light->axis = Axis::Row;
+  light->align = Align::Center;
+  light->height = 88;
+  light->padding = Insets{16, 0, 12, 0};
+  light->gap = th.space2;
+  light->add<IconWell>(Icon::Sun);
+  Node* words = light->add<Node>();
+  words->axis = Axis::Column;
+  words->padding = Insets{8, 0, 4, 0};
+  words->width = 136;
+  words->add<Label>("Brightness", th.textBody, FontWeight::SemiBold);
+  level_ = words->add<Label>("100%", th.textSmall, FontWeight::Medium);
+  level_->color = th.textDim;
+  dimmer_ = light->add<Button>(Icon::Minus);
+  dimmer_->width = dimmer_->height = 56;
+  dimmer_->iconSize = 26;
   dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
-  level_ = view->add<Button>(Icon::Sun, "100%", Button::Style::Tile);
-  level_->focusable = false;
-  brighter_ = view->add<Button>(Icon::Plus);
+  brighter_ = light->add<Button>(Icon::Plus);
+  brighter_->width = brighter_->height = 56;
+  brighter_->iconSize = 26;
   brighter_->onActivate = [this] { if (act_.brightness) act_.brightness(1); };
   night_ = tile(view, Icon::Moon, "Night", [this] { if (act_.toggleNight) act_.toggleNight(); });
+  night_->minWidth = 190;
+
+  // The screen: curve, placement, plane mode. Size, distance and turn
+  // come from grabbing the screen and its corners.
+  caption("Screen");
+  Node* screen = row();
+  curve_ = tile(screen, Icon::Flat, "Shape", [this] { if (act_.toggleCurve) act_.toggleCurve(); });
+  // Follow, Lock or Pinned: one tile that steps through them.
+  follow_ = tile(screen, Icon::Follow, "Placement", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
+  plane_ = tile(screen, Icon::Plane, "Plane mode", [this] { if (act_.togglePlane) act_.togglePlane(); });
 }
 
 void PlayerUI::buildDock() {
@@ -342,10 +419,9 @@ void PlayerUI::buildDock() {
   root.justify = Align::Center;
   root.align = Align::Center;
   dockBox_ = root.add<Box>();
-  dockBox_->fill = th.panel;
-  dockBox_->border = th.panelBorder;
+  dockBox_->frosted = true;
   dockBox_->radius = 42;
-  dockBox_->shadowBlur = 12;
+  dockBox_->shadowBlur = 16;
   dockBox_->axis = Axis::Row;
   dockBox_->align = Align::Center;
   dockBox_->padding = Insets::all(th.space2);
@@ -365,7 +441,7 @@ void PlayerUI::buildDock() {
   box->border = th.accent.withAlpha(0.55f);
   badgeBox_ = box;
   box->radius = 42;
-  box->shadowBlur = 12;
+  box->shadowBlur = 16;
   box->padding = Insets::all(th.space2);
   badgeButton_ = box->add<Button>(Icon::Plane);
   // Larger than the other round buttons: it has to be seen at a glance.
@@ -379,12 +455,11 @@ void PlayerUI::buildDock() {
   n.justify = Align::Center;
   n.align = Align::Center;
   noticeBox_ = n.add<Box>();
-  noticeBox_->fill = th.panel;
-  noticeBox_->border = th.panelBorder;
-  noticeBox_->radius = 36;
-  noticeBox_->shadowBlur = 12;
-  noticeBox_->padding = Insets{th.space6, th.space4, th.space6, th.space4};
-  noticeText_ = noticeBox_->add<Label>("", th.textTitle, FontWeight::Medium);
+  noticeBox_->frosted = true;
+  noticeBox_->radius = 42;
+  noticeBox_->shadowBlur = 16;
+  noticeBox_->padding = Insets{th.space6 + 8, th.space4 + 2, th.space6 + 8, th.space4 + 2};
+  noticeText_ = noticeBox_->add<Label>("", th.textTitle, FontWeight::SemiBold);
 }
 
 void PlayerUI::setNotice(const std::string& text) { noticeText_->setText(text); }
@@ -415,7 +490,8 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
       chapterCount_ = s.chapters.size();
     }
     double shown = scrub_->displayPosition();
-    time_->setText(formatTime(shown) + " / " + formatTime(s.duration));
+    time_->setText(formatTime(shown));
+    remaining_->setText("\xE2\x88\x92" + formatTime(std::max(0.0, s.duration - shown)));
     std::string chap;
     for (auto& c : s.chapters)
       if (c.time <= shown + 0.25) chap = c.title;
@@ -435,24 +511,28 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   audio_->enabled = hasAudio;
   subs_->enabled = hasSubs;
   curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
-  curve_->setLabel(curved ? "Curved" : "Flat");
-  passthrough_->setSelected(v.passthrough && v.passthroughAvailable);
+  curve_->setValue(curved ? "Curved" : "Flat");
+  bool pass = v.passthrough && v.passthroughAvailable;
+  passthrough_->setOn(pass);
+  passthrough_->setValue(!v.passthroughAvailable ? "Not here" : pass ? "On" : "Off");
   if (passthrough_->enabled != v.passthroughAvailable) {
     passthrough_->enabled = v.passthroughAvailable;
     passthrough_->invalidate();
   }
-  env_->setLabel(v.environmentName);
-  env_->setSelected(pickerKind_ == Picker::Environment);
+  env_->setValue(v.environmentName);
+  for (auto& e : envChoices_)
+    if (e.name == v.environmentName) env_->setImage(e.thumb);
   char pct[16];
   std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
-  level_->setLabel(pct);
-  night_->setSelected(v.night);
-  plane_->setSelected(v.plane);
+  level_->setText(pct);
+  night_->setOn(v.night);
+  night_->setValue(v.night ? "On" : "Off");
+  plane_->setOn(v.plane);
+  plane_->setValue(v.plane ? "On" : "Off");
   // Outside plane mode Follow does nothing: the screen is locked.
   Placement mode = v.placement == Placement::Follow && !v.plane ? Placement::Lock : v.placement;
   follow_->setIcon(mode == Placement::Follow ? Icon::Follow : mode == Placement::Lock ? Icon::Lock : Icon::Pin);
-  follow_->setLabel(mode == Placement::Follow ? "Follow" : mode == Placement::Lock ? "Lock" : "Pinned");
-  follow_->setSelected(mode == Placement::Pinned);
+  follow_->setValue(mode == Placement::Follow ? "Follow" : mode == Placement::Lock ? "Lock" : "Pinned");
   if (subScaleValue_) {
     char buf[16];
     std::snprintf(buf, sizeof buf, "%d%%", int(s.subScale * 100 + 0.5));
@@ -499,25 +579,38 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   root.align = Align::End;  // sits on the panel's bottom edge, grows upward
   root.justify = Align::End;
   pickerBox_ = root.add<Box>();
-  pickerBox_->fill = th.popup;
-  pickerBox_->border = th.panelBorder;
-  pickerBox_->radius = 24;
-  pickerBox_->shadowBlur = 20;
+  pickerBox_->popup = true;
+  pickerBox_->radius = th.radiusPanel - 6;
+  pickerBox_->shadowBlur = 32;
   pickerBox_->axis = Axis::Column;
-  pickerBox_->padding = Insets{12, 16, 12, 12};
+  pickerBox_->padding = Insets{12, 18, 12, 12};
   pickerBox_->gap = th.space1;
   pickerBox_->align = Align::Stretch;
-  pickerBox_->width = 520;
+  pickerBox_->width = 540;
 
   if (pickerKind_ == Picker::Environment) {
-    auto* header = pickerBox_->add<Label>("Environment", th.textSmall, FontWeight::SemiBold);
-    header->color = th.textDim;
-    header->padding = Insets{16, 4, 16, 8};
+    // A grid of pictures, three to a row, centered over the view menu.
+    root.align = Align::End;
+    root.justify = Align::Center;
+    pickerBox_->width = -1;
+    pickerBox_->padding = Insets{28, 22, 28, 26};
+    pickerBox_->gap = th.space4;
+    auto* header = pickerBox_->add<Label>("Environment", th.textTitle, FontWeight::SemiBold);
+    header->padding = Insets{4, 0, 0, 0};
     auto* list = pickerBox_->add<ScrollList>();
-    list->align = Align::Stretch;
-    list->maxHeight = 500;
-    for (auto& e : envChoices_) {
-      auto* item = list->add<EnvItem>(e.name, e.thumb, e.id == envCurrent_);
+    list->align = Align::Start;
+    list->maxHeight = 3 * EnvCard::kH + 3 * 48 + 2 * 22 + 12;
+    list->gap = 22;
+    list->padding = Insets{0, 6, 0, 6};  // room for the lift
+    Node* line = nullptr;
+    for (size_t i = 0; i < envChoices_.size(); ++i) {
+      if (i % 3 == 0) {
+        line = list->add<Node>();
+        line->axis = Axis::Row;
+        line->gap = 22;
+      }
+      auto& e = envChoices_[i];
+      auto* item = line->add<EnvCard>(e.name, e.thumb, e.id == envCurrent_);
       std::string id = e.id;
       item->onActivate = [this, id] { if (act_.selectEnvironment) act_.selectEnvironment(id); };
     }
@@ -526,9 +619,8 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   }
 
   bool audio = pickerKind_ == Picker::Audio;
-  auto* header = pickerBox_->add<Label>(audio ? "Audio" : "Subtitles", th.textSmall, FontWeight::SemiBold);
-  header->color = th.textDim;
-  header->padding = Insets{16, 4, 16, 8};
+  auto* header = pickerBox_->add<Label>(audio ? "Audio" : "Subtitles", th.textTitle, FontWeight::SemiBold);
+  header->padding = Insets{18, 4, 16, 10};
 
   auto* list = pickerBox_->add<ScrollList>();
   list->align = Align::Stretch;
@@ -557,7 +649,7 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   if (!audio) {
     auto* sep = pickerBox_->add<Box>();
     sep->height = 1;
-    sep->fill = Color::hex(0xFFFFFF1A);
+    sep->fill = th.separator;
     sep->padding = Insets{0, 4, 0, 4};
 
     auto row = [&](const char* name) {
@@ -610,7 +702,7 @@ void PlayerUI::openPicker(Picker p, const PlayerState& s, FocusManager& focus,
     if (auto* li = dynamic_cast<ListItem*>(n); li && li->selected) {
       target = n;
       break;
-    } else if (auto* ei = dynamic_cast<EnvItem*>(n); ei && ei->selected) {
+    } else if (auto* ei = dynamic_cast<EnvCard*>(n); ei && ei->selected) {
       target = n;
       break;
     }
@@ -640,7 +732,7 @@ void PlayerUI::setEnvironments(std::vector<EnvChoice> list, const std::string& c
     std::vector<Node*> items;
     collectFocusable(picker.root, items);
     for (size_t i = 0; i < items.size() && i < list.size(); ++i)
-      if (auto* e = dynamic_cast<EnvItem*>(items[i]); e && e->selected != (list[i].id == current)) {
+      if (auto* e = dynamic_cast<EnvCard*>(items[i]); e && e->selected != (list[i].id == current)) {
         e->selected = list[i].id == current;
         e->invalidate();
       }

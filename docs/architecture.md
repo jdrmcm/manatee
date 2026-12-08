@@ -305,20 +305,26 @@ The UI is built to carry the later library browser, not just the player bar.
   changes it at run time; widgets read the theme when they draw, labels in
   the accent set `accentColor`, and the app redraws every panel. Saved as
   `ui.accent`.
-- Widgets (`ui/widgets.h`): `Box`, `Label`, `Button` (round, pill, tile),
-  `ListItem`, `ScrollList` (clips, scrolls to keep focus in view),
-  `ScrubBar`. Icons are drawn from shapes (`drawIcon`), no image files.
+- Widgets (`ui/widgets.h`): `Box`, `Label`, `Button` (round, pill),
+  `Tile`, `ListItem`, `Row` and `Group` (grouped lists), `ScrollList`
+  (clips, scrolls to keep focus in view), `ScrubBar`. Icons are drawn
+  from shapes (`drawIcon`), no image files. The tokens, the widgets and
+  their hover, focus and press states are in [ui.md](ui.md).
 - `ui::Panel`: a tree with a fixed pixel size drawn into its own surface,
   redrawn only when `dirty`. Each panel is one compositor layer.
 - Text: FreeType rasterizes at the exact pixel size with quarter-pixel
   positions, HarfBuzz shapes (with tabular figures), glyphs share one R8
   atlas.
 - Animation: `Smoothed` (exponential chase, safe to retarget) and `Tween`
-  (eased, fixed length). Nodes animate hover, focus and press.
+  (eased, fixed length). Nodes animate hover, focus and press, and a
+  short pulse after a click or the confirm key (`Node::trigger`).
 - Focus: `FocusManager` moves focus by direction across several panels at
   once; each panel maps into a shared plane (screen-local meters). Explicit
   `navNext` links override geometry. A modal scope (the track picker) keeps
-  focus inside until it closes.
+  focus inside until it closes. Focus shows only after the stick or keys
+  moved it: a pointer click focuses what it lands on without showing it
+  (`setPointerFocus`), so a pressed button does not stay lit; the next
+  stick step shows it again.
 - Pointers: `PointerRouter` per pointer gives hover, press, click and
   finger scrolling (see Pointer model).
 - Panel size in the world follows the screen distance so UI keeps the same
@@ -568,8 +574,8 @@ video for the same spot.
 
 The browser fades to black while a stream opens (a spinner shows), and the
 video replaces it on its first frame. If the stream fails, the page comes
-back. The quick bar (curve, plane mode, placement, environments,
-brightness) opens with Menu while browsing.
+back. The quick bar (environments, passthrough, brightness, night,
+curve, placement, plane mode) opens with Menu while browsing.
 
 ### Screens
 
@@ -1813,9 +1819,9 @@ density at any screen distance. Browser text sits at 21 to 64 px on a
 1920 px page; at the default screen (2.8 m wide at 2.4 m, about 61
 degrees) that is 31 px per degree, so the smallest text is 0.66 degrees.
 A small near screen (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree
-and 0.6 degrees. No screen is full white: pages use a near-black background,
-focus rings and the focused button are the brightest things. UI motion is
-eased (0.1 to 0.26 s); follow glides cap near 20 degrees/s, and Pinned's
+and 0.6 degrees. No screen is full white: pages use a near-black background;
+Play buttons and focus rings are the brightest things. UI motion is
+eased (0.15 to 0.26 s, no overshoot); follow glides cap near 20 degrees/s, and Pinned's
 moves near 100 degrees/s for a 60 degree turn.
 
 ### Battery and idle

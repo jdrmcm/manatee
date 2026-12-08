@@ -67,17 +67,29 @@ std::vector<FocusManager::Candidate> FocusManager::candidates() const {
   return out;
 }
 
+void FocusManager::setShown(bool shown) {
+  if (shown == shown_) return;
+  shown_ = shown;
+  if (focused_) focused_->setFocused(true, shown_);
+}
+
+void FocusManager::setPointerFocus(Node* n) {
+  setShown(false);
+  setFocus(n, false);
+}
+
 void FocusManager::setFocus(Node* n, bool reveal) {
   if (n == focused_) return;
-  if (focused_) focused_->setFocused(false);
+  if (focused_) focused_->setFocused(false, shown_);
   focused_ = n;
   if (!focused_) return;
-  focused_->setFocused(true);
+  focused_->setFocused(true, shown_);
   if (!reveal) return;
   for (Node* p = focused_->parent; p; p = p->parent) p->revealChild(focused_);
 }
 
 bool FocusManager::move(Dir d) {
+  setShown(true);
   if (focused_ && focused_->onNav(d)) return true;
   auto cands = candidates();
   if (cands.empty()) return false;

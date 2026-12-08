@@ -268,11 +268,12 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
 
   for (auto& p : pointers_) {
     // A click focuses what it lands on (without scrolling: the ray never
-    // moves a list) and activates it.
+    // moves a list, and without showing focus: the ray's hover is the
+    // highlight) and activates it with a press pulse.
     p.router.onClick = [this](ui::Node* n) {
       touchActivity();
-      if (n->focusable) focus_.setFocus(n, false);
-      n->activate();
+      if (n->focusable) focus_.setPointerFocus(n);
+      n->trigger();
     };
   }
 
@@ -2930,7 +2931,7 @@ void App::handleKey(NavKey k) {
         }
         break;
       case NavKey::Accept:
-        f->activate();
+        f->trigger();
         f->pressAnim.value = 1;
         break;
       default: {
@@ -2987,12 +2988,12 @@ void App::handleKey(NavKey k) {
       bool onUpNext = false;
       for (ui::Node* n = f; n; n = n->parent) onUpNext |= n == &ui_->upNext.root;
       if (onUpNext && upNextShown_) {
-        f->activate();
+        f->trigger();
         f->pressAnim.value = 1;
       } else if (!controlsShown_ || controlsFade_.value < 0.5f) {
         showControls(true);
       } else if (f) {
-        f->activate();
+        f->trigger();
         f->pressAnim.value = 1;  // brief press flash
       }
       break;
@@ -3039,7 +3040,7 @@ void App::handleBrowseKey(NavKey k) {
     }
     case NavKey::Accept:
       if (ui::Node* f = focus_.focused()) {
-        f->activate();
+        f->trigger();
         f->pressAnim.value = 1;
       }
       break;

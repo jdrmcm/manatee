@@ -47,6 +47,8 @@ class Painter {
   void end();
 
   void rect(const Rect& r, float radius, Color fill);
+  // A rounded rect shaded from `top` to `bottom`.
+  void rect(const Rect& r, float radius, Color top, Color bottom);
   void stroke(const Rect& r, float radius, float width, Color c);
   // Linear blend from `from` to `to`, top to bottom or left to right.
   void gradient(const Rect& r, Color from, Color to, bool vertical = true);

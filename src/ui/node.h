@@ -83,11 +83,22 @@ class Node {
   // (a row of cards), instead of its own direct child.
   bool revealTarget = false;
   bool hovered = false, focused = false, pressed = false;
+  // Focus shows (ring and lift) only after the stick or keys moved it; a
+  // pointer click focuses without showing it, so a pressed button does
+  // not stay lit. FocusManager sets both.
+  bool focusShown = true;
   std::function<void()> onActivate;
   // Explicit neighbours for directional focus, when geometry is not enough.
   Node* navNext[4] = {nullptr, nullptr, nullptr, nullptr};
 
-  Smoothed hoverAnim{0, 0.07f}, focusAnim{0, 0.09f}, pressAnim{0, 0.05f};
+  Smoothed hoverAnim{0, motion::kHoverTau}, focusAnim{0, motion::kFocusTau}, pressAnim{0, motion::kPressTau};
+  // A press as drawn: the held press, or the pulse a click or key press
+  // leaves behind (a quick dip that eases back).
+  float pressAmount() const;
+  // Starts the pulse. Activation calls it (trigger()).
+  void pulse() { pulseTime_ = 0; invalidate(); }
+  // Pulses, then activates: what a click or the confirm key does.
+  void trigger() { pulse(); activate(); }
 
   virtual Vec2 measureContent(FontSystem& fonts);  // size of own content
   virtual void drawSelf(Painter& p) {}
@@ -116,7 +127,9 @@ class Node {
   virtual void afterArrange() {}
   bool animate(float dt);  // recursive, true while anything moves
   void setHovered(bool v) { if (hovered != v) { hovered = v; invalidate(); } }
-  void setFocused(bool v) { if (focused != v) { focused = v; invalidate(); } }
+  void setFocused(bool v, bool shown = true) {
+    if (focused != v || focusShown != shown) { focused = v; focusShown = shown; invalidate(); }
+  }
   void setPressed(bool v) { if (pressed != v) { pressed = v; invalidate(); } }
   void setVisible(bool v) { if (visible != v) { visible = v; invalidateLayout(); } }
   bool shown() const;  // visible including ancestors
@@ -129,6 +142,9 @@ class Node {
   // Only meaningful on a root node.
   bool dirty = true;
   bool layoutDirty = true;
+
+ private:
+  float pulseTime_ = -1;  // seconds since the pulse started, -1 when none
 };
 
 Vec2 measure(Node& n, FontSystem& fonts);

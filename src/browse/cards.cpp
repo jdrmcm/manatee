@@ -229,8 +229,10 @@ bool Card::animateSelf(float dt) {
 
 void Card::drawSelf(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim, pr = pressAnim;
-  float grow = 1.0f + 0.075f * f + 0.02f * h * (1 - f) - 0.03f * pr;
+  // Hover and shown focus lift the card alike; focus adds a ring.
+  Look k = lookOf(*this);
+  float f = k.focus, lift = k.lift;
+  float grow = 1.0f + (th.liftCard - 1.0f) * lift - th.pressDip * k.press;
   bool channel = style_ == Style::Video && hasItem_ && item_.kind == ItemKind::Channel;
   bool round = style_ == Style::Person || channel;
   Rect base{frame.x + (frame.w - imageSize_.x) * 0.5f, frame.y, imageSize_.x, imageSize_.y};
@@ -241,12 +243,12 @@ void Card::drawSelf(Painter& p) {
   }
   Vec2 c = base.center();
   Rect r{c.x - base.w * 0.5f * grow, c.y - base.h * 0.5f * grow, base.w * grow, base.h * grow};
-  float radius = round ? r.w * 0.5f : 14 * grow;
+  float radius = round ? r.w * 0.5f : th.radiusCard * grow;
 
-  if (f > 0.001f) p.shadow(r.offset(0, 14 * f), radius, 40, Color::hex(0x000000C0).withAlpha(f));
-  if (image_.alpha < 1) p.rect(r, radius, placeholder_ ? Color::hex(0x1A1D22FF) : Color::hex(0x262A31FF));
+  drawElevation(p, r, radius, lift);
+  if (image_.alpha < 1) p.rect(r, radius, placeholder_ ? Color::hex(0x16181CFF) : th.placeholder);
   bool more = style_ == Style::More || more_;
-  if (more) drawIcon(p, Icon::Grid, {c.x, c.y - 22}, 40, mix(th.textDim, th.text, std::max<float>(f, h)));
+  if (more) drawIcon(p, Icon::Grid, {c.x, c.y - 22}, 40, mix(th.textDim, th.text, lift));
   if (!fallbackText_.empty() && image_.alpha < 1) {
     if (fallbackShaped_.glyphs.empty()) {
       int px = style_ == Style::Person ? 44 : style_ == Style::More ? 26 : 26;
@@ -254,9 +256,12 @@ void Card::drawSelf(Painter& p) {
     }
     float y = more ? c.y + 38 : c.y + 10;
     p.text(fallbackShaped_, {std::round(c.x - fallbackShaped_.width * 0.5f), std::round(y)},
-           more ? mix(th.textDim, th.text, f) : th.textDim);
+           more ? mix(th.textDim, th.text, lift) : th.textDim);
   }
   image_.draw(p, r, radius, Color{1, 1, 1, 1});
+  // A soft light across the top of a lifted card, and the press flash.
+  drawSheen(p, r, radius, lift);
+  drawFlash(p, r, radius, k.press);
 
   // Watched state.
   if (hasItem_) {
@@ -303,10 +308,7 @@ void Card::drawSelf(Painter& p) {
     drawRequestBadge(p, {r.right() - 24 * grow, r.y + 24 * grow}, 17 * grow, item_.request);
   // The episode whose page this is: an accent ring, under focus.
   if (marked_ && f < 0.999f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.accent.withAlpha(1 - f));
-  if (f > 0.001f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.focus.withAlpha(f));
-  // Hover (the ray): a thinner, fainter ring than focus, no lift.
-  if (float hv = h * (1 - f); hv > 0.001f)
-    p.stroke(r.inset(-4 * grow), radius + 4 * grow, 2.5f, th.focus.withAlpha(0.5f * hv));
+  drawFocusRing(p, r, radius, f);
 
   // Title and subtitle.
   if (!title_.empty() || !subtitle_.empty()) {
@@ -324,13 +326,13 @@ void Card::drawSelf(Painter& p) {
     }
     // Video cards keep their text under the 16:9 place, also for channels.
     float imageBottom = video ? frame.y + imageSize_.y : base.bottom();
-    float ty = imageBottom + kTextGap + 6 * f;
+    float ty = imageBottom + kTextGap + 6 * lift;
     float cx = round ? base.center().x : base.x;
     auto at = [&](const ShapedText& t, float y) {
       float x = round ? cx - t.width * 0.5f : cx;
       return Vec2{std::round(x), std::round(y)};
     };
-    Color titleCol = mix(Color::hex(0xD5DAE1FF), th.text, std::max<float>(f, h));
+    Color titleCol = mix(Color::hex(0xD5DAE1FF), th.text, lift);
     float y = ty + kTitlePx;
     if (video) {
       for (auto& line : titleLines_) {

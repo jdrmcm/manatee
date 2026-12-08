@@ -71,8 +71,8 @@ beyond a corner to turn the screen (double-click it to level it), the
 wheel scrolls, and pushes and pulls while dragging the screen). Right drag
 looks around. Arrow keys navigate, Enter selects, Esc goes back, Space
 plays or pauses, R recenters, M or Tab shows the controls (the quick bar
-while browsing). The quick bar holds curve, plane mode, placement,
-passthrough, the environment picker and brightness.
+while browsing). The quick bar holds the environment picker,
+passthrough, brightness, night, curve, placement and plane mode.
 
 `tools/make-test-clips.sh` writes test clips into `media/`.
 
@@ -80,6 +80,7 @@ passthrough, the environment picker and brightness.
 
 - [docs/requirements.md](docs/requirements.md): what the app must do
 - [docs/architecture.md](docs/architecture.md): how the code is laid out
+- [docs/ui.md](docs/ui.md): design tokens, widgets, hover, focus and press
 - [docs/testing.md](docs/testing.md): scripted runs, screenshots, measurements
 - [docs/steam-frame-target.md](docs/steam-frame-target.md): what the headset offers
 - [docs/steam-frame-deploy.md](docs/steam-frame-deploy.md): building for the headset and what to check on it

@@ -75,18 +75,17 @@ class SeasonPicker : public ui::Box {
   SeasonPicker(const std::vector<Entry>& seasons, std::function<void(std::vector<int>)> onRequest)
       : entries_(seasons), onRequest_(std::move(onRequest)) {
     const Theme& th = theme();
-    fill = th.popup;
-    border = th.panelBorder;
-    radius = 26;
-    shadowBlur = 30;
+    popup = true;
+    radius = th.radiusPanel - 6;
+    shadowBlur = 40;
     axis = Axis::Column;
     padding = Insets{14, 18, 14, 18};
     gap = 4;
     align = Align::Stretch;
     width = 600;
-    auto* header = add<Label>("Request", th.textSmall, FontWeight::SemiBold);
+    auto* header = add<Label>("Request", look::kMeta, FontWeight::SemiBold);
     header->color = th.textDim;
-    header->padding = Insets{16, 4, 16, 8};
+    header->padding = Insets{18, 4, 18, 6};
     auto* list = add<ScrollList>();
     list->align = Align::Stretch;
     list->maxHeight = 560;

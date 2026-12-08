@@ -42,13 +42,14 @@ class IconText : public Node {
   Icon icon_;
 };
 
-// A quiet fill and a light ring, as on a comment.
+// A quiet fill, and a ring for keyboard focus, as on a comment.
 void drawRowState(Painter& p, const Node& n, float extra) {
   const Theme& th = theme();
-  float f = n.focusAnim, h = n.hoverAnim;
-  float k = std::max({f, h, extra});
+  Look l = lookOf(n);
+  float k = std::max(l.lift, extra);
   if (k > 0.001f) p.rect(n.frame, th.radiusItem + 4, th.hover.withAlpha(th.hover.a * k * 1.4f));
-  if (f > 0.001f) p.stroke(n.frame.inset(1.5f), th.radiusItem + 3, 3, th.focus.withAlpha(f * f));
+  drawFlash(p, n.frame, th.radiusItem + 4, l.press);
+  drawFocusRing(p, n.frame.inset(4), th.radiusItem, l.focus);
 }
 
 // The row at the top of a thread in the panel: back to the comments.
@@ -408,8 +409,7 @@ CommentsPanel::CommentsPanel(FocusManager& focus, std::function<media::Repositor
   root.axis = Axis::Column;
   box_ = root.add<Box>();
   box_->grow = 1;
-  box_->fill = th.panel;
-  box_->border = th.panelBorder;
+  box_->frosted = true;
   box_->radius = th.radiusPanel;
   box_->shadowBlur = 16;
   box_->axis = Axis::Column;

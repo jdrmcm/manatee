@@ -184,6 +184,14 @@ void Painter::rect(const Rect& r, float radius, Color fill) {
   quad(r.inset(-1), r.center(), fill, shape, params);
 }
 
+void Painter::rect(const Rect& r, float radius, Color top, Color bottom) {
+  radius = std::min(radius, std::min(r.w, r.h) * 0.5f);
+  float shape[4] = {r.w * 0.5f, r.h * 0.5f, radius, 0};
+  float params[4] = {0, 0, 0, 0};
+  Color corners[4] = {top, top, bottom, bottom};
+  quad(r.inset(-1), r.center(), top, shape, params, {0, 0, 0, 0}, corners);
+}
+
 void Painter::gradient(const Rect& r, Color from, Color to, bool vertical) {
   // Hard edges (shape larger than the quad), so gradients tile without seams.
   float shape[4] = {r.w * 0.5f + 2, r.h * 0.5f + 2, 0, 0};

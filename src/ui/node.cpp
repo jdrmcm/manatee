@@ -41,8 +41,14 @@ void Node::draw(Painter& p) {
 bool Node::animate(float dt) {
   bool moving = false;
   hoverAnim.set(hovered && enabled ? 1.f : 0.f);
-  focusAnim.set(focused && enabled ? 1.f : 0.f);
+  focusAnim.set(focused && focusShown && enabled ? 1.f : 0.f);
   pressAnim.set(pressed ? 1.f : 0.f);
+  if (pulseTime_ >= 0) {
+    pulseTime_ += dt;
+    if (pulseTime_ >= motion::kPulse) pulseTime_ = -1;
+    invalidate();
+    moving = true;
+  }
   moving |= hoverAnim.step(dt);
   moving |= focusAnim.step(dt);
   moving |= pressAnim.step(dt);
@@ -50,6 +56,16 @@ bool Node::animate(float dt) {
   for (auto& c : children)
     if (c->visible) moving |= c->animate(dt);
   return moving;
+}
+
+float Node::pressAmount() const {
+  float pulse = 0;
+  if (pulseTime_ >= 0) {
+    float t = pulseTime_;
+    pulse = t < motion::kPulseIn ? ease::outCubic(t / motion::kPulseIn)
+                                 : 1 - ease::inOutCubic(clampf((t - motion::kPulseIn) / (motion::kPulse - motion::kPulseIn), 0, 1));
+  }
+  return std::max<float>(pressAnim.value, pulse);
 }
 
 bool Node::shown() const {

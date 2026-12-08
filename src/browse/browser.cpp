@@ -380,15 +380,15 @@ void ActionButton::setLabel(const std::string& l) {
 
 Vec2 ActionButton::measureContent(FontSystem& fonts) {
   bool small = kind_ == Kind::Pill || kind_ == Kind::Tab || kind_ == Kind::Choice;
-  int px = small ? 24 : 27;
+  int px = small ? look::kMeta : look::kBody;
   if (!shapedValid_) {
-    shaped_ = fonts.shape(label_, px, kind_ == Kind::Tab ? FontWeight::SemiBold : FontWeight::Medium);
+    shaped_ = fonts.shape(label_, px, kind_ == Kind::Primary || kind_ == Kind::Tab ? FontWeight::SemiBold : FontWeight::Medium);
     shapedValid_ = true;
   }
-  float h = small ? 58 : 76;
-  float iconW = icon_ != Icon::None ? 34 : 0;
+  float h = small ? 60 : 76;
+  float iconW = icon_ != Icon::None ? 32 : 0;
   float textW = label_.empty() ? 0 : shaped_.width;
-  float padX = label_.empty() ? (h - iconW) * 0.5f : (small ? 26 : 34);
+  float padX = label_.empty() ? (h - iconW) * 0.5f : (small ? 28 : 38);
   float w = padX * 2 + iconW + textW + (iconW > 0 && textW > 0 ? 14 : 0);
   return {std::ceil(std::max(w, h)), h};
 }
@@ -402,39 +402,52 @@ void ActionButton::drawSelf(Painter& p) {
 
 void ActionButton::drawButton(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim, pr = pressAnim;
-  float scale = 1.0f + 0.06f * f - 0.04f * pr;
-  Vec2 c = frame.center();
-  Rect r{c.x - frame.w * 0.5f * scale, c.y - frame.h * 0.5f * scale, frame.w * scale, frame.h * scale};
+  Look k = lookOf(*this);
+  bool tab = kind_ == Kind::Tab;
+  Rect r = liftedRect(frame, k, tab ? 1.03f : th.liftButton);
+  float scale = r.h / std::max(1.f, frame.h);
+  Vec2 c = r.center();
   float radius = r.h * 0.5f;
-  Color rest = kind_ == Kind::Primary ? Color::hex(0xFFFFFF2E)
-               : kind_ == Kind::Tab   ? Color::hex(0xFFFFFF00)
-                                      : Color::hex(0xFFFFFF17);
-  if (selected_ && kind_ == Kind::Tab) rest = Color::hex(0xFFFFFF1F);
+  bool primary = kind_ == Kind::Primary;
   bool chosen = selected_ && kind_ == Kind::Choice;
-  if (chosen) rest = th.accentSurface;
-  Color bg = mix(rest, chosen ? mix(th.accentSurface, th.accent, 0.12f) : Color::hex(0xFFFFFF33), h * (1 - f));
-  if (bg.a > 0) p.rect(r, radius, bg);
-  if (chosen && f < 0.999f) p.stroke(r, radius, 2, th.accent.withAlpha(0.7f * (1 - f)));
-  if (f > 0.001f) {
-    p.shadow(r.offset(0, 6), radius, 22, th.shadow.withAlpha(f * 0.9f));
-    p.rect(r, radius, th.focus.withAlpha(f * f * f));
+
+  // Primary: light with dark text. The rest: a quiet frosted fill that
+  // brightens under the ray. Tabs are bare until chosen or pointed at.
+  Color fill, fg;
+  if (primary) {
+    fill = mix(th.primary, th.primaryHover, k.lift);
+    fg = th.textOnPrimary;
+  } else if (chosen) {
+    fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
+    fg = th.textOnAccent;
+  } else if (tab) {
+    Color rest = selected_ ? th.controlHover : th.control.withAlpha(0);
+    fill = mix(rest, selected_ ? Color::hex(0xFFFFFF47) : th.control, k.lift);
+    fg = mix(selected_ ? th.text : th.textDim, th.text, k.lift);
+  } else {
+    fill = mix(th.control, th.controlHover, k.lift);
+    fg = th.text;
   }
-  Color fg = mix(kind_ == Kind::Tab && !selected_ ? th.textDim : th.text, th.textOnFocus, f);
+  if (!tab) drawElevation(p, r, radius, k.lift, primary);
+  if (fill.a > 0.002f) p.rect(r, radius, fill);
+  if (!tab) drawSheen(p, r, radius, k.lift);
+  drawFlash(p, r, radius, k.press);
+  drawFocusRing(p, r, radius, k.focus);
+
   bool hasText = !label_.empty();
-  float iconW = icon_ != Icon::None ? 34 * scale : 0;
+  float iconW = icon_ != Icon::None ? 32 * scale : 0;
   float contentW = iconW + (hasText ? shaped_.width + (iconW > 0 ? 14 * scale : 0) : 0);
   float x = c.x - contentW * 0.5f;
   if (ring_ >= 0 && icon_ != Icon::None) {
     // Download progress around the icon: a faint track and an arc from the
     // top, clockwise.
     Vec2 ic{x + iconW * 0.5f, c.y};
-    float rr = 18 * scale, k = clampf(ring_, 0, 1);
+    float rr = 18 * scale, kk = clampf(ring_, 0, 1);
     p.arc(ic, rr, 3.4f * scale, 0, kPi, fg.withAlpha(0.3f));
-    if (k > 0.004f) p.arc(ic, rr, 3.4f * scale, -kPi * 0.5f + k * kPi, std::max(k * kPi, 0.12f), mix(th.accent, fg, f));
+    if (kk > 0.004f) p.arc(ic, rr, 3.4f * scale, -kPi * 0.5f + kk * kPi, std::max(kk * kPi, 0.12f), primary ? fg : th.accent);
     drawIcon(p, icon_, ic, 20 * scale, fg);
   } else if (icon_ != Icon::None) {
-    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 30 * scale, chosen ? mix(th.accent, fg, f) : fg);
+    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 28 * scale, fg);
   }
   if (hasText) {
     float tx = x + (iconW > 0 ? iconW + 14 * scale : 0);
@@ -442,10 +455,10 @@ void ActionButton::drawButton(Painter& p) {
     p.text(shaped_, {std::round(tx), std::round(baseline)}, fg);
   }
   if (progress_ >= 0) {
-    Rect bar{r.x + radius, r.bottom() - 12 * scale, r.w - 2 * radius, 5 * scale};
-    p.rect(bar, 2.5f * scale, mix(Color::hex(0xFFFFFF40), Color::hex(0x0000002E), f));
+    Rect bar{r.x + radius, r.bottom() - 13 * scale, r.w - 2 * radius, 5 * scale};
+    p.rect(bar, 2.5f * scale, primary ? Color::hex(0x0000002E) : Color::hex(0xFFFFFF40));
     p.rect({bar.x, bar.y, std::max(bar.h, bar.w * clampf(progress_, 0, 1)), bar.h}, 2.5f * scale,
-           mix(th.accent, Color::hex(0x101215FF), f));
+           primary ? th.textOnPrimary : th.accent);
   }
 }
 
@@ -454,18 +467,17 @@ void ActionButton::drawButton(Painter& p) {
 Popup::Popup(const std::string& title, const std::vector<std::string>& options, int selected,
              std::function<void(int)> onPick, const std::vector<std::string>& details) {
   const Theme& th = theme();
-  fill = th.popup;
-  border = th.panelBorder;
-  radius = 26;
-  shadowBlur = 30;
+  popup = true;
+  radius = th.radiusPanel - 6;
+  shadowBlur = 40;
   axis = Axis::Column;
-  padding = Insets{14, 18, 14, 14};
-  gap = 4;
+  padding = Insets{14, 20, 14, 14};
+  gap = 6;
   align = Align::Stretch;
-  width = 560;
-  auto* header = add<Label>(title, th.textSmall, FontWeight::SemiBold);
+  width = 580;
+  auto* header = add<Label>(title, look::kMeta, FontWeight::SemiBold);
   header->color = th.textDim;
-  header->padding = Insets{16, 4, 16, 8};
+  header->padding = Insets{18, 4, 18, 6};
   auto* list = add<ScrollList>();
   list->align = Align::Stretch;
   list->maxHeight = 640;

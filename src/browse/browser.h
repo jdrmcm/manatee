@@ -321,20 +321,21 @@ class Browser : public ui::NodeObserver {
   float spin_ = 0;
 };
 
-// Shared look for browser pages.
+// Shared look for browser pages: names for the page tokens in ui/theme.h.
 namespace look {
 constexpr float kSide = 96;  // page side padding
-inline Color bg() { return Color::hex(0x0D0F13FF); }
-constexpr int kHero = 64, kTitle = 52, kRowTitle = 30, kBody = 26, kMeta = 24, kSmall = 21;
+inline Color bg() { return ui::theme().page; }
+constexpr int kHero = ui::type::kPageHero, kTitle = ui::type::kPageTitle, kRowTitle = ui::type::kSection,
+              kBody = ui::type::kPageBody, kMeta = ui::type::kPageMeta, kSmall = ui::type::kPageSmall;
 // Image sizes asked of the server, rounded to a few widths so the disk
 // cache gets hits across screens.
 int bucketWidth(float px);
 }  // namespace look
 
-// Focusable rounded button with an icon and/or label, for page actions
-// (Play, filter pills, tabs). Wider than the player's buttons. A Choice is
-// one option of a set (Settings): the selected one is tinted with the
-// accent.
+// Focusable pill with an icon and/or label, for page actions (Play,
+// filter pills, tabs). Primary is light with dark text (Play), Secondary
+// and Pill a quiet frosted fill, Tab bare until chosen. A Choice is one
+// option of a set: the selected one is filled with the accent.
 class ActionButton : public ui::Node {
  public:
   enum class Kind { Primary, Secondary, Pill, Tab, Choice };

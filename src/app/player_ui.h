@@ -1,9 +1,9 @@
-// Player controls (scrub bar, transport, track buttons), the quick bar
-// under the screen (curve, plane mode and placement on one row;
-// passthrough, environment, brightness and night on the other), the track
-// pickers and the environment picker, the hand dock
-// (Back and Menu for hands without buttons), the tracking badge and a short
-// notice line.
+// Player controls (scrub bar, times, transport, track buttons), the view
+// menu under the screen (the quick bar: environment, passthrough,
+// brightness and night on one row; curve, placement and plane mode on the
+// other), the track pickers and the environment picker (a grid of
+// pictures), the hand dock (Back and Menu for hands without buttons), the
+// tracking badge and a short notice line.
 #pragma once
 
 #include <functional>
@@ -74,13 +74,13 @@ class PlayerUI {
 
   // Transparent room above the controls for scrub previews.
   static constexpr int kPreviewHeadroom = 200;
-  ui::Panel controls{1280, 224 + kPreviewHeadroom};
-  ui::Panel quickBar{1080, 272};
+  ui::Panel controls{1280, 244 + kPreviewHeadroom};
+  ui::Panel quickBar{1300, 340};
   ui::Panel dock{224, 124};
   ui::Panel badge{150, 150};
-  ui::Panel notice{560, 124};
-  ui::Panel picker{560, 640};
-  ui::Panel upNext{760, 252};
+  ui::Panel notice{600, 124};
+  ui::Panel picker{880, 720};
+  ui::Panel upNext{780, 260};
 
   // The accent changed: colors kept outside the draw calls follow.
   void themeChanged();
@@ -101,7 +101,7 @@ class PlayerUI {
   ui::Box* noticeBox() const { return noticeBox_; }
   void setNotice(const std::string& text);
   // The first tile, where focus lands when the quick bar opens.
-  ui::Node* quickFirst() const { return curve_; }
+  ui::Node* quickFirst() const { return env_; }
   ui::Node* planeButton() const { return plane_; }
   ui::Node* environmentButton() const { return env_; }
   ui::Box* pickerBox() const { return pickerBox_; }
@@ -136,6 +136,7 @@ class PlayerUI {
   ui::Box* pickerBox_ = nullptr;
   ui::ScrubBar* scrub_ = nullptr;
   ui::Label* time_ = nullptr;
+  ui::Label* remaining_ = nullptr;
   ui::Label* chapter_ = nullptr;
   ui::Button* play_ = nullptr;
   ui::Button *skipBack_ = nullptr, *skipFwd_ = nullptr;
@@ -143,17 +144,17 @@ class PlayerUI {
   ui::Button* audio_ = nullptr;
   ui::Button* subs_ = nullptr;
   ui::Button* comments_ = nullptr;
-  ui::Button* curve_ = nullptr;
-  ui::Button* passthrough_ = nullptr;
-  ui::Button* env_ = nullptr;
+  ui::Tile* curve_ = nullptr;
+  ui::Tile* passthrough_ = nullptr;
+  ui::Tile* env_ = nullptr;
   std::vector<EnvChoice> envChoices_;
   std::string envCurrent_;
   ui::Button* dimmer_ = nullptr;
   ui::Button* brighter_ = nullptr;
-  ui::Button* level_ = nullptr;
-  ui::Button* night_ = nullptr;
-  ui::Button* plane_ = nullptr;
-  ui::Button* follow_ = nullptr;
+  ui::Label* level_ = nullptr;
+  ui::Tile* night_ = nullptr;
+  ui::Tile* plane_ = nullptr;
+  ui::Tile* follow_ = nullptr;
   ui::Box* dockBox_ = nullptr;
   ui::Button* badgeButton_ = nullptr;
   ui::Box* badgeBox_ = nullptr;

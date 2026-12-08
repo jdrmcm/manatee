@@ -1,4 +1,6 @@
-// Widgets for the player and, later, the library browser.
+// Widgets shared by the player and the library pages, and the drawing
+// helpers that give every control the same hover, focus and press states
+// (docs/ui.md).
 #pragma once
 
 #include <algorithm>
@@ -20,13 +22,41 @@ enum class Icon {
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);
 
-// A rounded surface with optional border and shadow.
+// ---------------------------------------------------------------- states
+
+// A control's state right now, from its node's animations. `lift` is
+// hover or shown focus, whichever is more: both raise a control.
+struct Look {
+  float hover = 0, focus = 0, press = 0, lift = 0;
+};
+Look lookOf(const Node& n);
+// `frame` scaled about its center: up to `scale` at full lift, down a
+// little under a press.
+Rect liftedRect(const Rect& frame, const Look& k, float scale);
+// The soft shadow under a control: none at rest unless `rest`, growing
+// with lift.
+void drawElevation(Painter& p, const Rect& r, float radius, float lift, bool rest = false);
+// Light across the top of a lifted surface, fading down.
+void drawSheen(Painter& p, const Rect& r, float radius, float k);
+// The press's brightening.
+void drawFlash(Painter& p, const Rect& r, float radius, float press);
+// The keyboard focus ring, just outside `r`.
+void drawFocusRing(Painter& p, const Rect& r, float radius, float k);
+// A frosted panel: shaded fill, hairline border and shadow.
+void drawSurface(Painter& p, const Rect& r, float radius, float shadowBlur, bool popup = false);
+// A chevron pointing right: the row opens something.
+void drawChevron(Painter& p, Vec2 center, float size, Color c);
+
+// A rounded surface with optional border and shadow. `frosted` draws the
+// shared panel surface instead of a flat fill.
 class Box : public Node {
  public:
   Color fill{0, 0, 0, 0};
   Color border{0, 0, 0, 0};
   float radius = 0;
   float shadowBlur = 0;
+  bool frosted = false;
+  bool popup = false;  // frosted, in the lighter popup shade
   void drawSelf(Painter& p) override;
 };
 
@@ -85,7 +115,7 @@ class Image : public Node {
   void setRequest(const media::ImageRequest& r) { if (slot_.set(r)) invalidate(); }
   const media::ImageRequest& request() const { return slot_.req; }
   float radius = 0;
-  Color placeholder = Color::hex(0x23262CFF);
+  Color placeholder = theme().placeholder;
   Color tint{1, 1, 1, 1};
   // Fit inside the frame instead of filling it (logos).
   bool contain = false;
@@ -99,18 +129,24 @@ class Image : public Node {
   ImageSlot slot_;
 };
 
-// Focusable button. Round: icon only. Pill: icon and label in a row.
-// Tile: icon over a small caption.
+// Focusable button for the player panels. Round: icon only, in a circle.
+// Pill: icon and label in a row.
+// `primary` fills it light with a dark glyph (Play); `quiet` leaves it bare
+// until the ray points at it (transport and track buttons). Selected
+// means on: an accent fill.
 class Button : public Node {
  public:
-  enum class Style { Round, Pill, Tile };
+  enum class Style { Round, Pill };
   Button(Icon icon, std::string label = {}, Style style = Style::Round);
   void setIcon(Icon i) { if (i != icon_) { icon_ = i; invalidate(); } }
   void setLabel(const std::string& l);
   void setSelected(bool s) { if (s != selected_) { selected_ = s; invalidate(); } }
+  bool selected() const { return selected_; }
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
   float iconSize = 30;
+  bool primary = false;
+  bool quiet = false;
 
  private:
   Icon icon_;
@@ -119,6 +155,33 @@ class Button : public Node {
   bool selected_ = false;
   ShapedText shaped_;
   bool shapedValid_ = false;
+};
+
+// A control tile for the player's view menu: a round icon well, a title
+// and its value beside it. On (a switch that is on) fills the well with
+// the accent. `chevron` marks a tile that opens a list.
+class Tile : public Node {
+ public:
+  Tile(Icon icon, std::string title, std::string value = {});
+  void setIcon(Icon i) { if (i != icon_) { icon_ = i; invalidate(); } }
+  void setValue(const std::string& v);
+  void setOn(bool on) { if (on != on_) { on_ = on; invalidate(); } }
+  bool on() const { return on_; }
+  bool chevron = false;
+  // Artwork in place of the icon well (the environment's picture).
+  void setImage(const media::ImageRequest& r) { if (image_.set(r)) invalidate(); }
+  Vec2 measureContent(FontSystem& fonts) override;
+  void drawSelf(Painter& p) override;
+  bool animateSelf(float dt) override;
+  float minWidth = 220;
+
+ private:
+  Icon icon_;
+  std::string title_, value_;
+  bool on_ = false;
+  ShapedText titleShaped_, valueShaped_;
+  bool shapedValid_ = false;
+  ImageSlot image_;
 };
 
 // A row in a picker list: title, optional detail, check mark when selected.
@@ -133,6 +196,68 @@ class ListItem : public Node {
   std::string title_, detail_;
   ShapedText titleShaped_, detailShaped_;
   bool shapedValid_ = false;
+};
+
+// A row of a grouped list (Settings): an optional icon, a title with an
+// optional line under it, and on the right a value and what pressing
+// does. Chevron: opens a list or a page. Toggle: the value reads On or
+// Off, in the accent when on. Action: the title is the action (Sign out),
+// in the accent or, `danger`, in red. Info: not pressable.
+class Row : public Node {
+ public:
+  enum class Kind { Chevron, Toggle, Action, Info };
+  Row(std::string title, Kind kind = Kind::Chevron, Icon icon = Icon::None);
+  void setTitle(const std::string& t);
+  void setSubtitle(const std::string& s);
+  void setValue(const std::string& v);
+  void setOn(bool on);
+  bool on() const { return on_; }
+  void setIcon(Icon i) { if (i != icon_) { icon_ = i; invalidate(); } }
+  const std::string& value() const { return value_; }
+  bool danger = false;
+  // The value in the accent (a live state, the local address in use).
+  bool valueAccent = false;
+  // The value's icon, before it (the address in use: home or globe).
+  Icon valueIcon = Icon::None;
+  // A round picture in front of the title (an account).
+  void setImage(const media::ImageRequest& r) { if (image_.set(r)) invalidate(); }
+  void clearImage() { if (image_.set({})) invalidate(); }
+  // Where the line under the title wraps.
+  float wrapWidth = 520;
+  Vec2 measureContent(FontSystem& fonts) override;
+  bool animateSelf(float dt) override;
+  void drawSelf(Painter& p) override;
+  bool last = false;  // no separator under it
+
+ private:
+  void shape(FontSystem& fonts);
+  std::string title_, subtitle_, value_;
+  Kind kind_;
+  Icon icon_;
+  bool on_ = false;
+  ShapedText titleS_, valueS_;
+  std::vector<ShapedText> subtitleS_;
+  bool shaped_ = false;
+  ImageSlot image_;
+};
+
+// A group of rows on a rounded surface, with a heading above it and a
+// note under it (both optional). Rows go into `rows`.
+class Group : public Node {
+ public:
+  // `width`: the group's width, for wrapping the note and row lines.
+  explicit Group(float width, const std::string& heading = {}, const std::string& note = {});
+  Node* rows;
+  Label* heading = nullptr;
+  Label* note = nullptr;
+  Row* addRow(std::string title, Row::Kind kind = Row::Kind::Chevron, Icon icon = Icon::None);
+  // Marks the last visible row, so it has no separator under it.
+  void afterArrange() override;
+  void setNote(const std::string& text);
+  void drawSelf(Painter& p) override;
+
+ private:
+  float width_;
 };
 
 // Vertical list that scrolls to keep the focused child in view.

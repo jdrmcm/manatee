@@ -50,12 +50,13 @@ Vec2 Key::measureContent(FontSystem& fonts) {
 
 void Key::drawSelf(Painter& p) {
   const Theme& th = theme();
-  float f = focusAnim, h = hoverAnim * (1 - focusAnim), pr = pressAnim;
-  // A press sinks the key and lights it; focus lifts it, as on every
-  // other button.
-  float scale = 1.0f + 0.08f * f - 0.07f * pr;
-  Vec2 c = frame.center();
-  Rect r{c.x - frame.w * 0.5f * scale, c.y - frame.h * 0.5f * scale, frame.w * scale, frame.h * scale};
+  Look k = lookOf(*this);
+  float f = k.focus, h = k.lift, pr = k.press;
+  // A press sinks the key and lights it; hover and focus lift it, as on
+  // every other button, and focus rings it.
+  Rect r = liftedRect(frame, k, 1.07f);
+  float scale = r.w / std::max(1.f, frame.w);
+  Vec2 c = r.center();
   float radius = role == KeyRole::Shortcut ? r.h * 0.5f : kKeyRadius * scale;
   Color fill, edge{0, 0, 0, 0}, fg;
   switch (role) {
@@ -83,13 +84,12 @@ void Key::drawSelf(Painter& p) {
       fg = th.textOnAccent;
       break;
   }
+  drawElevation(p, r, radius, h);
   p.rect(r, radius, fill);
-  if (edge.a > 0.002f && f < 0.999f) p.stroke(r, radius, 2, edge.withAlpha(1 - f));
-  if (f > 0.001f) {
-    p.shadow(r.offset(0, 5), radius, 18, th.shadow.withAlpha(f * 0.85f));
-    p.rect(r, radius, th.focus.withAlpha(f * f * f));
-  }
-  fg = mix(fg, th.textOnFocus, f);
+  if (edge.a > 0.002f) p.stroke(r, radius, 2, edge);
+  drawSheen(p, r, radius, h * 0.7f);
+  drawFlash(p, r, radius, pr);
+  drawFocusRing(p, r, radius, f);
   if (icon_ != Icon::None && label_.empty()) {
     float size = (icon_ == Icon::Space ? 34 : 30) * scale;
     drawIcon(p, icon_, c, size, fg);

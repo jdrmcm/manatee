@@ -31,9 +31,16 @@ class FocusManager : public NodeObserver {
   void setScopes(std::vector<FocusScope> scopes) { scopes_ = std::move(scopes); }
   Node* focused() const { return focused_; }
   // `reveal`: scroll it into view (stick and keys). Pointer clicks do not.
+  // Focus set from code shows or hides as the last input left it.
   void setFocus(Node* n, bool reveal = true);
-  // Moves focus. Returns false if there is nowhere to go.
+  // A pointer click: focuses `n` (null drops focus) without showing it,
+  // and hides focus until the stick or keys move it.
+  void setPointerFocus(Node* n);
+  // Moves focus and shows it. Returns false if there is nowhere to go.
   bool move(Dir d);
+  // Shows focus (the stick or keys were used), or hides it.
+  void setShown(bool shown);
+  bool shown() const { return shown_; }
   // Drops focus if the node went away or got hidden.
   void validate();
   // Call before deleting nodes under `subtree`; clears focus without
@@ -48,7 +55,7 @@ class FocusManager : public NodeObserver {
 
   std::vector<FocusScope> scopes_;
   Node* focused_ = nullptr;
-
+  bool shown_ = true;
 };
 
 }  // namespace mt::ui

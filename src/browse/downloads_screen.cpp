@@ -80,12 +80,18 @@ class EntryRow : public Node {
   }
   void drawSelf(Painter& p) override {
     const Theme& th = theme();
-    float f = focusAnim, h = hoverAnim;
-    Rect r = frame.inset(2);
-    if (h * (1 - f) > 0.001f) p.rect(r, th.radiusItem + 4, th.hover.withAlpha(h * (1 - f)));
-    if (f > 0.001f) p.rect(r, th.radiusItem + 4, th.focus.withAlpha(f * f * f));
+    Look k = lookOf(*this);
+    float f = k.lift;
+    Rect r = liftedRect(frame.inset(2), k, th.liftRow);
+    float radius = th.radiusCard;
+    // A row of the list on its own surface; the ray lifts and lightens it.
+    drawElevation(p, r, radius, f);
+    p.rect(r, radius, mix(th.group, th.rowHover, f));
+    drawSheen(p, r, radius, f * 0.6f);
+    drawFlash(p, r, radius, k.press);
+    drawFocusRing(p, r, radius, k.focus);
     Rect img{r.x + 14, r.center().y - kThumb.y * 0.5f, kThumb.x, kThumb.y};
-    if (image_.alpha < 1) p.rect(img, 10, Color::hex(0x262A31FF));
+    if (image_.alpha < 1) p.rect(img, 10, th.placeholder);
     image_.draw(p, img, 10, Color{1, 1, 1, dim_ ? 0.45f + 0.4f * f : 1.f});
     if (badge_.state != DownloadState::None) drawDownloadBadge(p, {img.x + 22, img.y + 22}, 15, badge_);
     if (!shaped_) {
@@ -94,8 +100,8 @@ class EntryRow : public Node {
       sizeS_ = p.fonts().shape(size_, 24, FontWeight::Medium);
       shaped_ = true;
     }
-    Color fg = mix(dim_ ? th.textDim : th.text, th.textOnFocus, f);
-    Color sub = mix(th.textDim, Color::hex(0x41464DFF), f);
+    Color fg = dim_ ? mix(th.textDim, th.text, f) : th.text;
+    Color sub = th.textDim;
     float x = img.right() + 28;
     float right = r.right() - 28;
     bool bar = progress_ >= 0;
@@ -104,12 +110,11 @@ class EntryRow : public Node {
     p.text(titleS_, {std::round(x), std::round(ty)}, fg);
     p.text(detailS_, {std::round(x), std::round(ty + 34)}, sub);
     p.popClip();
-    p.text(sizeS_, {std::round(right - sizeS_.width), std::round(r.center().y + 9)}, mix(th.text, th.textOnFocus, f));
+    p.text(sizeS_, {std::round(right - sizeS_.width), std::round(r.center().y + 9)}, th.text);
     if (bar) {
       Rect b{x, ty + 54, std::min(760.f, right - x - sizeS_.width - 40), 6};
-      p.rect(b, 3, mix(Color::hex(0xFFFFFF26), Color::hex(0x0000002E), f));
-      p.rect({b.x, b.y, std::max(b.h, b.w * clampf(progress_, 0, 1)), b.h}, 3,
-             dim_ ? mix(th.textDim, Color::hex(0x41464DFF), f) : mix(th.accent, Color::hex(0x101215FF), f));
+      p.rect(b, 3, Color::hex(0xFFFFFF26));
+      p.rect({b.x, b.y, std::max(b.h, b.w * clampf(progress_, 0, 1)), b.h}, 3, dim_ ? th.textDim : th.accent);
     }
   }
 
