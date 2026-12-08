@@ -1,12 +1,12 @@
-// Settings: the accent, the screen (placement, plane mode, ray tilt,
-// environment), YouTube (the account, linked phones and casting, yt-dlp,
-// the cookies fallback; only with MATINEE_YOUTUBE), about (the source
-// code and licences), the
-// server (addresses, Seerr, sign out, casting from the Jellyfin apps),
-// playback (each library's default
-// audio and subtitles), downloads after the app closes, and AirPlay
-// screen mirroring. Two columns;
-// the page scrolls when the focus moves below the fold.
+// Settings: the accent, the screen (placement, plane mode, ray tilt), the
+// surroundings (environment, dimming, passthrough), YouTube (the account,
+// linked phones and casting, yt-dlp, the cookies fallback; only with
+// MATINEE_YOUTUBE), about (the source code and licences), the server
+// (addresses, Seerr, sign out, casting from the Jellyfin apps), playback
+// (each library's default audio and subtitles), downloads after the app
+// closes, and AirPlay screen mirroring. Grouped lists in two columns, as
+// on a TV: a row per setting, its value on the right, a chevron where it
+// opens a list or a page. The page scrolls when focus moves below the fold.
 // Everything here is also reachable where it is used (the quick bar, a
 // library's page); this is the place to find it all at once.
 #include <cmath>
@@ -25,9 +25,7 @@ using namespace ui;
 
 namespace {
 
-constexpr float kColumn = 820;   // width of each column
-constexpr float kLabelW = 220;   // the label in front of a row's controls
-constexpr float kRowGap = 18;
+constexpr float kColumn = 820;  // width of each column
 
 // Dims the page and holds a popup at a position.
 class Scrim : public Node {
@@ -36,12 +34,12 @@ class Scrim : public Node {
 };
 
 // One accent option: a filled circle. The current one carries a check;
-// focus lifts it and rings it in white, hover rings it faintly.
+// the ray lifts it, keyboard focus rings it.
 class Swatch : public Node {
  public:
   explicit Swatch(Color c) : color_(c) {
     focusable = true;
-    width = height = 76;
+    width = height = 72;
   }
   void setSelected(bool s) {
     if (s != selected_) {
@@ -50,44 +48,26 @@ class Swatch : public Node {
     }
   }
   void drawSelf(Painter& p) override {
-    const Theme& th = theme();
-    float f = focusAnim, h = hoverAnim, pr = pressAnim;
-    float scale = 1.0f + 0.1f * f - 0.06f * pr;
+    Look k = lookOf(*this);
+    float scale = 1.0f + 0.12f * k.lift - theme().pressDip * k.press;
     Vec2 c = frame.center();
-    float r = 27 * scale;
-    if (f > 0.001f) p.shadow({c.x - r, c.y - r + 5, 2 * r, 2 * r}, r, 16, th.shadow.withAlpha(f * 0.8f));
-    float ring = std::max(f * f, h * 0.4f * (1 - f));
-    if (ring > 0.002f) p.arc(c, r + 7 * scale, 3.5f, 0, kPi, th.focus.withAlpha(ring));
+    float r = 25 * scale;
+    Rect disc{c.x - r, c.y - r, 2 * r, 2 * r};
+    drawElevation(p, disc, r, k.lift);
     p.circle(c, r, color_);
+    drawSheen(p, disc, r, k.lift);
+    drawFlash(p, disc, r, k.press);
     if (selected_) {
+      p.arc(c, r + 6, 2.5f, 0, kPi, Color::hex(0xFFFFFFB0));
       Color dark = Color::hex(0x101215FF), light = Color::hex(0xFFFFFFFF);
-      drawIcon(p, Icon::Check, c, 30 * scale, contrast(color_, dark) >= contrast(color_, light) ? dark : light);
+      drawIcon(p, Icon::Check, c, 28 * scale, contrast(color_, dark) >= contrast(color_, light) ? dark : light);
     }
+    drawFocusRing(p, disc.inset(selected_ ? -6 : 0), r + (selected_ ? 6 : 0), k.focus);
   }
 
  private:
   Color color_;
   bool selected_ = false;
-};
-
-// The address in use: an icon and one word, in the accent when local.
-class StateLine : public Label {
- public:
-  StateLine() : Label("", look::kBody, FontWeight::Medium) {}
-  Icon icon = Icon::None;
-  Vec2 measureContent(FontSystem& f) override {
-    Vec2 s = Label::measureContent(f);
-    return {s.x + (icon != Icon::None ? 40 : 0), std::max(s.y, 32.f)};
-  }
-  void drawSelf(Painter& p) override {
-    if (icon == Icon::None) return Label::drawSelf(p);
-    drawIcon(p, icon, {frame.x + 14, frame.center().y}, 26, accentColor ? theme().accent : color);
-    Rect saved = frame;
-    frame.x += 40;
-    frame.w -= 40;
-    Label::drawSelf(p);
-    frame = saved;
-  }
 };
 
 const char* placementNote(Placement p, bool plane) {
@@ -111,23 +91,23 @@ class SettingsScreen : public Screen {
     page->axis = Axis::Column;
     page->width = 1920;
     page->height = 1080;
-    page->padding = Insets{look::kSide, 52, look::kSide, 0};
-    page->gap = 26;
+    page->padding = Insets{look::kSide, 56, look::kSide, 0};
+    page->gap = 28;
     page->add<Label>("Settings", look::kTitle, FontWeight::SemiBold);
 
     auto* body = page->add<ScrollList>();
-    body->maxHeight = 1080 - 52 - 26 - 70;
+    body->maxHeight = 1080 - 56 - 28 - 70;
     body->align = Align::Stretch;
-    body->margin = 100;  // room for the note under a row
+    body->margin = 120;  // room for the line under a row and the group's note
     Node* columns = body->add<Node>();
     columns->axis = Axis::Row;
-    columns->padding = Insets{0, 0, 0, 40};
+    columns->padding = Insets{0, 8, 0, 60};
     columns->gap = 1920 - 2 * look::kSide - 2 * kColumn;
     auto column = [&] {
       Node* c = columns->add<Node>();
       c->axis = Axis::Column;
       c->width = kColumn;
-      c->gap = kRowGap;
+      c->gap = 40;
       c->align = Align::Stretch;
       return c;
     };
@@ -195,7 +175,7 @@ class SettingsScreen : public Screen {
     }
     if (confirmYtOut_ > 0) {
       confirmYtOut_ -= dt;
-      if (confirmYtOut_ <= 0 || !ytAccountButton_->focused) {
+      if (confirmYtOut_ <= 0 || !ytAccount_->focused) {
         confirmYtOut_ = 0;
         syncAccount();
       }
@@ -224,52 +204,29 @@ class SettingsScreen : public Screen {
  private:
   // ---------------------------------------------------------------- layout
 
-  // A section's title; the first in a column sits at the top.
-  Label* heading(Node* col, const char* text) {
-    auto* l = col->add<Label>(text, look::kRowTitle, FontWeight::SemiBold);
-    l->padding = Insets{0, col->children.size() > 1 ? 30.f : 0.f, 0, 2};
-    return l;
+  Group* group(Node* col, const char* heading, const std::string& note = {}) {
+    auto* g = col->add<Group>(kColumn, heading, note);
+    g->revealTarget = false;
+    return g;
   }
 
-  // A row: the label, then whatever the caller adds.
-  Node* row(Node* col, const std::string& label) {
-    Node* r = col->add<Node>();
-    r->axis = Axis::Row;
-    r->align = Align::Center;
-    r->gap = 12;
-    r->revealTarget = true;  // the page scrolls to the whole row
-    auto* l = r->add<Label>(label, look::kBody, FontWeight::Medium);
-    l->width = kLabelW;
+  // A row the page scrolls to whole when focus lands on it.
+  Row* row(Group* g, const std::string& title, Row::Kind kind = Row::Kind::Chevron, Icon icon = Icon::None) {
+    Row* r = g->addRow(title, kind, icon);
+    r->revealTarget = true;
     return r;
-  }
-
-  // A dim line under a row, lined up with its controls.
-  Label* note(Node* col, const std::string& text) {
-    auto* l = col->add<Label>(text, look::kSmall);
-    l->color = theme().textDim;
-    l->padding = Insets{kLabelW + 12, -8, 0, 0};
-    l->setWrap(kColumn - kLabelW - 12, 2);
-    return l;
-  }
-
-  ActionButton* choice(Node* r, Icon icon, const char* label, std::function<void()> fn) {
-    auto* b = r->add<ActionButton>(icon, label, ActionButton::Kind::Choice);
-    b->onActivate = std::move(fn);
-    return b;
   }
 
   // ---------------------------------------------------------------- sections
 
   void buildAppearance(Node* col) {
-    heading(col, "Appearance");
-    Node* r = row(col, "Accent");
-    accentName_ = r->add<Label>("", look::kBody);
-    accentName_->color = theme().textDim;
-    Node* grid = col->add<Node>();
+    Group* g = group(col, "Appearance");
+    accentRow_ = row(g, "Accent", Row::Kind::Info);
+    Node* grid = g->rows->add<Node>();
     grid->axis = Axis::Row;
     grid->gap = 14;
     grid->revealTarget = true;
-    grid->padding = Insets{-6, 0, 0, 6};  // the circles line up with the text, not their focus room
+    grid->padding = Insets{18, 0, 18, 14};
     for (auto& o : accentOptions()) {
       auto* s = grid->add<Swatch>(Color::hex(o.rgba));
       std::string id = o.id;
@@ -279,72 +236,47 @@ class SettingsScreen : public Screen {
   }
 
   void buildScreen(Node* col) {
-    heading(col, "Screen");
-    Node* r = row(col, "Placement");
-    follow_ = choice(r, Icon::Follow, "Follow", [this] { b_.host().setPlacement(Placement::Follow); });
-    lock_ = choice(r, Icon::Lock, "Lock", [this] { b_.host().setPlacement(Placement::Lock); });
-    pinned_ = choice(r, Icon::Pin, "Pinned", [this] { b_.host().setPlacement(Placement::Pinned); });
-    placementNote_ = note(col, "");
-
-    r = row(col, "Plane mode");
-    planeOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setPlaneMode(false); });
-    planeOn_ = choice(r, Icon::Plane, "On", [this] { b_.host().setPlaneMode(true); });
-    note(col, "Keeps the screen steady when tracking drifts in a car, train or plane.");
-
-    r = row(col, "Ray tilt");
-    tiltOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setRayTilt(false); });
-    tiltOn_ = choice(r, Icon::Up, "On", [this] { b_.host().setRayTilt(true); });
-    note(col, "Controller rays point 30 degrees higher, to aim from your lap. A bumper also turns it on or off.");
+    Group* g = group(col, "Screen");
+    placement_ = row(g, "Placement");
+    placement_->onActivate = [this] { openPlacement(); };
+    plane_ = row(g, "Plane mode", Row::Kind::Toggle);
+    plane_->setSubtitle("Keeps the screen steady when tracking drifts in a car, train or plane.");
+    plane_->onActivate = [this] { b_.host().setPlaneMode(!plane_->on()); };
+    tilt_ = row(g, "Ray tilt", Row::Kind::Toggle);
+    tilt_->setSubtitle("Controller rays point 30 degrees higher, to aim from your lap. A bumper also turns it on or off.");
+    tilt_->onActivate = [this] { b_.host().setRayTilt(!tilt_->on()); };
 
     // The environment by name from a list (the quick bar's picker shows
-    // pictures), passthrough over it, and dimming while a film plays.
-    r = row(col, "Environment");
-    env_ = r->add<ActionButton>(Icon::Landscape, "Void", ActionButton::Kind::Pill);
+    // pictures), dimming while a film plays, and passthrough over it.
+    g = group(col, "Surroundings");
+    env_ = row(g, "Environment");
     env_->onActivate = [this] { openEnvironments(); };
-    envDimOff_ = choice(r, Icon::None, "Steady", [this] { b_.host().setEnvironmentDim(false); });
-    envDimOn_ = choice(r, Icon::None, "Dim for films", [this] { b_.host().setEnvironmentDim(true); });
-    r = row(col, "Passthrough");
-    passOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setPassthrough(false); });
-    passOn_ = choice(r, Icon::Window, "On", [this] { b_.host().setPassthrough(true); });
-    note(col, "Shows the room around you through the headset's cameras, over the environment.");
+    envDim_ = row(g, "Dim during films", Row::Kind::Toggle);
+    envDim_->onActivate = [this] { b_.host().setEnvironmentDim(!envDim_->on()); };
+    pass_ = row(g, "Passthrough", Row::Kind::Toggle);
+    pass_->setSubtitle("Shows the room around you through the headset's cameras, over the environment.");
+    pass_->onActivate = [this] { b_.host().setPassthrough(!pass_->on()); };
   }
 
   // Downloads after the app closes (media/background.h): off, on, or on
-  // and keeping the headset awake on the charger until they are done. One
-  // row for both settings, so the page still fits.
+  // and keeping the headset awake on the charger until they are done.
   void buildDownloads(Node* col) {
-    heading(col, "Downloads");
-    Node* r = row(col, "After closing");
-    bgOff_ = choice(r, Icon::None, "Off", [this] {
-      b_.host().setBackgroundDownloads(false);
-      b_.host().setFinishOnCharger(false);
-    });
-    bgOn_ = choice(r, Icon::Download, "On", [this] {
-      b_.host().setBackgroundDownloads(true);
-      b_.host().setFinishOnCharger(false);
-    });
-    bgCharger_ = choice(r, Icon::None, "Finish on charger", [this] {
-      b_.host().setBackgroundDownloads(true);
-      b_.host().setFinishOnCharger(true);
-    });
+    Group* g = group(col, "Downloads");
+    afterClosing_ = row(g, "After closing");
+    afterClosing_->onActivate = [this] { openAfterClosing(); };
   }
 
   // AirPlay from an iPhone or iPad, through UxPlay (media/airplay.h).
   void buildAirplay(Node* col) {
-    heading(col, "AirPlay");
-    Node* r = row(col, "Screen mirroring");
-    airplayOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setAirplay(false); });
-    airplayOn_ = choice(r, Icon::None, "On", [this] { b_.host().setAirplay(true); });
-    airplayText_ = r->add<Label>("", look::kSmall);
-    airplayText_->color = theme().textDim;
-    airplayText_->grow = 1;
-    airplayText_->setWrap(kColumn - kLabelW - 300, 2);
-    note(col, "Mirror an iPhone or iPad from Control Center, Screen Mirroring, matinee. Apps with DRM show black.");
+    Group* g = group(col, "AirPlay",
+                    "Mirror an iPhone or iPad from Control Center, Screen Mirroring, matinee. Apps with DRM show black.");
+    airplay_ = row(g, "Screen mirroring", Row::Kind::Toggle);
+    airplay_->onActivate = [this] { b_.host().setAirplay(!airplay_->on()); };
     syncAirplay();
   }
 
   void syncAirplay() {
-    if (!airplayText_) return;
+    if (!airplay_) return;
     BrowserHost::AirplayStatus a = b_.host().airplayStatus();
     std::string t = !a.available ? "Needs the network"
                     : !a.allowed ? ""
@@ -353,38 +285,28 @@ class SettingsScreen : public Screen {
                     : a.running ? "Ready"
                     : a.error.empty() ? "Starting"
                                       : "Not running";
-    airplayText_->setText(t);
-    airplayOff_->setSelected(!a.allowed);
-    airplayOn_->setSelected(a.allowed);
+    airplay_->setSubtitle(t);
+    airplay_->setOn(a.allowed);
   }
 
   void buildServer(Node* col) {
-    heading(col, "Server");
-    auto server = [&](const char* name, StateLine*& state, Label*& address, ActionButton*& button,
-                      const char* buttonLabel, Icon icon) {
-      Node* r = row(col, name);
-      Node* text = r->add<Node>();
-      text->axis = Axis::Column;
-      text->grow = 1;
-      text->gap = 2;
-      state = text->add<StateLine>();
-      address = text->add<Label>("", look::kSmall);
-      address->color = theme().textDim;
-      address->setWrap(kColumn - kLabelW - 260, 1);
-      button = r->add<ActionButton>(icon, buttonLabel, ActionButton::Kind::Pill);
+    Group* g = group(col, "Server");
+    jellyfin_ = row(g, "Jellyfin");
+    jellyfin_->onActivate = [this] {
+      if (repo() && repo()->signedIn()) b_.openServer();
     };
-    server("Jellyfin", jfState_, jfAddress_, addresses_, "Addresses", Icon::Globe);
-    addresses_->onActivate = [this] { b_.openServer(); };
-    server("Seerr", seerrState_, seerrAddress_, link_, "Link", Icon::None);
-    link_->onActivate = [this] { b_.openLinkSeerr(); };
-
-    Node* r = row(col, "Account");
-    account_ = r->add<Label>("", look::kBody);
-    account_->color = theme().textDim;
-    account_->grow = 1;
-    account_->setWrap(kColumn - kLabelW - 260, 1);
+    seerr_ = row(g, "Seerr");
+    seerr_->onActivate = [this] {
+      media::Repository* r = repo();
+      if (!r || !r->signedIn()) return;
+      if (!r->requestsLinked() && !r->offline())
+        b_.openLinkSeerr();
+      else
+        b_.openServer();
+    };
+    account_ = row(g, "Account", Row::Kind::Info);
     // Signing out takes two presses: the first asks.
-    signOut_ = r->add<ActionButton>(Icon::None, "Sign out", ActionButton::Kind::Pill);
+    signOut_ = row(g, "Sign out", Row::Kind::Action);
     signOut_->onActivate = [this] {
       media::Repository* rp = repo();
       if (!rp || !rp->signedIn()) {
@@ -395,78 +317,51 @@ class SettingsScreen : public Screen {
         b_.host().signOut();
       } else {
         confirmOut_ = 4;
-        signOut_->setLabel("Sign out?");
+        signOut_->setTitle("Sign out? Press again");
       }
     };
 
     // "Play on" from the Jellyfin apps.
-    r = row(col, "Casting");
-    jfCastOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setJellyfinCasting(false); });
-    jfCastOn_ = choice(r, Icon::None, "Allow Jellyfin apps", [this] { b_.host().setJellyfinCasting(true); });
-    jfCastText_ = r->add<Label>("", look::kSmall);
-    jfCastText_->color = theme().textDim;
-    jfCastText_->grow = 1;
-    jfCastText_->setWrap(kColumn - kLabelW - 440, 1);
+    g = group(col, "Casting");
+    jfCast_ = row(g, "Play from Jellyfin apps", Row::Kind::Toggle);
+    jfCast_->onActivate = [this] { b_.host().setJellyfinCasting(!jfCast_->on()); };
   }
 
   void buildPlayback(Node* col) {
-    heading(col, "Playback");
-    auto* n = col->add<Label>("Default audio and subtitles for each library. A track picked in the player "
-                              "is kept for that show or movie.",
-                              look::kSmall);
-    n->color = theme().textDim;
-    n->setWrap(kColumn, 2);
-    n->padding = Insets{0, -6, 0, 0};
-    libRows_ = col->add<ScrollList>();
-    libRows_->align = Align::Stretch;
-    libRows_->gap = 10;
-    libRows_->maxHeight = 300;
+    libGroup_ = group(col, "Playback",
+                      "Default audio and subtitles for each library. A track picked in the player is kept for that "
+                      "show or movie.");
     loadLibraries();
   }
 
   // Where the source code is, and the licences of what the program
   // includes (the page behind Licences).
   void buildAbout(Node* col) {
-    heading(col, "About");
+    Group* g = group(col, "About",
+                     "matinee " MATINEE_VERSION " is free software under the MIT License. The headset build also "
+                     "includes FFmpeg and UxPlay under the GPL; Licences says where their source is.");
     std::string shown = MATINEE_SOURCE_URL;
     for (const char* scheme : {"https://", "http://"})
       if (shown.rfind(scheme, 0) == 0) shown = shown.substr(std::char_traits<char>::length(scheme));
-    Node* r = row(col, "Source code");
-    auto* src = r->add<ActionButton>(Icon::Globe, shown, ActionButton::Kind::Pill);
+    Row* src = row(g, "Source code");
+    src->setValue(shown);
     src->onActivate = [this] { b_.openLicences(); };
-    r = row(col, "Licences");
-    auto* lic = r->add<ActionButton>(Icon::None, "Show", ActionButton::Kind::Pill);
+    Row* lic = row(g, "Licences");
     lic->onActivate = [this] { b_.openLicences(); };
-    note(col, "matinee " MATINEE_VERSION " is free software under the MIT License. The headset build also "
-              "includes FFmpeg and UxPlay under the GPL; Licences says where their source is.");
   }
 
 #if MATINEE_YOUTUBE
   // The YouTube account (sign in or out), yt-dlp and Deno (versions,
   // Update), and the cookies fallback for videos that need an account.
   void buildYoutube(Node* col) {
-    heading(col, "YouTube");
-    Node* r = row(col, "Account");
-    ytAvatar_ = r->add<Image>();
-    ytAvatar_->width = ytAvatar_->height = 44;
-    ytAvatar_->radius = 22;
-    ytAvatar_->placeholder = Color::hex(0x2A2E35FF);
-    Node* who = r->add<Node>();
-    who->axis = Axis::Column;
-    who->grow = 1;
-    who->gap = 2;
-    ytAccount_ = who->add<Label>("", look::kBody);
-    ytAccount_->color = theme().textDim;
-    ytAccount_->setWrap(kColumn - kLabelW - 250, 2);
-    ytHandle_ = who->add<Label>("", look::kSmall);
-    ytHandle_->color = theme().textDim;
-    ytHandle_->setWrap(kColumn - kLabelW - 250, 1);
+    Group* g = group(col, "YouTube");
+    ytAccount_ = row(g, "Account", Row::Kind::Chevron);
     // Signing out takes two presses: the first asks.
-    ytAccountButton_ = r->add<ActionButton>(Icon::None, "Sign in", ActionButton::Kind::Pill);
-    ytAccountButton_->onActivate = [this] {
+    ytAccount_->onActivate = [this] {
       auto* y = yt::youtube(repo());
       if (!y || !y->auth()) return;
       if (!y->signedIn()) {
+        if (!y->online()) return;
         y->auth()->clearNotice();
         b_.openYoutubeSignIn();
         return;
@@ -478,24 +373,19 @@ class SettingsScreen : public Screen {
         syncAccount();
       } else {
         confirmYtOut_ = 4;
-        ytAccountButton_->setLabel("Sign out?");
+        ytAccount_->setValue("Sign out? Press again");
       }
     };
 
     // Casting from the phone's YouTube app.
-    r = row(col, "Phones");
-    castText_ = r->add<Label>("", look::kSmall);
-    castText_->color = theme().textDim;
-    castText_->grow = 1;
-    castText_->setWrap(kColumn - kLabelW - 330, 2);
-    castLink_ = r->add<ActionButton>(Icon::None, "Link with TV code", ActionButton::Kind::Pill);
+    castLink_ = row(g, "Link a phone");
+    castLink_->setValue("TV code");
     castLink_->onActivate = [this] { b_.openYoutubeLink(); };
-    r = row(col, "Casting");
-    castOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setCasting(false); });
-    castOn_ = choice(r, Icon::None, "Allow phones", [this] { b_.host().setCasting(true); });
-    r->add<Node>()->grow = 1;
+    cast_ = row(g, "Allow phones", Row::Kind::Toggle);
+    cast_->onActivate = [this] { b_.host().setCasting(!cast_->on()); };
     // Forgetting takes two presses: the first asks.
-    castForget_ = r->add<ActionButton>(Icon::None, "Forget phones", ActionButton::Kind::Pill);
+    castForget_ = row(g, "Forget phones", Row::Kind::Action);
+    castForget_->danger = true;
     castForget_->onActivate = [this] {
       if (confirmForget_ > 0) {
         confirmForget_ = 0;
@@ -503,26 +393,19 @@ class SettingsScreen : public Screen {
         syncCast();
       } else {
         confirmForget_ = 4;
-        castForget_->setLabel("Forget them?");
+        castForget_->setTitle("Forget them? Press again");
       }
     };
-    note(col, "Linked phones can send YouTube videos here and control them while matinee runs.");
 
-    r = row(col, "yt-dlp");
-    toolsText_ = r->add<Label>("", look::kSmall);
-    toolsText_->color = theme().textDim;
-    toolsText_->grow = 1;
-    toolsText_->setWrap(kColumn - kLabelW - 260, 2);
-    toolsUpdate_ = r->add<ActionButton>(Icon::Download, "Update", ActionButton::Kind::Pill);
-    toolsUpdate_->onActivate = [this] {
-      if (auto* t = b_.host().mediaTools()) t->update();
+    tools_ = row(g, "yt-dlp", Row::Kind::Chevron, Icon::None);
+    tools_->onActivate = [this] {
+      if (auto* t = b_.host().mediaTools(); t && t->networkAllowed() && !t->status().updating) t->update();
     };
 
-    r = row(col, "Blocked videos");
-    cookiesOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setYoutubeCookies(false); });
-    cookiesOn_ = choice(r, Icon::None, "Use Firefox cookies", [this] { b_.host().setYoutubeCookies(true); });
-    note(col, "Retries age-restricted or members-only videos with your Firefox sign-in. Heavy use can get that "
-              "account blocked.");
+    cookies_ = row(g, "Use Firefox cookies", Row::Kind::Toggle);
+    cookies_->setSubtitle("Retries age-restricted or members-only videos with your Firefox sign-in. Heavy use can "
+                          "get that account blocked.");
+    cookies_->onActivate = [this] { b_.host().setYoutubeCookies(!cookies_->on()); };
     syncTools();
     syncAccount();
     syncCast();
@@ -547,31 +430,27 @@ class SettingsScreen : public Screen {
     } else {
       t = c.error.empty() ? "Linked  \xC2\xB7  connecting" : "Linked  \xC2\xB7  " + c.error;
     }
-    castText_->setText(t);
-    castText_->color = c.linked && c.available ? theme().text : theme().textDim;
-    castText_->invalidate();
+    castLink_->setSubtitle(t + ". Linked phones can send YouTube videos here and control them.");
     castLink_->setVisible(c.available);
-    castOff_->setSelected(!c.allowed);
-    castOn_->setSelected(c.allowed);
+    cast_->setOn(c.allowed);
     castForget_->setVisible(c.linked);
-    if (confirmForget_ <= 0) castForget_->setLabel("Forget phones");
+    if (confirmForget_ <= 0) castForget_->setTitle("Forget phones");
     syncJellyfinCast();
     syncAirplay();
   }
 #endif
 
   void syncJellyfinCast() {
-    if (!jfCastText_) return;
+    if (!jfCast_) return;
     BrowserHost::JellyfinCast c = b_.host().jellyfinCast();
     std::string t = !c.available ? "Needs the network"
-                    : !c.allowed ? ""
+                    : !c.allowed ? "Lets the Jellyfin apps play things here (Play on)."
                     : !c.signedIn ? "Needs sign-in"
                     : c.connected ? "Ready"
                     : c.error.empty() ? "Connecting"
                                       : c.error;
-    jfCastText_->setText(t);
-    jfCastOff_->setSelected(!c.allowed);
-    jfCastOn_->setSelected(c.allowed);
+    jfCast_->setSubtitle(t);
+    jfCast_->setOn(c.allowed);
   }
 
 #if MATINEE_YOUTUBE
@@ -580,9 +459,9 @@ class SettingsScreen : public Screen {
     media::YoutubeAuth* auth = y ? y->auth() : nullptr;
     ytShown_ = y ? y->version() : 0;
     if (!auth) {
-      ytAccount_->setText("Not available in this build");
-      ytAccountButton_->setVisible(false);
-      ytAvatar_->setVisible(false);
+      ytAccount_->setTitle("Not available in this build");
+      ytAccount_->setValue("");
+      ytAccount_->enabled = false;
       return;
     }
     bool in = auth->signedIn();
@@ -590,25 +469,22 @@ class SettingsScreen : public Screen {
     std::string text = !in              ? (auth->notice().empty() ? "Not signed in" : auth->notice())
                        : a.name.empty() ? "Signed in"
                                         : a.name;
-    ytAccount_->setText(text);
-    ytHandle_->setText(in ? a.handle : std::string());
-    ytHandle_->setVisible(in && !a.handle.empty());
-    ytAccount_->color = in ? theme().text : theme().textDim;
-    ytAccount_->invalidate();
-    ytAvatar_->setVisible(in);
+    ytAccount_->setTitle(text);
+    ytAccount_->setSubtitle(in ? a.handle : std::string());
     media::Repository* rp = repo();
     if (in && rp && !a.photo.empty())
-      ytAvatar_->setRequest(rp->image({"web", media::ImageKind::Primary, a.photo, 0}, look::bucketWidth(44)));
-    if (confirmYtOut_ <= 0) ytAccountButton_->setLabel(in ? "Sign out" : "Sign in");
+      ytAccount_->setImage(rp->image({"web", media::ImageKind::Primary, a.photo, 0}, look::bucketWidth(48)));
+    else
+      ytAccount_->clearImage();
     // Signing in needs the network.
-    ytAccountButton_->setVisible(in || y->online());
+    if (confirmYtOut_ <= 0) ytAccount_->setValue(in ? "Sign out" : y->online() ? "Sign in" : "");
   }
 
   void syncTools() {
     media::MediaTools* t = b_.host().mediaTools();
     if (!t) {
-      toolsText_->setText("Not available in this build");
-      toolsUpdate_->setVisible(false);
+      tools_->setSubtitle("Not available in this build");
+      tools_->setValue("");
       return;
     }
     toolsShown_ = t->version();
@@ -621,9 +497,8 @@ class SettingsScreen : public Screen {
       s += st.denoUsable ? "  \xC2\xB7  Deno " + st.deno.version : "  \xC2\xB7  no Deno (YouTube needs it)";
       if (!st.message.empty()) s += "  \xC2\xB7  " + st.message;
     }
-    toolsText_->setText(s);
-    toolsUpdate_->setLabel(st.ytdlp.found() ? "Update" : "Get yt-dlp");
-    toolsUpdate_->setVisible(t->networkAllowed() && !st.updating);
+    tools_->setSubtitle(s);
+    tools_->setValue(!t->networkAllowed() || st.updating ? "" : st.ytdlp.found() ? "Update" : "Get yt-dlp");
   }
 #endif
 
@@ -633,74 +508,50 @@ class SettingsScreen : public Screen {
     BrowserHost::Prefs p = b_.host().prefs();
     for (auto& s : swatches_) {
       s.node->setSelected(s.id == p.accent);
-      if (s.id == p.accent) accentName_->setText(s.name);
+      if (s.id == p.accent) accentRow_->setValue(s.name);
     }
     // Outside plane mode Follow does nothing: the screen is locked.
     Placement shown = p.placement == Placement::Follow && !p.plane ? Placement::Lock : p.placement;
-    follow_->setSelected(shown == Placement::Follow);
-    lock_->setSelected(shown == Placement::Lock);
-    pinned_->setSelected(shown == Placement::Pinned);
-    if (follow_->enabled != p.plane) {
-      follow_->enabled = p.plane;
-      follow_->invalidate();
-    }
-    placementNote_->setText(placementNote(p.placement, p.plane));
-    // Down from any circle lands on the placement in use, and Up from the
-    // placement row on the current accent: the rows do not line up.
-    ActionButton* current = shown == Placement::Follow ? follow_ : shown == Placement::Lock ? lock_ : pinned_;
-    Swatch* chosen = nullptr;
-    for (auto& s : swatches_) {
-      s.node->navNext[int(Dir::Down)] = current;
-      if (s.id == p.accent) chosen = s.node;
-    }
-    for (ActionButton* b : {follow_, lock_, pinned_}) b->navNext[int(Dir::Up)] = chosen;
-    planeOff_->setSelected(!p.plane);
-    planeOn_->setSelected(p.plane);
-    tiltOff_->setSelected(!p.rayTilt);
-    tiltOn_->setSelected(p.rayTilt);
+    placementShown_ = shown;
+    placement_->setValue(shown == Placement::Follow ? "Follow" : shown == Placement::Lock ? "Lock" : "Pinned");
+    placement_->setSubtitle(placementNote(p.placement, p.plane));
+    planeOn_ = p.plane;
+    plane_->setOn(p.plane);
+    tilt_->setOn(p.rayTilt);
     std::string envName = "Void";
     for (auto& [id, name] : p.environments)
       if (id == p.environment) envName = name;
-    env_->setLabel(envName);
-    envDimOff_->setSelected(!p.environmentDim);
-    envDimOn_->setSelected(p.environmentDim);
-    passOff_->setSelected(!p.passthrough || !p.passthroughAvailable);
-    passOn_->setSelected(p.passthrough && p.passthroughAvailable);
-    bgOff_->setSelected(!p.backgroundDownloads);
-    bgOn_->setSelected(p.backgroundDownloads && !p.finishOnCharger);
-    bgCharger_->setSelected(p.backgroundDownloads && p.finishOnCharger);
-#if MATINEE_YOUTUBE
-    cookiesOff_->setSelected(!p.youtubeCookies);
-    cookiesOn_->setSelected(p.youtubeCookies);
-#endif
-    if (passOn_->enabled != p.passthroughAvailable) {
-      passOn_->enabled = p.passthroughAvailable;
-      passOn_->invalidate();
+    env_->setValue(envName);
+    envDim_->setOn(p.environmentDim);
+    pass_->setOn(p.passthrough && p.passthroughAvailable);
+    if (pass_->enabled != p.passthroughAvailable) {
+      pass_->enabled = p.passthroughAvailable;
+      pass_->invalidate();
     }
+    afterClosing_->setValue(!p.backgroundDownloads ? "Off" : p.finishOnCharger ? "Finish on charger" : "On");
+    afterIndex_ = !p.backgroundDownloads ? 0 : p.finishOnCharger ? 2 : 1;
+#if MATINEE_YOUTUBE
+    cookies_->setOn(p.youtubeCookies);
+#endif
   }
 
-  void setState(StateLine* s, Label* address, bool linked, bool onLocal, bool online, const std::string& main,
-                const std::string& local) {
-    s->accentColor = false;
-    s->color = theme().text;
+  void setState(Row* r, bool linked, bool onLocal, bool online, const std::string& main, const std::string& local) {
+    r->valueAccent = false;
     if (!linked) {
-      s->icon = Icon::None;
-      s->setText("Not linked");
-      s->color = theme().textDim;
-      address->setText("");
+      r->valueIcon = Icon::None;
+      r->setValue("Not linked");
+      r->setSubtitle("");
     } else if (!online) {
-      s->icon = Icon::Plane;
-      s->setText("Offline");
-      s->color = theme().textDim;
-      address->setText(main);
+      r->valueIcon = Icon::Plane;
+      r->setValue("Offline");
+      r->setSubtitle(main);
     } else {
-      s->icon = onLocal ? Icon::Home : Icon::Globe;
-      s->setText(onLocal ? "Local" : "Public");
-      s->accentColor = onLocal;
-      address->setText(onLocal ? local : main);
+      r->valueIcon = onLocal ? Icon::Home : Icon::Globe;
+      r->setValue(onLocal ? "Local" : "Public");
+      r->valueAccent = onLocal;
+      r->setSubtitle(onLocal ? local : main);
     }
-    address->setVisible(!address->text().empty());
-    s->invalidateLayout();
+    r->invalidate();
   }
 
   void syncServer() {
@@ -709,15 +560,15 @@ class SettingsScreen : public Screen {
     bool in = r && r->signedIn();
     linkedShown_ = r && r->requestsLinked();
     signedInShown_ = in;
-    setState(jfState_, jfAddress_, in, a.jellyfinOnLocal, a.online, a.jellyfin, a.jellyfinLocal);
-    if (!in) jfState_->setText("Not signed in");
-    addresses_->setVisible(in);
-    setState(seerrState_, seerrAddress_, a.seerrLinked, a.seerrOnLocal, a.online, a.seerr, a.seerrLocal);
+    setState(jellyfin_, in, a.jellyfinOnLocal, a.online, a.jellyfin, a.jellyfinLocal);
+    if (!in) jellyfin_->setValue("Not signed in");
+    setState(seerr_, a.seerrLinked, a.seerrOnLocal, a.online, a.seerr, a.seerrLocal);
     // Linking needs a Jellyfin session and the network.
-    link_->setVisible(in && !a.seerrLinked && r && !r->offline());
+    if (!a.seerrLinked) seerr_->setValue(in && r && !r->offline() ? "Link" : "Not linked");
     const media::Session* s = b_.host().jellyfinSession();
-    account_->setText(in && s && !s->userName.empty() ? s->userName : in ? "Signed in" : "Downloads only");
-    if (confirmOut_ <= 0) signOut_->setLabel(in ? "Sign out" : "Sign in");
+    account_->setValue(in && s && !s->userName.empty() ? s->userName : in ? "Signed in" : "Downloads only");
+    signOut_->danger = in;
+    if (confirmOut_ <= 0) signOut_->setTitle(in ? "Sign out" : "Sign in");
   }
 
   void loadLibraries() {
@@ -738,25 +589,22 @@ class SettingsScreen : public Screen {
   }
 
   void buildLibraryRows(const std::vector<media::Item>& libs) {
-    b_.focus().forgetWithin(libRows_);
-    libRows_->clearChildren();
+    Node* rows = libGroup_->rows;
+    b_.focus().forgetWithin(rows);
+    rows->clearChildren();
     libs_.clear();
     libs_.reserve(libs.size());
     for (auto& lib : libs) {
       LibRow lr;
       lr.id = lib.id;
       lr.tracks = repo()->trackPrefs(media::libraryScope(lib.id));
-      Node* r = row(libRows_, lib.name);
-      lr.audio = r->add<ActionButton>(Icon::Audio, "", ActionButton::Kind::Pill);
-      lr.subs = r->add<ActionButton>(Icon::Subtitles, "", ActionButton::Kind::Pill);
+      lr.audio = row(libGroup_, lib.name + " audio", Row::Kind::Chevron, Icon::Audio);
+      lr.subs = row(libGroup_, lib.name + " subtitles", Row::Kind::Chevron, Icon::Subtitles);
       libs_.push_back(lr);
     }
-    if (libs.empty()) {
-      auto* l = libRows_->add<Label>(repo() && repo()->offline() ? "Libraries show here when online."
-                                                                 : "No libraries yet.",
-                                     look::kBody);
-      l->color = theme().textDim;
-    }
+    if (libs.empty())
+      row(libGroup_, repo() && repo()->offline() ? "Libraries show here when online." : "No libraries yet.",
+          Row::Kind::Info);
     for (size_t i = 0; i < libs_.size(); ++i) {
       libs_[i].audio->onActivate = [this, i] { openLanguages(i, true); };
       libs_[i].subs->onActivate = [this, i] { openLanguages(i, false); };
@@ -770,8 +618,33 @@ class SettingsScreen : public Screen {
 
   void syncLibrary(size_t i) {
     LibRow& lr = libs_[i];
-    lr.audio->setLabel("Audio: " + audioLabel(lr.tracks));
-    lr.subs->setLabel("Subtitles: " + subtitleLabel(lr.tracks));
+    lr.audio->setValue(audioLabel(lr.tracks));
+    lr.subs->setValue(subtitleLabel(lr.tracks));
+  }
+
+  // Follow, Lock or Pinned, each with what it does.
+  void openPlacement() {
+    LanguageChoice c;
+    c.options = {"Follow", "Lock", "Pinned"};
+    c.details = {planeOn_ ? "Comes back in front after the vehicle turns" : "Plane mode only",
+                 "Stays where you put it until you recenter", "Glides back into view when you turn away"};
+    c.selected = placementShown_ == Placement::Follow ? 0 : placementShown_ == Placement::Lock ? 1 : 2;
+    openPopup("Placement", c, placement_, [this](int pick) {
+      if (pick == 0 && !planeOn_) return;
+      b_.host().setPlacement(pick == 0 ? Placement::Follow : pick == 1 ? Placement::Lock : Placement::Pinned);
+    });
+  }
+
+  void openAfterClosing() {
+    LanguageChoice c;
+    c.options = {"Off", "On", "Finish on charger"};
+    c.details = {"Downloads stop when matinee closes", "Downloads carry on after matinee closes",
+                 "Also keeps the headset awake on the charger until they finish"};
+    c.selected = afterIndex_;
+    openPopup("After closing", c, afterClosing_, [this](int pick) {
+      b_.host().setBackgroundDownloads(pick > 0);
+      b_.host().setFinishOnCharger(pick == 2);
+    });
   }
 
   // The environments by name, the current one selected.
@@ -792,7 +665,7 @@ class SettingsScreen : public Screen {
   void openLanguages(size_t i, bool audio) {
     if (i >= libs_.size()) return;
     LibRow& lr = libs_[i];
-    ActionButton* anchor = audio ? lr.audio : lr.subs;
+    Row* anchor = audio ? lr.audio : lr.subs;
     LanguageChoice c = audio ? audioChoice(lr.langs, lr.tracks) : subtitleChoice(lr.langs, lr.tracks);
     openPopup(audio ? "Audio" : "Subtitles", c, anchor, [this, i, audio, c](int pick) {
       if (i >= libs_.size()) return;
@@ -810,10 +683,12 @@ class SettingsScreen : public Screen {
     scrim->width = 1920;
     scrim->height = 1080;
     scrim->axis = Axis::Stack;
-    float x = anchor->frame.x, y = anchor->frame.bottom() + 14;
-    // Low on the page: open upward far enough to show the list.
-    if (y > 1080 - 520) y = std::max(60.f, anchor->frame.y - 14 - 520);
-    scrim->padding = Insets{std::min(x, 1920.f - 580), y, 0, 0};
+    // Under the row's right end, where its value is; low on the page it
+    // opens upward far enough to show the list.
+    float x = anchor->frame.right() - 580, y = anchor->frame.bottom() + 10;
+    float h = std::min(640.f, 110.f + 84.f * float(c.options.size()));
+    if (y > 1080 - h - 20) y = std::max(60.f, anchor->frame.y - 10 - h);
+    scrim->padding = Insets{std::clamp(x, 40.f, 1920.f - 620), y, 0, 0};
     // Picking destroys the popup that runs the callback: finish next frame.
     popup_ = scrim->add<Popup>(title, c.options, c.selected, [this, onPick](int i) {
       std::weak_ptr<bool> alive = alive_;
@@ -846,43 +721,33 @@ class SettingsScreen : public Screen {
     std::string id;
     media::TrackPrefs tracks;
     media::LibraryLanguages langs;
-    ActionButton *audio = nullptr, *subs = nullptr;
+    Row *audio = nullptr, *subs = nullptr;
   };
 
   std::vector<SwatchRef> swatches_;
-  Label* accentName_ = nullptr;
-  ActionButton *follow_ = nullptr, *lock_ = nullptr, *pinned_ = nullptr;
-  ActionButton *planeOff_ = nullptr, *planeOn_ = nullptr;
-  ActionButton *tiltOff_ = nullptr, *tiltOn_ = nullptr;
-  ActionButton *env_ = nullptr, *envDimOff_ = nullptr, *envDimOn_ = nullptr;
-  ActionButton *passOff_ = nullptr, *passOn_ = nullptr;
-  ActionButton *bgOff_ = nullptr, *bgOn_ = nullptr, *bgCharger_ = nullptr;
-  Label* placementNote_ = nullptr;
-  StateLine *jfState_ = nullptr, *seerrState_ = nullptr;
-  Label *jfAddress_ = nullptr, *seerrAddress_ = nullptr, *account_ = nullptr;
-  ActionButton *addresses_ = nullptr, *link_ = nullptr, *signOut_ = nullptr;
-  ScrollList* libRows_ = nullptr;
+  Row* accentRow_ = nullptr;
+  Row *placement_ = nullptr, *plane_ = nullptr, *tilt_ = nullptr;
+  Placement placementShown_ = Placement::Lock;
+  bool planeOn_ = false;
+  Row *env_ = nullptr, *envDim_ = nullptr, *pass_ = nullptr;
+  Row* afterClosing_ = nullptr;
+  int afterIndex_ = 0;
+  Row *jellyfin_ = nullptr, *seerr_ = nullptr, *account_ = nullptr, *signOut_ = nullptr;
+  Row* jfCast_ = nullptr;
+  Row* airplay_ = nullptr;
+  Group* libGroup_ = nullptr;
   std::vector<LibRow> libs_;
   std::string libKey_;
   Node *popupScrim_ = nullptr, *popupAnchor_ = nullptr;
   Popup* popup_ = nullptr;
   uint64_t prefsShown_ = 0, addressesShown_ = 0;
   uint64_t toolsShown_ = 0;
-  Label* toolsText_ = nullptr;
-  ActionButton* toolsUpdate_ = nullptr;
   bool linkedShown_ = false, signedInShown_ = false;
   float confirmOut_ = 0;
-  Image* ytAvatar_ = nullptr;
-  Label *ytAccount_ = nullptr, *ytHandle_ = nullptr;
-  ActionButton *ytAccountButton_ = nullptr, *cookiesOff_ = nullptr, *cookiesOn_ = nullptr;
+  Row *ytAccount_ = nullptr, *castLink_ = nullptr, *cast_ = nullptr, *castForget_ = nullptr, *tools_ = nullptr,
+      *cookies_ = nullptr;
   uint64_t ytShown_ = 0;
   float confirmYtOut_ = 0;
-  Label* jfCastText_ = nullptr;
-  ActionButton *jfCastOff_ = nullptr, *jfCastOn_ = nullptr;
-  Label* castText_ = nullptr;
-  Label* airplayText_ = nullptr;
-  ActionButton *airplayOff_ = nullptr, *airplayOn_ = nullptr;
-  ActionButton *castLink_ = nullptr, *castOff_ = nullptr, *castOn_ = nullptr, *castForget_ = nullptr;
   uint64_t castShown_ = 0;
   float confirmForget_ = 0;
 };
