@@ -73,4 +73,7 @@ class ChildProcess {
   std::string partial_;
 };
 
+// `name` in the colon separated `path` list if it is there and executable.
+std::string findOnPath(const std::string& name, const std::string& path);
+
 }  // namespace mt

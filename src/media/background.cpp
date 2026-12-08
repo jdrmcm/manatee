@@ -26,7 +26,9 @@
 #include "core/tasks.h"
 #include "media/cache_store.h"
 #include "media/library_repository.h"
+#if MATINEE_YOUTUBE
 #include "media/media_tools.h"
+#endif
 #include "media/offline_store.h"
 #include "media/session.h"
 #include "media/volumes.h"
@@ -72,7 +74,7 @@ bool waitSignal(int sigFd, int ms) {
 
 bool onPath(const std::string& name) {
   const char* path = std::getenv("PATH");
-  return !tools::findOnPath(name, path ? path : "/usr/bin:/bin").empty();
+  return !findOnPath(name, path ? path : "/usr/bin:/bin").empty();
 }
 
 }  // namespace
@@ -512,14 +514,18 @@ int runService(const LaunchOptions& o) {
     store.open(dir + "/meta.db");
     SystemVolumes volumeSource;
     VolumeList volumes(&volumeSource, d.data + "/downloads");
+#if MATINEE_YOUTUBE
     MediaTools tools(d.data + "/tools", &transport, true);
     tools.refresh();
     tools.waitIdle(15000);
+#endif
 
     LibraryRepository::Options ro;
     ro.session = loadAnySession(d, o.devSession);
     ro.networkAllowed = true;
+#if MATINEE_YOUTUBE
     ro.tools = &tools;
+#endif
     ro.artDir = dir + "/offline-art";
     ro.folderPrefix = fs::path(dir).filename().string();
     ro.volume = cfg.getString("downloads.volume", VolumeList::kInternal);

@@ -26,6 +26,10 @@ using nlohmann::json;
 namespace {
 
 constexpr int kProbeConnectMs = 2000, kProbeTotalMs = 3000;
+#if !MATINEE_YOUTUBE
+// This build plays media files and playlists by address, not web pages.
+constexpr const char* kNoPages = "Only links to a media file or an HLS or DASH playlist work here";
+#endif
 constexpr int kHomeWaitMs = 400;     // first home answer waits this long for the server check
 constexpr int kWatchSeconds = 20;    // offline: look for the server this often
 
@@ -103,11 +107,12 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
                                                  opts_.folderPrefix);
   if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
   offlineRepo_ = std::make_unique<OfflineRepository>(downloads_.get(), states_.get(), main_);
+  downloads_->setWebAllowed(opts_.networkAllowed);
+#if MATINEE_YOUTUBE
   if (opts_.tools) {
     ytdlp_ = std::make_unique<YtdlpSource>(opts_.tools);
     downloads_->setWebSource(ytdlp_.get());
   }
-  downloads_->setWebAllowed(opts_.networkAllowed);
   YoutubeRepository::Hooks hooks;
   hooks.downloads = [this] { return downloads_->entries(); };
   hooks.overlay = [this](Item& it) { states_->apply(it, false); };
@@ -121,6 +126,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
                                   const std::shared_ptr<std::atomic<bool>>& cancel) {
     if (isYoutubeId(item.id)) youtube_->saveComments(youtubeIdOf(item.id), dir, cancel);
   });
+#endif
   if (opts_.session.valid()) {
     jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
     online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
@@ -150,10 +156,12 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
 }
 
 LibraryRepository::~LibraryRepository() {
+#if MATINEE_YOUTUBE
   youtube_->stop();
   downloads_->setWebExtras(nullptr);
   youtube_.reset();
   downloads_->setWebSource(nullptr);
+#endif
   seerrKeeper_.reset();
   jfKeeper_.reset();
   seerr_.reset();
@@ -781,8 +789,10 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
     if (!offline_ && online_) local.item.user = item.user;
     local.playSessionId = randomHex(32);
     finishPlayable(local, false);
+#if MATINEE_YOUTUBE
     // YouTube videos played here make the YouTube tab's Watched row.
     if (isYoutubeId(item.id) && youtube_) youtube_->remember(local.item);
+#endif
     Result<Playable> r;
     r.ok = true;
     r.value = std::move(local);
@@ -798,9 +808,13 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
 }
 
 void LibraryRepository::forgetResolve(const std::string& id) {
+#if MATINEE_YOUTUBE
   std::lock_guard<std::mutex> lock(webMu_);
   webCache_.erase(id);
+#endif
 }
+
+#if MATINEE_YOUTUBE
 
 bool LibraryRepository::cachedWeb(const std::string& id, WebVideo& out) {
   std::lock_guard<std::mutex> lock(webMu_);
@@ -836,10 +850,16 @@ void LibraryRepository::waitStreamReady(const WebVideo& v) {
   LOGW("yt-dlp: the stream still refuses after %lld ms", (long long)(steadyMs() - t0));
 }
 
+#endif  // MATINEE_YOUTUBE
+
 void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
   bool direct = item.id.rfind("web:url:", 0) == 0;
+#if MATINEE_YOUTUBE
   if (!direct && !ytdlp_) return fail(cb, "yt-dlp is not installed");
+#else
+  if (!direct) return fail(cb, kNoPages);
+#endif
   std::weak_ptr<bool> alive = alive_;
   bg_.post([this, alive, item, direct, cb] {
     Result<Playable> r;
@@ -848,7 +868,9 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
     if (direct) {
       p.url = item.webUrl;
       r.ok = !p.url.empty();
-    } else {
+    }
+#if MATINEE_YOUTUBE
+    else {
       WebVideo v;
       std::string error;
       bool cached = cachedWeb(item.id, v);
@@ -884,6 +906,7 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
         r.error = error;
       }
     }
+#endif
     p.playSessionId = randomHex(32);
     main_->post([this, alive, cb, r]() mutable {
       auto a = alive.lock();
@@ -922,6 +945,7 @@ void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
     });
     return;
   }
+#if MATINEE_YOUTUBE
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
   if (!ytdlp_ || !opts_.tools->ready()) return fail(cb, "yt-dlp is not installed");
   std::weak_ptr<bool> alive = alive_;
@@ -942,9 +966,15 @@ void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
       cb(r);
     });
   });
+#else
+  fail(cb, kNoPages);
+#endif
 }
 
 void LibraryRepository::videoQualities(const Item& item, Callback<std::vector<VideoQuality>> cb) {
+#if !MATINEE_YOUTUBE
+  return fail(cb, "No sizes for this address");
+#else
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
   if (!ytdlp_ || !opts_.tools->ready()) return fail(cb, "yt-dlp is not installed");
   if (item.webUrl.empty() || item.id.rfind("web:url:", 0) == 0) return fail(cb, "No sizes for this address");
@@ -962,6 +992,7 @@ void LibraryRepository::videoQualities(const Item& item, Callback<std::vector<Vi
       if (auto a = alive.lock(); a && *a) cb(r);
     });
   });
+#endif
 }
 
 bool LibraryRepository::hasLibraryDownloads() const {
@@ -1043,8 +1074,10 @@ uint64_t LibraryRepository::userDataVersion() const {
 bool LibraryRepository::reachable() const { return !offline_ && online_ && online_->reachable(); }
 
 bool LibraryRepository::busy() const {
-  return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || (youtube_ && youtube_->busy()) ||
-         !bg_.idle();
+#if MATINEE_YOUTUBE
+  if (youtube_ && youtube_->busy()) return true;
+#endif
+  return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || !bg_.idle();
 }
 
 void LibraryRepository::flush(int ms) {

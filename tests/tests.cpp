@@ -44,19 +44,22 @@
 #include "core/tasks.h"
 #include "core/process.h"
 #include "media/jellyfin_api.h"
-#include "media/media_tools.h"
 #include "media/media_url.h"
+#if MATINEE_YOUTUBE
+#include "media/media_tools.h"
 #include "media/ytdlp.h"
 #include "media/innertube.h"
 #include "media/youtube_repository.h"
 #include "media/youtube_auth.h"
 #include "media/lounge.h"
+#endif
 #include "media/jellyfin_remote.h"
 #include "media/airplay.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
+#include "media/library_repository.h"
 #include "media/offline_store.h"
 #include "media/seerr_api.h"
 #include "media/server_address.h"
@@ -64,7 +67,9 @@
 #include "media/sync.h"
 #include "media/tracks.h"
 #include "browse/browser.h"
+#if MATINEE_YOUTUBE
 #include "browse/youtube_comments.h"
+#endif
 #include "net/http.h"
 #include "media/volumes.h"
 #include "scene/screen.h"
@@ -1294,6 +1299,7 @@ static void testServerAddresses() {
 
 // ---------------------------------------------------------------- web media
 
+#if MATINEE_YOUTUBE
 // A one-file zip, deflated, for the Deno unpacker.
 static std::string makeZip(const std::string& name, const std::string& data) {
   std::string comp(compressBound(uLong(data.size())) + 64, '\0');
@@ -1322,11 +1328,13 @@ static std::string makeZip(const std::string& name, const std::string& data) {
   u32(z, 0x06054b50), u16(z, 0), u16(z, 0), u16(z, 1), u16(z, 1), u32(z, cdSize), u32(z, cd), u16(z, 0);
   return z;
 }
+#endif
 
 static void testWebMedia() {
   using namespace media;
   // Addresses.
   MediaUrl u = classifyUrl("  https://www.youtube.com/watch?v=jNQXAC9IVRw&t=10s ");
+#if MATINEE_YOUTUBE
   CHECK(u.kind == UrlKind::Page && u.youtubeId == "jNQXAC9IVRw" && u.url.find(' ') == std::string::npos);
   CHECK(classifyUrl("youtu.be/jNQXAC9IVRw?si=abc").youtubeId == "jNQXAC9IVRw");
   CHECK(classifyUrl("youtu.be/jNQXAC9IVRw").url == "https://youtu.be/jNQXAC9IVRw");
@@ -1334,6 +1342,11 @@ static void testWebMedia() {
   CHECK(classifyUrl("https://music.youtube.com/watch?list=x&v=bbbbbbbbbbb").youtubeId == "bbbbbbbbbbb");
   CHECK(classifyUrl("https://www.youtube.com/@somechannel").youtubeId.empty());
   CHECK(classifyUrl("https://www.youtube.com/watch?v=short").youtubeId.empty());
+#else
+  // Without YouTube a YouTube address is just a page, which this build
+  // does not open.
+  CHECK(u.kind == UrlKind::Page && u.youtubeId.empty() && u.url.find(' ') == std::string::npos);
+#endif
   MediaUrl f = classifyUrl("http://192.168.1.5:8000/films/Clip.MKV?token=1");
   CHECK(f.kind == UrlKind::File && f.ext == "mkv");
   CHECK(classifyUrl("https://cdn.example.com/live/index.m3u8").kind == UrlKind::Manifest);
@@ -1341,12 +1354,15 @@ static void testWebMedia() {
   CHECK(!classifyUrl("").valid() && !classifyUrl("hello").valid() && !classifyUrl("ftp://x.org/a.mp4").valid());
   CHECK(!classifyUrl("https://exa mple.com/a").valid() && !classifyUrl("file:///etc/passwd").valid());
   // Ids.
+#if MATINEE_YOUTUBE
   CHECK(webItemId("Youtube", "jNQXAC9IVRw") == "yt:jNQXAC9IVRw" && webItemId("Vimeo", "7") == "web:vimeo:7");
+#endif
   std::string d1 = directItemId("https://a.example/x.mp4");
   CHECK(d1 == directItemId("https://a.example/x.mp4") && d1 != directItemId("https://a.example/y.mp4"));
   CHECK(d1.rfind("web:url:", 0) == 0 && d1.size() == 24);
   CHECK(isWebId("yt:x") && isWebId(d1) && !isWebId("0a1b2c") && !isWebId("tmdb:movie:1"));
 
+#if MATINEE_YOUTUBE
   // Versions and sums.
   CHECK(tools::parseYtdlpVersion("2026.12.06\n") == "2026.12.06");
   CHECK(tools::parseYtdlpVersion("Traceback (most recent call last):").empty());
@@ -1373,6 +1389,7 @@ static void testWebMedia() {
   std::string zip = makeZip("deno", payload), out;
   CHECK(tools::unzipFile(zip, "deno", out) && out == payload);
   CHECK(!tools::unzipFile(zip, "other", out) && !tools::unzipFile("not a zip", "deno", out));
+#endif
   {
     std::string dir = tempDir("matinee-test-path");
     std::string bin = dir + "/b/yt-dlp";
@@ -1380,11 +1397,12 @@ static void testWebMedia() {
     std::ofstream(bin) << "#!/bin/sh\n";
     ::chmod(bin.c_str(), 0755);
     std::ofstream(dir + "/yt-dlp") << "not executable";
-    CHECK(tools::findOnPath("yt-dlp", dir + ":" + dir + "/b") == bin);
-    CHECK(tools::findOnPath("yt-dlp", dir).empty());
+    CHECK(findOnPath("yt-dlp", dir + ":" + dir + "/b") == bin);
+    CHECK(findOnPath("yt-dlp", dir).empty());
     std::filesystem::remove_all(dir);
   }
 
+#if MATINEE_YOUTUBE
   // yt-dlp command lines: argument vectors, the address after "--".
   std::vector<std::string> base = {"/data/tools/yt-dlp", "--ignore-config"};
   auto args = ytdlp::resolveArgs(base, "https://youtu.be/jNQXAC9IVRw", 720);
@@ -1436,6 +1454,7 @@ static void testWebMedia() {
   CHECK(!ytdlp::retryable("ERROR: [youtube] x: Sign in to confirm your age.", msg));
   CHECK(ytdlp::retryable("ERROR: [youtube] x: Sign in to confirm you're not a bot.", msg));
   CHECK(ytdlp::retryable("ERROR: unable to download video data: <urlopen error timed out>", msg));
+#endif
 
   // The subprocess runner: arguments are not run through a shell.
   ProcessResult pr = runProcess({"/bin/sh", "-c", "echo \"$0\"; echo oops >&2; exit 3", "a b;$(x)"});
@@ -1506,6 +1525,52 @@ static void testWebStore() {
 }
 
 // A media file by its address downloads with no Jellyfin server.
+// Paste media URL: a media file or a playlist becomes an item at once.
+// Without YouTube (the Steam build) a page address is refused with a
+// plain reason, since nothing could read it.
+static void testLookupUrl() {
+  using namespace media;
+  std::string dir = tempDir("matinee-test-lookup");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  net::BlockedTransport t;
+  {
+    LibraryRepository::Options o;
+    o.artDir = dir + "/art";
+    o.folderPrefix = "k";
+    LibraryRepository repo(o, &store, &t, &main, &vols);
+    auto look = [&](const std::string& url) {
+      Result<Item> got;
+      bool answered = false;
+      repo.lookupUrl(url, [&](const Result<Item>& r) {
+        got = r;
+        answered = true;
+      });
+      for (int i = 0; i < 500 && !answered; ++i) {
+        main.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      CHECK(answered);
+      return got;
+    };
+    Result<Item> file = look("files.example/films/Clip.mkv");
+    CHECK(file.ok && file.value.id == directItemId("https://files.example/films/Clip.mkv") &&
+          file.value.name == "Clip.mkv" && file.value.kind == ItemKind::Video);
+    Result<Item> hls = look("https://cdn.example/live/index.m3u8?t=1");
+    CHECK(hls.ok && hls.value.webUrl == "https://cdn.example/live/index.m3u8?t=1");
+    CHECK(!look("not an address").ok);
+#if !MATINEE_YOUTUBE
+    Result<Item> page = look("https://www.youtube.com/watch?v=jNQXAC9IVRw");
+    CHECK(!page.ok && page.error.find("media file") != std::string::npos);
+#endif
+  }
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
 static void testDirectDownload() {
   using namespace media;
   std::string dir = tempDir("matinee-test-direct");
@@ -1844,6 +1909,7 @@ static std::string fixture(const char* name) {
   return readFile(std::string(MATINEE_TEST_DATA) + "/innertube/" + name);
 }
 
+#if MATINEE_YOUTUBE
 // InnerTube answers, trimmed from real ones (December 2026): search with a
 // channel card and a shorts shelf, a video page, a channel's videos with
 // its sorts, and continuations.
@@ -1940,7 +2006,9 @@ static void testInnertube() {
   CHECK(streamExpiry("https://m.googlevideo.com/videoplayback/expire/1796600001/ei/x", 5) == 1796600001);
   CHECK(streamExpiry("https://cdn.example/v.mp4?noexpire=1796600000", 100) == 100 + 6 * 3600);
 }
+#endif
 
+#if MATINEE_YOUTUBE
 // Comments: where they start in a video's answer, a page of threads with
 // its entities, a page of replies, the older commentRenderer shape, and
 // the stored copy.
@@ -2011,7 +2079,9 @@ static void testComments() {
   CHECK(deserialize(serialize(page), pageBack) && pageBack.comments.token == "COMMENTS_TOP" &&
         pageBack.comments.sorts.size() == 2 && pageBack.comments.count == "10M");
 }
+#endif
 
+#if MATINEE_YOUTUBE
 // yt-dlp's format list to the sizes offered, and the height a download
 // row asks for.
 static void testVideoQualities() {
@@ -2053,6 +2123,7 @@ static void testVideoQualities() {
   CHECK(ytdlp::rowHeight("ytdlp:720", 1080) == 720 && ytdlp::rowHeight("ytdlp", 1080) == 1080);
   CHECK(ytdlp::rowHeight("direct", 480) == 480);
 }
+#endif
 
 // Stands in for yt-dlp: writes a small file after a short wait and notes
 // how many ran at once and when each started and ended.
@@ -2084,6 +2155,7 @@ class FakeWebSource : public media::WebSource {
   }
 };
 
+#if MATINEE_YOUTUBE
 // YouTube downloads run one at a time with a pause between them; library
 // rules (two at once) do not apply to them.
 static void testYoutubeQueue() {
@@ -2129,6 +2201,7 @@ static void testYoutubeQueue() {
   store.close();
   std::filesystem::remove_all(dir);
 }
+#endif
 
 // Stands in for yt-dlp and holds the download open until released: with
 // `total` it reports the size at once, as YtdlpSource does after its
@@ -2165,9 +2238,9 @@ static void testWebDownloadSize() {
     HeldWebSource web;
     web.total = total;
     Item it;
-    it.id = total > 0 ? "yt:aaaaaaaaaaa" : "yt:bbbbbbbbbbb";
+    it.id = total > 0 ? "web:site:a" : "web:site:b";
     it.kind = ItemKind::Video;
-    it.webUrl = youtubeWatchUrl(youtubeIdOf(it.id));
+    it.webUrl = "https://video.example/" + it.id.substr(9);
     DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 2);
     dm.setWebSource(&web);
     dm.setWebAllowed(true);
@@ -2217,6 +2290,7 @@ class FakeYoutube : public net::Transport {
   }
 };
 
+#if MATINEE_YOUTUBE
 // The YouTube pages' data: store first then InnerTube online; offline only
 // downloads, grouped by channel, and no request at all.
 static void testYoutubeRepository() {
@@ -2357,7 +2431,9 @@ static void testYoutubeRepository() {
   drain([&] { return done; });
   CHECK(done && got2.items.size() == 4 && got2.sorts.size() == 2 && got2.count == "10M" && t.calls == before + 3);
 }
+#endif
 
+#if MATINEE_YOUTUBE
 // The first page of comments kept with a download, with its pictures,
 // and read back offline with no request.
 static void testSavedComments() {
@@ -2410,6 +2486,7 @@ static void testSavedComments() {
   CHECK(done && !error.empty());
   std::filesystem::remove_all(dir);
 }
+#endif
 
 
 // A process that holds the queue lock like a download service: it writes
@@ -2624,7 +2701,10 @@ static void testBackground() {
 // The comments panel beside the screen, or over it when beside is too far
 // out (scene/side_panel.h).
 static void testSidePanel() {
-  const Vec2 px{float(browse::yt::CommentsPanel::kWidth), float(browse::yt::CommentsPanel::kHeight)};
+  const Vec2 px{640, 1040};  // the comments panel
+#if MATINEE_YOUTUBE
+  CHECK(px.x == browse::yt::CommentsPanel::kWidth && px.y == browse::yt::CommentsPanel::kHeight);
+#endif
   auto mppAt = [](float d) { return d * std::tan(radians(1.0f)) / 26.0f; };
   auto geom = [](float width, float dist, float aspect, float curve, Pose anchor = {}) {
     ScreenPlacement p;
@@ -2738,12 +2818,15 @@ static void testSidePanel() {
     CHECK(seenOver);
     CHECK(monotonic);
   }
+#if MATINEE_YOUTUBE
   // Comment text: emoji go, the words and their spacing stay.
   CHECK(browse::yt::withoutEmoji("Great video \xF0\x9F\x98\x82\xF0\x9F\x91\x8D so good") == "Great video so good");
   CHECK(browse::yt::withoutEmoji("caf\xC3\xA9 \xE2\x9D\xA4\xEF\xB8\x8F") == "caf\xC3\xA9");
   CHECK(browse::yt::withoutEmoji("\xE6\x97\xA5\xE6\x9C\xAC") == "\xE6\x97\xA5\xE6\x9C\xAC");
+#endif
 }
 
+#if MATINEE_YOUTUBE
 // The TV client's layouts: tiles in shelves, grids and playlists; ads and
 // Shorts left out; the list's own continuation, not a shelf's.
 static void testTvLayouts() {
@@ -2843,6 +2926,7 @@ static void testTvLayouts() {
   CHECK(deserialize(serialize(subs), subsBack) && subsBack.channels.size() == 2 && subsBack.videos.more == "TV_SUBS_MORE");
   CHECK(isYoutubePlaylistId("ytp:WL") && !isYoutubePlaylistId("yt:x") && youtubePlaylistItemId("WL") == "ytp:WL");
 }
+#endif
 
 // A fake Google: the TV page and script, the device code, the token
 // endpoint (pending, then the answer `verdict` gives), refreshes, revoke,
@@ -2925,6 +3009,7 @@ class FakeGoogle : public net::Transport {
   }
 };
 
+#if MATINEE_YOUTUBE
 // OAuth helpers, and the whole sign-in against the fake: the client id
 // from the TV page, polling until approved, the account's name, the file
 // kept private, refresh before expiry and after a refused token, a revoked
@@ -3076,7 +3161,9 @@ static void testYoutubeAuth() {
   }
   std::filesystem::remove_all(dir);
 }
+#endif
 
+#if MATINEE_YOUTUBE
 // Signed in, the YouTube tab gains the account's rows from the TV client;
 // a refused token is refreshed and the call made again; sign-out drops them.
 static void testYoutubeSignedIn() {
@@ -3196,6 +3283,7 @@ static void testYoutubeSignedIn() {
   auth.waitIdle(2000);
   std::filesystem::remove_all(dir);
 }
+#endif
 
 // The QR code: right size, finders in three corners, format bits that
 // read back, and text too long for version 6 refused.
@@ -3225,6 +3313,7 @@ static void testQr() {
   CHECK(qr::formatBits(0) == 0x5412);  // level M, mask 0: only the XOR pattern
 }
 
+#if MATINEE_YOUTUBE
 // The cookies fallback: which errors try again, and the Firefox profile.
 static void testCookiesFallback() {
   using namespace media;
@@ -3246,9 +3335,11 @@ static void testCookiesFallback() {
   tools.setCookiesFallback(true);
   CHECK(tools.cookiesFallback());
 }
+#endif
 
 // ---------------------------------------------------------------- casting
 
+#if MATINEE_YOUTUBE
 static std::string loungeFixture(const char* name) {
   return readFile(std::string(MATINEE_TEST_DATA) + "/lounge/" + name);
 }
@@ -3494,6 +3585,7 @@ static void testLoungeMessages() {
   c.sessionStarted();
   CHECK(c.remotes().empty());
 }
+#endif
 
 // A Lounge server in the test: the pairing answers, sessions that open
 // with the recorded first answer, a poll that streams whatever the test
@@ -3587,6 +3679,7 @@ static bool waitFor(const std::function<bool()>& f, int ms = 3000) {
   return f();
 }
 
+#if MATINEE_YOUTUBE
 // The Lounge against the fake: a pairing code and the file it leaves, the
 // token refreshed before it ends, the session and the phone's messages,
 // the screen's messages in order, a session YouTube forgot, the hidden
@@ -3714,6 +3807,7 @@ static void testLoungeSession() {
     CHECK(!l.bound() && f.urls.size() == before);
   }
 }
+#endif
 
 // ---------------------------------------------------------------- Jellyfin cast
 
@@ -4472,21 +4566,46 @@ int main() {
   testWebMedia();
   testWebStore();
   testDirectDownload();
+  testLookupUrl();
   testBackground();
+#if MATINEE_YOUTUBE
   testInnertube();
+#endif
+#if MATINEE_YOUTUBE
   testVideoQualities();
+#endif
+#if MATINEE_YOUTUBE
   testComments();
+#endif
+#if MATINEE_YOUTUBE
   testYoutubeQueue();
+#endif
   testWebDownloadSize();
+#if MATINEE_YOUTUBE
   testYoutubeRepository();
+#endif
+#if MATINEE_YOUTUBE
   testSavedComments();
+#endif
+#if MATINEE_YOUTUBE
   testTvLayouts();
+#endif
+#if MATINEE_YOUTUBE
   testYoutubeAuth();
+#endif
+#if MATINEE_YOUTUBE
   testYoutubeSignedIn();
+#endif
   testQr();
+#if MATINEE_YOUTUBE
   testCookiesFallback();
+#endif
+#if MATINEE_YOUTUBE
   testLoungeMessages();
+#endif
+#if MATINEE_YOUTUBE
   testLoungeSession();
+#endif
   testJellyfinRemoteMessages();
   testJellyfinRemoteSession();
   testAirplay();

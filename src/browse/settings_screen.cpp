@@ -1,6 +1,7 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt,
 // environment), YouTube (the account, linked phones and casting, yt-dlp,
-// the cookies fallback), the
+// the cookies fallback; only with MATINEE_YOUTUBE), about (the source
+// code and licences), the
 // server (addresses, Seerr, sign out, casting from the Jellyfin apps),
 // playback (each library's default
 // audio and subtitles), downloads after the app closes, and AirPlay
@@ -12,9 +13,11 @@
 
 #include "browse/screens.h"
 #include "browse/track_choice.h"
+#include "media/tracks.h"
+#if MATINEE_YOUTUBE
 #include "browse/youtube_look.h"
 #include "media/media_tools.h"
-#include "media/tracks.h"
+#endif
 
 namespace mt::browse {
 
@@ -132,7 +135,10 @@ class SettingsScreen : public Screen {
     Node* right = column();
     buildAppearance(left);
     buildScreen(left);
+#if MATINEE_YOUTUBE
     buildYoutube(left);
+#endif
+    buildAbout(left);
     buildServer(right);
     buildPlayback(right);
     buildDownloads(right);
@@ -176,6 +182,7 @@ class SettingsScreen : public Screen {
       addressesShown_ = v;
       syncServer();
     }
+#if MATINEE_YOUTUBE
     if (auto* t = b_.host().mediaTools(); t && t->version() != toolsShown_) syncTools();
     if (auto* y = yt::youtube(repo()); y && y->version() != ytShown_) syncAccount();
     if (b_.host().castVersion() != castShown_) syncCast();
@@ -193,6 +200,13 @@ class SettingsScreen : public Screen {
         syncAccount();
       }
     }
+#else
+    if (b_.host().castVersion() != castShown_) {
+      castShown_ = b_.host().castVersion();
+      syncJellyfinCast();
+      syncAirplay();
+    }
+#endif
     if (confirmOut_ > 0) {
       confirmOut_ -= dt;
       if (confirmOut_ <= 0 || !signOut_->focused) {
@@ -403,6 +417,24 @@ class SettingsScreen : public Screen {
     loadLibraries();
   }
 
+  // Where the source code is, and the licences of what the program
+  // includes (the page behind Licences).
+  void buildAbout(Node* col) {
+    heading(col, "About");
+    std::string shown = MATINEE_SOURCE_URL;
+    for (const char* scheme : {"https://", "http://"})
+      if (shown.rfind(scheme, 0) == 0) shown = shown.substr(std::char_traits<char>::length(scheme));
+    Node* r = row(col, "Source code");
+    auto* src = r->add<ActionButton>(Icon::Globe, shown, ActionButton::Kind::Pill);
+    src->onActivate = [this] { b_.openLicences(); };
+    r = row(col, "Licences");
+    auto* lic = r->add<ActionButton>(Icon::None, "Show", ActionButton::Kind::Pill);
+    lic->onActivate = [this] { b_.openLicences(); };
+    note(col, "matinee " MATINEE_VERSION " is free software under the MIT License. The headset build also "
+              "includes FFmpeg and UxPlay under the GPL; Licences says where their source is.");
+  }
+
+#if MATINEE_YOUTUBE
   // The YouTube account (sign in or out), yt-dlp and Deno (versions,
   // Update), and the cookies fallback for videos that need an account.
   void buildYoutube(Node* col) {
@@ -519,6 +551,7 @@ class SettingsScreen : public Screen {
     syncJellyfinCast();
     syncAirplay();
   }
+#endif
 
   void syncJellyfinCast() {
     if (!jfCastText_) return;
@@ -534,6 +567,7 @@ class SettingsScreen : public Screen {
     jfCastOn_->setSelected(c.allowed);
   }
 
+#if MATINEE_YOUTUBE
   void syncAccount() {
     auto* y = yt::youtube(repo());
     media::YoutubeAuth* auth = y ? y->auth() : nullptr;
@@ -584,6 +618,7 @@ class SettingsScreen : public Screen {
     toolsUpdate_->setLabel(st.ytdlp.found() ? "Update" : "Get yt-dlp");
     toolsUpdate_->setVisible(t->networkAllowed() && !st.updating);
   }
+#endif
 
   // ---------------------------------------------------------------- state
 
@@ -621,8 +656,10 @@ class SettingsScreen : public Screen {
     bgOff_->setSelected(!p.backgroundDownloads);
     bgOn_->setSelected(p.backgroundDownloads && !p.finishOnCharger);
     bgCharger_->setSelected(p.backgroundDownloads && p.finishOnCharger);
+#if MATINEE_YOUTUBE
     cookiesOff_->setSelected(!p.youtubeCookies);
     cookiesOn_->setSelected(p.youtubeCookies);
+#endif
     if (envs_[2]->enabled != p.passthroughAvailable) {
       envs_[2]->enabled = p.passthroughAvailable;
       envs_[2]->invalidate();

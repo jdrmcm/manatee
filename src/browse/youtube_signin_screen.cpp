@@ -16,36 +16,6 @@ using namespace ui;
 
 namespace {
 
-// The QR code on a white square with its quiet zone.
-class QrView : public Node {
- public:
-  void setText(const std::string& s) {
-    if (s == text_) return;
-    text_ = s;
-    code_ = s.empty() ? qr::Code{} : qr::encode(s);
-    invalidate();
-  }
-  void drawSelf(Painter& p) override {
-    if (code_.size == 0) {
-      p.rect(frame, 18, Color::hex(0x1A1D22FF));
-      return;
-    }
-    p.rect(frame, 18, Color::hex(0xFFFFFFFF));
-    int cells = code_.size + 8;  // four modules of quiet zone each side
-    float m = std::floor(std::min(frame.w, frame.h) / cells);
-    float x0 = std::round(frame.center().x - m * code_.size * 0.5f);
-    float y0 = std::round(frame.center().y - m * code_.size * 0.5f);
-    Color dark = Color::hex(0x000000FF);
-    for (int y = 0; y < code_.size; ++y)
-      for (int x = 0; x < code_.size; ++x)
-        if (code_.dark(x, y)) p.rect({x0 + x * m, y0 + y * m, m, m}, 0, dark);
-  }
-
- private:
-  std::string text_;
-  qr::Code code_;
-};
-
 class Spinner : public Node {
  public:
   float phase = 0;

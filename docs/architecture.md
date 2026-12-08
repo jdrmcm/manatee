@@ -1190,6 +1190,16 @@ tells the `Lounge` when the app is hidden, and it closes the session
 after five minutes of that. The design, comments, sign-in and the cast
 target are in [youtube.md](youtube.md).
 
+All of this sits behind the CMake option `MATINEE_YOUTUBE` (on by
+default; the Steam build turns it off). Off, CMake leaves out
+`media/innertube`, `youtube_repository`, `youtube_auth`, `lounge`,
+`ytdlp`, `media_tools` and every `browse/youtube_*` file, and
+`#if MATINEE_YOUTUBE` blocks drop the code that uses them (the app's
+comments panel and cast target, the tab and Settings rows, the script
+commands, the tests). Paste media URL then plays and downloads media
+files and HLS or DASH playlists only; `LibraryRepository::lookupUrl`
+refuses a page address with a plain reason.
+
 ## Casting from the Jellyfin apps
 
 The app shows up in the "Play on" list of the Jellyfin phone apps and of

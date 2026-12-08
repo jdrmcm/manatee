@@ -12,6 +12,7 @@ root). The desktop front end is left out: the headset only needs `--xr`.
 
 ```sh
 BUNDLE=1 tools/build-aarch64.sh
+BUNDLE=1 YOUTUBE=0 tools/build-aarch64.sh   # the Steam build
 ```
 
 | Output | What |
@@ -21,7 +22,7 @@ BUNDLE=1 tools/build-aarch64.sh
 | `dist-aarch64/lib/` | with `BUNDLE=1`: 214 libraries (mpv, FFmpeg, curl, SQLite, GStreamer for UxPlay, ...), 198 MB |
 | `dist-aarch64/lib/gstreamer-1.0/` | with `BUNDLE=1`: the 11 GStreamer plugins UxPlay uses, 2.6 MB |
 | `dist-aarch64/libexec/uxplay` | UxPlay 1.73.7, the AirPlay receiver (GPL-3, a separate program), 460 KB |
-| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence |
+| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
 | `dist-aarch64/matinee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
 With `BUNDLE=1` the script also downloads the FFmpeg release that matches
@@ -50,6 +51,35 @@ public zone already lets in UDP and TCP 1024 to 65535 and mDNS, which
 AirPlay needs; nothing is changed on the headset. The bundle grew from
 201 MB to 211 MB with UxPlay; the aarch64 UxPlay has not run on the
 Frame yet.
+
+### The Steam build
+
+matinee goes on Steam without its YouTube features. YouTube's terms
+forbid reading its internal API, using the TV app's client ID and
+downloading videos, so the Steam build leaves out all of it at compile
+time: `-DMATINEE_YOUTUBE=OFF` (`YOUTUBE=0` for the script) drops
+InnerTube, the YouTube tab and its pages, comments, sign-in with its
+client ID and secret, the Lounge cast target, the Firefox cookies
+fallback, and yt-dlp and Deno (finding, running and updating them). None
+of that code or its text is in the program; check with
+
+```sh
+strings dist-aarch64/bin/matinee | grep -iE 'youtube|innertube|googleusercontent|yt-dlp|deno|lounge|firefox'
+```
+
+which prints nothing. Paste media URL then takes links to media files
+and HLS or DASH playlists only, and says so when given a page address.
+Builds from source keep the option on by default, and so does the
+script. With `YOUTUBE=0` the script also strips the program.
+
+Settings, About shows the address of the source code and opens a
+Licences page: the MIT licence and `NOTICE` (both built into the
+program), with the address as a QR code. `NOTICE` covers the GPL parts of
+the headset build (libavcodec, UxPlay, the Debian libraries) and where
+their source is. The address comes from the CMake cache variable
+`MATINEE_SOURCE_URL`.
+
+### The 10-bit converter
 
 `lib/libmatinee_q10c.so` is the 10-bit converter (`src/video/q10c/`,
 built with `-DMATINEE_Q10C=ON`; the container adds Debian's Vulkan headers

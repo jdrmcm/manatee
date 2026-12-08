@@ -8,6 +8,10 @@ Jellyfin downloads. Offline, the section shows only what is downloaded.
 The app is also a "Link with TV code" target, so the YouTube app on a
 phone can send videos to the headset and control them.
 
+All of it can be left out at build time with `-DMATINEE_YOUTUBE=OFF`,
+which the Steam build does (see steam-frame-deploy.md, The Steam build).
+Builds from source keep it.
+
 Browsing uses YouTube's own internal API (InnerTube, the JSON API the
 YouTube web and TV apps call). Streams always come from yt-dlp, which keeps
 up with YouTube's changes far faster than the app could.

@@ -9,14 +9,17 @@
 #include <string>
 #include <vector>
 
+#include "core/qr.h"
 #include "core/tasks.h"
+#include "media/repository.h"
+#include "media/seerr.h"
+#include "media/session.h"
+#if MATINEE_YOUTUBE
 #include "media/innertube.h"
 #include "media/lounge.h"
 #include "media/media_tools.h"
-#include "media/repository.h"
-#include "media/seerr.h"
 #include "media/youtube_repository.h"
-#include "media/session.h"
+#endif
 #include "net/http.h"
 #include "scene/anchor.h"
 #include "scene/layers.h"
@@ -63,8 +66,10 @@ class BrowserHost {
   virtual void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) {
     if (done) done("Not available");
   }
+#if MATINEE_YOUTUBE
   // yt-dlp and Deno (version, update), null if the app has none.
   virtual media::MediaTools* mediaTools() { return nullptr; }
+#endif
   // The system clipboard's text, empty when there is none (XR).
   virtual std::string clipboardText() { return {}; }
   // Why the last try to play `itemId` failed, empty if it did not (or it
@@ -81,7 +86,9 @@ class BrowserHost {
     bool passthroughAvailable = false;
     bool backgroundDownloads = true;  // downloads go on after the app closes
     bool finishOnCharger = false;     // and keep the headset awake on the charger
+#if MATINEE_YOUTUBE
     bool youtubeCookies = false;      // retry blocked videos with Firefox's cookies
+#endif
   };
   virtual Prefs prefs() const { return {}; }
   // Goes up when any of them change, here or on the quick bar.
@@ -93,13 +100,19 @@ class BrowserHost {
   virtual void setEnvironment(Environment e) {}
   virtual void setBackgroundDownloads(bool on) {}
   virtual void setFinishOnCharger(bool on) {}
+#if MATINEE_YOUTUBE
   virtual void setYoutubeCookies(bool on) {}
+#endif
   // Unix seconds since when downloads that finished count as done in the
   // background (the app last handed its queue over), 0 if none.
   virtual int64_t backgroundSince() const { return 0; }
   // The Downloads tab showed them: stop counting.
   virtual void backgroundSeen() {}
 
+  // Goes up when the casting, Jellyfin cast or AirPlay status changes.
+  virtual uint64_t castVersion() const { return 0; }
+
+#if MATINEE_YOUTUBE
   // Casting from the phone's YouTube app (media/lounge.h).
   struct CastStatus {
     bool available = false;  // this run can be a cast target (online)
@@ -110,8 +123,6 @@ class BrowserHost {
     std::string error;
   };
   virtual CastStatus castStatus() const { return {}; }
-  // Goes up when the status changes.
-  virtual uint64_t castVersion() const { return 0; }
   virtual media::Lounge* lounge() { return nullptr; }
   virtual void setCasting(bool on) {}
   // Drops the pairing: every linked phone has to link again.
@@ -119,6 +130,7 @@ class BrowserHost {
   // The Link with TV code page is open: hold the session even before a
   // phone has linked.
   virtual void castLinkOpen(bool open) {}
+#endif
 
   // Casting from the Jellyfin apps ("Play on", media/jellyfin_remote.h).
   // Its changes also move castVersion().
@@ -243,6 +255,9 @@ class Browser : public ui::NodeObserver {
   // Play or download a pasted address (from the downloads view).
   void openMediaUrl();
   void openSettings();
+  // The licences of the program and what it includes, with its source.
+  void openLicences();
+#if MATINEE_YOUTUBE
   // YouTube: the tab, its search, a video's page, a channel's page.
   // openItem() opens the last two for "yt:" and "ytc:" ids.
   void openYoutube();
@@ -258,6 +273,7 @@ class Browser : public ui::NodeObserver {
   void openYoutubeLink();
   void openFeed(media::YtFeedKind kind);
   void openPlaylist(const media::Item& playlist);
+#endif
 
   // Animates transitions and the active screen. Returns true while moving.
   bool update(float dt, FontSystem& fonts);
@@ -349,6 +365,18 @@ class Popup : public ui::Box {
 
  private:
   ui::Node* selectedNode_ = nullptr;
+};
+
+// A QR code on a white square with its quiet zone (a dark square while
+// the text is empty).
+class QrView : public ui::Node {
+ public:
+  void setText(const std::string& s);
+  void drawSelf(Painter& p) override;
+
+ private:
+  std::string text_;
+  qr::Code code_;
 };
 
 // Indeterminate spinner (arc that turns).

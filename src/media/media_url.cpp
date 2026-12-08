@@ -69,6 +69,7 @@ std::string queryValue(const std::string& query, const std::string& key) {
 
 }  // namespace
 
+#if MATINEE_YOUTUBE
 std::string youtubeVideoId(const std::string& url) {
   Parts p = split(url);
   if (p.host == "youtu.be") return takeId(p.path.size() > 1 ? p.path.substr(1) : "");
@@ -78,6 +79,7 @@ std::string youtubeVideoId(const std::string& url) {
     if (p.path.rfind(pre, 0) == 0) return takeId(p.path.substr(std::char_traits<char>::length(pre)));
   return {};
 }
+#endif
 
 MediaUrl classifyUrl(const std::string& text) {
   MediaUrl m;
@@ -96,7 +98,9 @@ MediaUrl classifyUrl(const std::string& text) {
   for (char c : p.host)
     if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return m;
   m.url = s;
+#if MATINEE_YOUTUBE
   m.youtubeId = youtubeVideoId(s);
+#endif
   std::string path = lower(p.path);
   size_t slash = path.rfind('/'), dot = path.rfind('.');
   std::string ext = dot != std::string::npos && (slash == std::string::npos || dot > slash) ? path.substr(dot + 1) : "";
@@ -145,6 +149,7 @@ int64_t streamExpiry(const std::string& url, int64_t now) {
   return now + 6 * 3600;
 }
 
+#if MATINEE_YOUTUBE
 std::string youtubeWatchUrl(const std::string& videoId) { return "https://www.youtube.com/watch?v=" + videoId; }
 
 std::string webItemId(const std::string& extractor, const std::string& id) {
@@ -154,6 +159,7 @@ std::string webItemId(const std::string& extractor, const std::string& id) {
   for (char c : e) clean += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
   return "web:" + (clean.empty() ? std::string("site") : clean) + ":" + id;
 }
+#endif
 
 std::string directItemId(const std::string& url) {
   // FNV-1a, 64 bits: stable across runs and builds.

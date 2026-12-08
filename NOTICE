@@ -32,3 +32,24 @@ archive https://github.com/FDH2/UxPlay/archive/refs/tags/v1.73.7.tar.gz
 which is its complete source. matinee starts it as a separate program and
 contains none of its code. The GStreamer libraries and plugins it uses come
 from Debian 13 under the GNU Lesser General Public License.
+
+The headset build with its libraries (tools/build-aarch64.sh with
+BUNDLE=1) also carries:
+
+- libavcodec from the FFmpeg release Debian 13 ships (7.1), built with
+  --enable-gpl and so under the GNU General Public License version 2 or
+  later (share/matinee/licenses/COPYING-FFMPEG-GPLv2, LICENSE-FFMPEG.md).
+  Its complete source is the release archive from
+  https://ffmpeg.org/releases/ with the patches in patches/ffmpeg/ of the
+  matinee source; tools/build-aarch64.sh names the version and the options.
+- Libraries from Debian 13 (arm64), unchanged, each under its own licence;
+  libmpv and some others are under the GPL or the LGPL.
+  share/matinee/licenses/debian/packages.txt lists each package with its
+  version and source package, and the package's copyright file sits beside
+  it. Their source is in the Debian archive under those names and versions
+  (https://sources.debian.org, https://snapshot.debian.org).
+
+The source code of matinee is at https://github.com/jdrmcm/matinee. For
+three years after we distribute a build, we send the complete source of
+every GPL or LGPL part of it to anyone who asks; open an issue at that
+address.

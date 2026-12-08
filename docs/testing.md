@@ -111,6 +111,14 @@ Portrait pictures keep a 16:9 screen's height and resize like any other.
 They run in about 6 s (the receiver's restart waits a second) and need no
 GPU or network.
 
+The YouTube parts of the tests build only with `MATINEE_YOUTUBE` on.
+Check both:
+
+```sh
+cmake -S . -B build-steam -G Ninja -DMATINEE_YOUTUBE=OFF
+ninja -C build-steam && ./build-steam/matinee_tests
+```
+
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```sh

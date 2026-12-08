@@ -17,6 +17,11 @@ endif()
 option(MATINEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
 option(MATINEE_XR "Build the OpenXR front end" ON)
 option(MATINEE_TESTS "Build unit tests" ON)
+# OFF leaves out everything that talks to YouTube or runs yt-dlp: the
+# YouTube tab and its pages, comments, sign-in, the Lounge cast target,
+# InnerTube and the yt-dlp and Deno tools. Paste media URL then takes media
+# files and HLS or DASH playlists only. The Steam build turns it off.
+option(MATINEE_YOUTUBE "Build the YouTube features (InnerTube, yt-dlp, casting from the YouTube app)" ON)
 option(MATINEE_Q10C "Build libmatinee_q10c, the Steam Frame's 10-bit decode helper (Vulkan)" OFF)
 
 find_package(PkgConfig REQUIRED)
@@ -66,17 +71,21 @@ add_library(matinee_media STATIC
   src/media/seerr.cpp
   src/media/server_address.cpp
   src/media/media_url.cpp
-  src/media/media_tools.cpp
-  src/media/ytdlp.cpp
-  src/media/innertube.cpp
-  src/media/youtube_repository.cpp
-  src/media/youtube_auth.cpp
-  src/media/lounge.cpp
   src/media/jellyfin_remote.cpp
   src/media/airplay.cpp
   src/media/background.cpp
 )
+if(MATINEE_YOUTUBE)
+  target_sources(matinee_media PRIVATE
+    src/media/media_tools.cpp
+    src/media/ytdlp.cpp
+    src/media/innertube.cpp
+    src/media/youtube_repository.cpp
+    src/media/youtube_auth.cpp
+    src/media/lounge.cpp)
+endif()
 target_include_directories(matinee_media PUBLIC src)
+target_compile_definitions(matinee_media PUBLIC MATINEE_YOUTUBE=$<BOOL:${MATINEE_YOUTUBE}>)
 target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(matinee_media PUBLIC
   PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG PkgConfig::ZLIB
@@ -125,18 +134,33 @@ add_library(matinee_core STATIC
   src/browse/seerr_link_screen.cpp
   src/browse/server_screen.cpp
   src/browse/media_url_screen.cpp
-  src/browse/youtube_look.cpp
-  src/browse/youtube_screen.cpp
-  src/browse/youtube_signin_screen.cpp
-  src/browse/youtube_link_screen.cpp
-  src/browse/youtube_feed_screen.cpp
-  src/browse/youtube_search_screen.cpp
-  src/browse/youtube_video_screen.cpp
-  src/browse/youtube_channel_screen.cpp
-  src/browse/youtube_comments.cpp
-  src/browse/youtube_comments_screen.cpp
+  src/browse/licences_screen.cpp
 )
+if(MATINEE_YOUTUBE)
+  target_sources(matinee_core PRIVATE
+    src/browse/youtube_look.cpp
+    src/browse/youtube_screen.cpp
+    src/browse/youtube_signin_screen.cpp
+    src/browse/youtube_link_screen.cpp
+    src/browse/youtube_feed_screen.cpp
+    src/browse/youtube_search_screen.cpp
+    src/browse/youtube_video_screen.cpp
+    src/browse/youtube_channel_screen.cpp
+    src/browse/youtube_comments.cpp
+    src/browse/youtube_comments_screen.cpp)
+endif()
 target_include_directories(matinee_core PUBLIC src)
+
+# The licence texts, built in so the Licences page always has them.
+set(MATINEE_SOURCE_URL "https://github.com/jdrmcm/matinee" CACHE STRING
+  "Where the source code is published (shown in Settings and on the Licences page)")
+file(READ ${CMAKE_SOURCE_DIR}/LICENSE MATINEE_LICENSE_TEXT)
+file(READ ${CMAKE_SOURCE_DIR}/NOTICE MATINEE_NOTICE_TEXT)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS LICENSE NOTICE)
+configure_file(src/browse/licences_text.h.in ${CMAKE_BINARY_DIR}/generated/licences_text.h @ONLY)
+target_include_directories(matinee_core PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_compile_definitions(matinee_core PUBLIC
+  MATINEE_VERSION="${PROJECT_VERSION}" MATINEE_SOURCE_URL="${MATINEE_SOURCE_URL}")
 
 target_link_libraries(matinee_core PUBLIC
   matinee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG

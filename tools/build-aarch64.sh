@@ -15,17 +15,28 @@
 #                             release; with BUNDLE=1 its libraries and the
 #                             GStreamer plugins it uses go to lib/ and
 #                             lib/gstreamer-1.0/
+#   dist-aarch64/share/matinee/licenses/  the licences of all of the above;
+#                             with BUNDLE=1 also FFmpeg's and, under debian/,
+#                             the copyright file of each Debian package the
+#                             libraries come from (debian/packages.txt)
+# YOUTUBE=0 builds without the YouTube features (-DMATINEE_YOUTUBE=OFF) and
+# strips the program: the Steam build. The default, YOUTUBE=1, keeps them.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 docker build -q -t matinee-aarch64 "$here/tools/aarch64" >/dev/null
-docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -v "$here:/src" -w /src matinee-aarch64 sh -c '
+docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="${YOUTUBE:-1}" -v "$here:/src" -w /src matinee-aarch64 sh -c '
   set -e
   cmake -S . -B build-aarch64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=/opt/aarch64-toolchain.cmake \
-    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF -DMATINEE_Q10C=ON >/dev/null
+    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF -DMATINEE_Q10C=ON \
+    -DMATINEE_YOUTUBE=$([ "$YOUTUBE" = 0 ] && echo OFF || echo ON) >/dev/null
   ninja -C build-aarch64
   rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/matinee dist-aarch64/lib
-  cp -p build-aarch64/matinee dist-aarch64/bin/
+  if [ "$YOUTUBE" = 0 ]; then
+    aarch64-linux-gnu-strip -o dist-aarch64/bin/matinee build-aarch64/matinee
+  else
+    cp -p build-aarch64/matinee dist-aarch64/bin/
+  fi
   cp -rp assets/. dist-aarch64/share/matinee/
   mkdir -p dist-aarch64/share/matinee/licenses
   cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/matinee/licenses/
@@ -71,6 +82,8 @@ SH
     for p in coreelements app audioconvert audioresample volume playback autodetect rtp udp videoparsersbad libav; do
       aarch64-linux-gnu-strip --strip-unneeded -o "dist-aarch64/lib/gstreamer-1.0/libgst$p.so" "$gst/libgst$p.so"
     done
+    : >build-aarch64/bundled.txt
+    for f in dist-aarch64/lib/gstreamer-1.0/*.so; do echo "$gst/$(basename "$f")" >>build-aarch64/bundled.txt; done
     todo="dist-aarch64/bin/matinee dist-aarch64/libexec/uxplay $(ls dist-aarch64/lib/gstreamer-1.0/*.so)"
     while [ -n "$todo" ]; do
       next=""
@@ -81,6 +94,7 @@ SH
           p=$(ls /usr/lib/aarch64-linux-gnu/$n /lib/aarch64-linux-gnu/$n /usr/lib/aarch64-linux-gnu/*/$n 2>/dev/null | head -1)
           [ -n "$p" ] || { echo "not found: $n"; continue; }
           cp -pL "$p" "dist-aarch64/lib/$n"
+          echo "$p" | sed "s|^/lib/|/usr/lib/|" >>build-aarch64/bundled.txt
           next="$next dist-aarch64/lib/$n"
         done
       done
@@ -105,6 +119,19 @@ SH
       touch "$ff/.built-$sum"
     fi
     aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libavcodec.so.61 "$ff/libavcodec/libavcodec.so.61"
+    cp -p "$ff/COPYING.GPLv2" dist-aarch64/share/matinee/licenses/COPYING-FFMPEG-GPLv2
+    cp -p "$ff/LICENSE.md" dist-aarch64/share/matinee/licenses/LICENSE-FFMPEG.md
+    # The Debian packages the other libraries come from, with versions and
+    # source package names (their source is on sources.debian.org), and
+    # each one'"'"'s copyright file.
+    lic=dist-aarch64/share/matinee/licenses/debian
+    mkdir -p "$lic"
+    pkgs=$(dpkg -S $(sort -u build-aarch64/bundled.txt) 2>/dev/null | cut -d: -f1,2 | tr -d " " | tr "," "\n" | sort -u)
+    dpkg-query -W -f="\${binary:Package} \${Version} source: \${source:Package}\n" $pkgs >"$lic/packages.txt"
+    for p in $pkgs; do
+      d=/usr/share/doc/${p%%:*}/copyright
+      [ -f "$d" ] && cp -pL "$d" "$lic/${p%%:*}.copyright"
+    done
     # The 10-bit converter libavcodec loads (it uses the device Vulkan).
     aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libmatinee_q10c.so build-aarch64/libmatinee_q10c.so
     echo "libavcodec: FFmpeg $ver with $(ls patches/ffmpeg | wc -l) patches"

@@ -2,7 +2,8 @@
 // view. The address comes from the clipboard (desktop) or the keyboard
 // (XR has no clipboard). A media file plays as it is; a page (YouTube and
 // the other sites yt-dlp knows) goes through yt-dlp, which the page also
-// keeps up to date.
+// keeps up to date. Without MATINEE_YOUTUBE only media files and HLS or
+// DASH playlists work, and the page says so.
 #include "browse/screens.h"
 #include "media/media_url.h"
 #include "ui/keyboard.h"
@@ -23,7 +24,12 @@ class MediaUrlScreen : public Screen {
     root_->padding = Insets{0, 44, 0, 0};
     root_->gap = 18;
     root_->add<Label>("Media URL", look::kTitle, FontWeight::SemiBold);
+#if MATINEE_YOUTUBE
     auto* hint = root_->add<Label>("A YouTube or other video page, or a link to a media file.", look::kBody);
+#else
+    auto* hint = root_->add<Label>("A link to a media file (.mp4, .mkv, ...) or an HLS or DASH playlist (.m3u8, .mpd).",
+                                   look::kBody);
+#endif
     hint->color = theme().textDim;
     field_ = root_->add<TextField>("https://");
     field_->width = 1400;
@@ -42,14 +48,19 @@ class MediaUrlScreen : public Screen {
 
     status_ = root_->add<Label>("", look::kBody, FontWeight::Medium);
 
-    kb_ = root_->add<Keyboard>(Keyboard::Layout::Url,
-                               std::vector<std::string>{"https://", "www.", ".com", "youtu.be/"}, 80);
+#if MATINEE_YOUTUBE
+    std::vector<std::string> shortcuts{"https://", "www.", ".com", "youtu.be/"};
+#else
+    std::vector<std::string> shortcuts{"https://", "www.", ".com", ".m3u8"};
+#endif
+    kb_ = root_->add<Keyboard>(Keyboard::Layout::Url, shortcuts, 80);
     kb_->onText = [this](const std::string& s) { field_->insert(s); };
     kb_->onErase = [this] { field_->erase(); };
     kb_->onClear = [this] { field_->setText(""); };
     kb_->onDone = [this] { b_.focus().setFocus(play_); };
     kb_->setUpTarget(play_);
 
+#if MATINEE_YOUTUBE
     Node* tools = root_->add<Node>();
     tools->axis = Axis::Row;
     tools->align = Align::Center;
@@ -62,6 +73,7 @@ class MediaUrlScreen : public Screen {
       if (auto* t = b_.host().mediaTools()) t->update();
     };
     showTools();
+#endif
     paste(false);
   }
 
@@ -71,8 +83,10 @@ class MediaUrlScreen : public Screen {
   void erase() override { field_->erase(); }
 
   void update(float) override {
+#if MATINEE_YOUTUBE
     media::MediaTools* t = b_.host().mediaTools();
     if (t && t->version() != toolsVersion_) showTools();
+#endif
   }
 
  private:
@@ -101,6 +115,7 @@ class MediaUrlScreen : public Screen {
     status_->color = problem ? theme().textDim : theme().accent;
   }
 
+#if MATINEE_YOUTUBE
   void showTools() {
     media::MediaTools* t = b_.host().mediaTools();
     if (!t) {
@@ -122,6 +137,7 @@ class MediaUrlScreen : public Screen {
     update_->setLabel(st.ytdlp.found() ? "Update yt-dlp" : "Get yt-dlp");
     update_->setVisible(t->networkAllowed() && !st.updating);
   }
+#endif
 
   // Looks the address up once, then plays or downloads it.
   void go(bool download) {
@@ -133,6 +149,12 @@ class MediaUrlScreen : public Screen {
       setStatus(text.empty() ? "Type or paste an address first." : "That is not a web address.", true);
       return;
     }
+#if !MATINEE_YOUTUBE
+    if (u.kind == media::UrlKind::Page) {
+      setStatus("That looks like a web page. Only links to a media file or an HLS or DASH playlist work here.", true);
+      return;
+    }
+#endif
     if (looked_ == u.url && !item_.id.empty()) return act(item_, download);
     busy_ = true;
     setStatus("Looking it up\xE2\x80\xA6", false);

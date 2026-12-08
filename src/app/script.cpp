@@ -12,7 +12,9 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "media/media_url.h"
+#if MATINEE_YOUTUBE
 #include "media/youtube_repository.h"
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -103,6 +105,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
+#if MATINEE_YOUTUBE
   if (waitingTools_) {
     media::MediaTools* t = app.mediaTools();
     media::ToolsStatus st = t ? t->status() : media::ToolsStatus{};
@@ -121,6 +124,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
+#endif
   if (!waitingJf_.empty()) {
     if (app.scriptJellyfinCastIs(waitingJf_) || now >= jfDeadline_) {
       if (now >= jfDeadline_) LOGW("script: wait-jf timed out");
@@ -187,6 +191,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openSearch();
     } else if (c.op == "open-requests") {
       if (app.browser()) app.browser()->openRequests();
+#if MATINEE_YOUTUBE
     } else if (c.op == "tools") {
       media::ToolsStatus st = app.mediaTools() ? app.mediaTools()->status() : media::ToolsStatus{};
       std::printf("TOOLS ytdlp=%s ytdlp_own=%d deno=%s deno_own=%d deno_ok=%d message=%s\n",
@@ -199,8 +204,10 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "wait-tools") {
       waitingTools_ = true;
       toolsDeadline_ = now + f(0, 600);
+#endif
     } else if (c.op == "play-url" || c.op == "download-url") {
       if (!c.args.empty()) app.scriptUrl(c.args[0], c.op == "download-url");
+#if MATINEE_YOUTUBE
     } else if (c.op == "open-youtube") {
       if (app.browser()) app.browser()->openYoutube();
     } else if (c.op == "open-youtube-search") {
@@ -227,8 +234,10 @@ void ScriptRunner::step(double now, ScriptHost& host) {
             lib->downloadVideo(it, c.args.size() > 1 ? std::atoi(c.args[1].c_str()) : 0);
         }
       }
+#endif
     } else if (c.op == "sign-in") {
       app.signIn();
+#if MATINEE_YOUTUBE
     } else if (c.op == "youtube") {
       media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
       if (y)
@@ -281,6 +290,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       } else {
         LOGW("script: cast-remote needs MATINEE_LOUNGE_URL");
       }
+#endif
     } else if (c.op == "jf-cast") {
       std::printf("%s\n", app.scriptJellyfinCastLine().c_str());
       std::fflush(stdout);
@@ -339,6 +349,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       } else {
         LOGW("script: airplay-remote needs MATINEE_AIRPLAY_FAKE_URL");
       }
+#if MATINEE_YOUTUBE
     } else if (c.op == "youtube-sign-in") {
       if (app.browser()) app.browser()->openYoutubeSignIn();
     } else if (c.op == "youtube-sign-out") {
@@ -359,6 +370,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       }
     } else if (c.op == "cookies") {
       app.setYoutubeCookies(c.args.empty() || c.args[0] != "off");
+#endif
     } else if (c.op == "open-media-url") {
       if (app.browser()) app.browser()->openMediaUrl();
     } else if (c.op == "open-server") {
@@ -476,9 +488,11 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "pick" && c.args.size() >= 2) {
       // As if picked in the player's audio or subtitle list (0: subtitles off).
       app.scriptPickTrack(c.args[0] == "audio", std::atoll(c.args[1].c_str()));
+#if MATINEE_YOUTUBE
     } else if (c.op == "comments") {
       // The player's Comments button (a YouTube video playing).
       app.scriptComments();
+#endif
     } else if (c.op == "picker" && !c.args.empty()) {
       app.scriptOpenPicker(c.args[0] == "audio");
     } else if (c.op == "plane") {

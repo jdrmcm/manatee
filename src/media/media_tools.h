@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "core/process.h"
 #include "core/tasks.h"
 #include "net/http.h"
 
@@ -111,8 +112,7 @@ bool versionAtLeast(const std::string& have, const std::string& want);
 std::string sumFor(const std::string& sums, const std::string& file);
 // The first file in a zip archive named `name` (stored or deflated).
 bool unzipFile(const std::string& zip, const std::string& name, std::string& out);
-// `name` in the colon separated `path` list if it is there and executable.
-std::string findOnPath(const std::string& name, const std::string& path);
+using mt::findOnPath;  // core/process.h
 
 // SHA-256, fed in pieces.
 class Sha256 {

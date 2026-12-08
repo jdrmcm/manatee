@@ -81,8 +81,10 @@ class HomeScreen : public Screen {
     libTabs_ = tabs_->add<Node>();
     libTabs_->axis = Axis::Row;
     libTabs_->gap = 10;
+#if MATINEE_YOUTUBE
     youtubeTab_ = tabs_->add<ActionButton>(Icon::None, "YouTube", ActionButton::Kind::Tab);
     youtubeTab_->onActivate = [this] { b_.openYoutube(); };
+#endif
     tabs_->add<Node>()->grow = 1;
     // Seerr requests; before Seerr is linked, the link step.
     requestsTab_ = tabs_->add<ActionButton>(Icon::None, "Requests", ActionButton::Kind::Tab);

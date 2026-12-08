@@ -174,13 +174,38 @@ void Browser::reset(std::unique_ptr<Screen> s) {
   panel.root.invalidateLayout();
 }
 
+void QrView::setText(const std::string& s) {
+  if (s == text_) return;
+  text_ = s;
+  code_ = s.empty() ? qr::Code{} : qr::encode(s);
+  invalidate();
+}
+
+void QrView::drawSelf(Painter& p) {
+  if (code_.size == 0) {
+    p.rect(frame, 18, Color::hex(0x1A1D22FF));
+    return;
+  }
+  p.rect(frame, 18, Color::hex(0xFFFFFFFF));
+  int cells = code_.size + 8;  // four modules of quiet zone each side
+  float m = std::floor(std::min(frame.w, frame.h) / cells);
+  float x0 = std::round(frame.center().x - m * code_.size * 0.5f);
+  float y0 = std::round(frame.center().y - m * code_.size * 0.5f);
+  Color dark = Color::hex(0x000000FF);
+  for (int y = 0; y < code_.size; ++y)
+    for (int x = 0; x < code_.size; ++x)
+      if (code_.dark(x, y)) p.rect({x0 + x * m, y0 + y * m, m, m}, 0, dark);
+}
+
 void Browser::showHome() { reset(makeHomeScreen(*this)); }
 void Browser::showSignIn() { reset(makeSignInScreen(*this)); }
 void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
+#if MATINEE_YOUTUBE
   if (media::isYoutubeId(item.id)) return openVideo(item);
   if (media::isYoutubeChannelId(item.id)) return openChannel(item);
   if (media::isYoutubePlaylistId(item.id)) return openPlaylist(item);
+#endif
   push(makeDetailScreen(*this, item));
 }
 void Browser::replaceItem(const media::Item& item) { replaceTop(makeDetailScreen(*this, item)); }
@@ -220,6 +245,8 @@ void Browser::openMediaUrl() { push(makeMediaUrlScreen(*this)); }
 
 void Browser::openServer() { push(makeServerScreen(*this)); }
 void Browser::openSettings() { push(makeSettingsScreen(*this)); }
+void Browser::openLicences() { push(makeLicencesScreen(*this)); }
+#if MATINEE_YOUTUBE
 void Browser::openYoutube() { push(makeYoutubeScreen(*this)); }
 void Browser::openYoutubeSearch() { push(makeYoutubeSearchScreen(*this)); }
 void Browser::openVideo(const media::Item& v) { push(makeYoutubeVideoScreen(*this, v)); }
@@ -231,6 +258,7 @@ void Browser::openYoutubeSignIn() { push(makeYoutubeSignInScreen(*this)); }
 void Browser::openYoutubeLink() { push(makeYoutubeLinkScreen(*this)); }
 void Browser::openFeed(media::YtFeedKind kind) { push(makeYoutubeFeedScreen(*this, kind)); }
 void Browser::openPlaylist(const media::Item& p) { push(makeYoutubePlaylistScreen(*this, p)); }
+#endif
 
 Node* Browser::focusRoot() const {
   Screen* t = top();

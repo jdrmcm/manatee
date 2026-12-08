@@ -1101,7 +1101,7 @@ DownloadManager::Transfer DownloadManager::fetchWeb(DownloadRow& row, Job& job, 
     web = web_;
   }
   if (!web) {
-    error = "yt-dlp is not installed";
+    error = "Nothing can read this address";
     return Transfer::Failed;
   }
   WebSource::Job wj;

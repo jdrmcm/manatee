@@ -32,6 +32,9 @@ ninja -C build
 ./build/matinee_tests
 ```
 
+`-DMATINEE_YOUTUBE=OFF` builds without the YouTube features, as the Steam
+build does ([docs/steam-frame-deploy.md](docs/steam-frame-deploy.md)).
+
 ## Run
 
 ```sh

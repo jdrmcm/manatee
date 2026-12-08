@@ -79,10 +79,12 @@ class SignInScreen : public Screen {
     find_ = more->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
     find_->onActivate = [this] { findLocal(); };
     find_->setVisible(false);
+#if MATINEE_YOUTUBE
     // YouTube works without a server.
     youtube_ = more->add<ActionButton>(Icon::Play, "YouTube", ActionButton::Kind::Secondary);
     youtube_->onActivate = [this] { b_.openYoutube(); };
     youtube_->setVisible(repo() && repo()->youtube());
+#endif
     kb_ = urlStep_->add<Keyboard>(Keyboard::Layout::Url, std::vector<std::string>{"http://", "https://", ":8096"});
     kb_->onText = [this](const std::string& s) { typing_->insert(s); };
     kb_->onErase = [this] { typing_->erase(); };
