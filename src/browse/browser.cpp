@@ -237,6 +237,9 @@ void Browser::playbackEnded(const media::Item& item) {
 }
 
 void Browser::openLibrary(const media::Item& lib) { push(makeLibraryScreen(*this, lib)); }
+void Browser::openPerson(const media::Person& p, const media::ImageRef& backdrop) {
+  push(makePersonScreen(*this, p, backdrop));
+}
 void Browser::openSearch() { push(makeSearchScreen(*this)); }
 void Browser::openDownloads(const media::Item* show) { push(makeDownloadsScreen(*this, show)); }
 void Browser::openRequests() { push(makeRequestsScreen(*this)); }

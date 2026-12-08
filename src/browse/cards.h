@@ -32,6 +32,13 @@ class Card : public ui::Node {
   Style style() const { return style_; }
   // Episodes inside a show page: "3. Name" over the running time.
   void bindEpisode(const media::Item& item, const media::Repository* repo);
+  // A chapter of `item`: its picture, name and start time.
+  void bindChapter(const media::Item& item, int chapter, const media::Repository* repo);
+  // A trailer or special feature: its picture, name, kind and length.
+  void bindExtra(const media::Item& extra, const media::Repository* repo);
+  // Titles from the request service that can be asked for show a plus in
+  // the corner (rows on detail and person pages).
+  bool markRequestable = false;
   // An accent ring: the episode whose page holds the row.
   void setMarked(bool m) {
     if (m != marked_) {
@@ -110,24 +117,37 @@ class Backdrop : public ui::Node {
 };
 
 // Year, rating box, star score, runtime, quality badges and genres in one
-// line of small chips.
+// line of small chips. Dim is quieter text ("Ends at 9:41 PM"); Tomato,
+// Popcorn and Imdb are Rotten Tomatoes critics and audience and an IMDb
+// score, each after its mark (`good`: fresh or upright).
 class MetaRow : public ui::Node {
  public:
-  enum class Kind { Text, Box, Star, Badge };
+  enum class Kind { Text, Box, Star, Badge, Dim, Tomato, Popcorn, Imdb };
   struct Part {
     Kind kind;
     std::string text;
+    bool good = true;
   };
   void setParts(std::vector<Part> parts);
+  bool empty() const { return parts_.empty(); }
+  // A faint dot between parts instead of a plain gap.
+  bool dots = false;
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
 
  private:
+  float gapWidth() const { return dots ? dot_.width + 26 : 22; }
   std::vector<Part> parts_;
+  ShapedText dot_;
   std::vector<ShapedText> shaped_;
+  ShapedText imdb_;
   bool shapedValid_ = false;
   float width_ = 0;
 };
+
+// The marks MetaRow draws before ratings, centred on `c`, about `size` high.
+void drawTomato(Painter& p, Vec2 c, float size, bool fresh);
+void drawPopcorn(Painter& p, Vec2 c, float size, bool upright);
 
 // Chips for an item: year, rating, score, runtime, 4K/HDR, genres.
 std::vector<MetaRow::Part> metaParts(const media::Item& item, bool withGenres);

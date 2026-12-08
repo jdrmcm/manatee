@@ -127,6 +127,8 @@ add_library(matinee_core STATIC
   src/browse/cards.cpp
   src/browse/home_screen.cpp
   src/browse/library_screen.cpp
+  src/browse/person_screen.cpp
+  src/browse/detail_parts.cpp
   src/browse/settings_screen.cpp
   src/browse/track_choice.cpp
   src/browse/detail_screen.cpp

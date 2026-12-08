@@ -14,6 +14,9 @@ std::unique_ptr<Screen> makeDetailScreen(Browser& b, const media::Item& item);
 std::unique_ptr<Screen> makeShowScreen(Browser& b, const media::Item& show, const std::string& seasonId,
                                        const std::string& episodeId);
 std::unique_ptr<Screen> makeLibraryScreen(Browser& b, const media::Item& library);
+// A person: photo, biography, their titles in the library, and with Seerr
+// the rest of their work.
+std::unique_ptr<Screen> makePersonScreen(Browser& b, const media::Person& person, const media::ImageRef& backdrop);
 std::unique_ptr<Screen> makeSearchScreen(Browser& b);
 // All downloads, or one show's when `show` is given.
 std::unique_ptr<Screen> makeDownloadsScreen(Browser& b, const media::Item* show);

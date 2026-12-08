@@ -200,6 +200,7 @@ class App : public browse::BrowserHost {
   MainQueue& mainQueue() override { return mainQueue_; }
   const std::string& deviceId() override { return deviceId_; }
   void play(const media::Item& item, bool fromStart) override;
+  void playFrom(const media::Item& item, double seconds) override;
   void signedIn(const media::Session& s) override;
   void signOut() override;
   void signIn() override;

@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "browse/browser.h"
+#include "media/item_facts.h"
 #include "ui/text.h"
 
 namespace mt::browse {
@@ -103,6 +104,8 @@ void Card::bindItem(const media::Item& it, const media::Repository* repo) {
     } else {
       sub = it.year ? std::to_string(it.year) : "";
     }
+    // Person pages: their part in it after the year.
+    if (!it.details.credit.empty()) sub += (sub.empty() ? "" : "  \xC2\xB7  ") + it.details.credit;
     // No poster: crop the landscape art rather than show a blank card.
     if (!ref.valid()) ref = it.thumb.valid() ? it.thumb : it.backdrop;
   } else {
@@ -197,6 +200,33 @@ void Card::bindEpisode(const media::Item& it, const media::Repository* repo) {
     if (left > 0) sub = std::to_string(left) + " min left";
   }
   setTexts(title, sub);
+}
+
+void Card::bindChapter(const media::Item& it, int chapter, const media::Repository* repo) {
+  bindPlaceholder();
+  placeholder_ = false;
+  if (chapter < 0 || chapter >= int(it.details.chapters.size())) return;
+  const media::Chapter& c = it.details.chapters[chapter];
+  image_.set(repo ? repo->image(c.image, look::bucketWidth(imageSize_.x * 1.1f)) : media::ImageRequest{});
+  int t = int(c.start + 0.5);
+  char buf[32];
+  if (t >= 3600)
+    std::snprintf(buf, sizeof buf, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
+  else
+    std::snprintf(buf, sizeof buf, "%d:%02d", t / 60, t % 60);
+  std::string name = c.name.empty() ? "Chapter " + std::to_string(chapter + 1) : c.name;
+  fallbackText_ = c.image.valid() ? "" : name;
+  fallbackShaped_ = {};
+  setTexts(name, buf);
+}
+
+void Card::bindExtra(const media::Item& it, const media::Repository* repo) {
+  bindItem(it, repo);
+  media::ImageRef ref = it.primary.valid() ? it.primary : it.thumb.valid() ? it.thumb : it.backdrop;
+  image_.set(repo ? repo->image(ref, look::bucketWidth(imageSize_.x * 1.1f)) : media::ImageRequest{});
+  std::string sub = media::extraTypeName(it.details.extraType);
+  if (std::string len = media::runtimeText(it.runtime); !len.empty()) sub += "  \xC2\xB7  " + len;
+  setTexts(it.name, sub);
 }
 
 Vec2 Card::measureContent(FontSystem&) { return {cellWidth_, sizeFor(style_, imageSize_).y}; }
@@ -306,6 +336,14 @@ void Card::drawSelf(Painter& p) {
   // request service have none.
   if (hasItem_ && item_.request.status != media::RequestStatus::None && !item_.user.played)
     drawRequestBadge(p, {r.right() - 24 * grow, r.y + 24 * grow}, 17 * grow, item_.request);
+  else if (hasItem_ && markRequestable && media::isRequestItem(item_) && !item_.request.stale) {
+    // Not asked for yet: a plus says Request is one press away.
+    Vec2 bc{r.right() - 24 * grow, r.y + 24 * grow};
+    float br = 17 * grow;
+    p.shadow({bc.x - br * 0.9f, bc.y - br * 0.9f, br * 1.8f, br * 1.8f}, br * 0.9f, 10, Color::hex(0x00000080));
+    p.circle(bc, br, Color::hex(0x101215E0));
+    drawIcon(p, Icon::Plus, bc, br * 1.0f, Color::hex(0xF2F4F7FF));
+  }
   // The episode whose page this is: an accent ring, under focus.
   if (marked_ && f < 0.999f) p.stroke(r.inset(-5 * grow), radius + 5 * grow, 3.5f, th.accent.withAlpha(1 - f));
   drawFocusRing(p, r, radius, f);
@@ -473,15 +511,19 @@ Vec2 MetaRow::measureContent(FontSystem& fonts) {
   if (!shapedValid_) {
     shaped_.clear();
     width_ = 0;
+    imdb_ = fonts.shape("IMDb", 18, FontWeight::SemiBold);
+    dot_ = fonts.shape("\xC2\xB7", 24, FontWeight::SemiBold);
     for (auto& part : parts_) {
       bool small = part.kind == Kind::Box || part.kind == Kind::Badge;
       shaped_.push_back(fonts.shape(part.text, small ? 20 : 24, small ? FontWeight::SemiBold : FontWeight::Medium));
       float w = shaped_.back().width;
       if (part.kind == Kind::Box || part.kind == Kind::Badge) w += 20;
       if (part.kind == Kind::Star) w += 30;
-      width_ += w + 22;
+      if (part.kind == Kind::Tomato || part.kind == Kind::Popcorn) w += 32;
+      if (part.kind == Kind::Imdb) w += imdb_.width + 18 + 9;
+      width_ += w + gapWidth();
     }
-    if (!parts_.empty()) width_ -= 22;
+    if (!parts_.empty()) width_ -= gapWidth();
     shapedValid_ = true;
   }
   return {std::ceil(width_), 40};
@@ -519,9 +561,81 @@ void MetaRow::drawSelf(Painter& p) {
         p.text(t, {std::round(x + 30), base}, text);
         x += t.width + 30;
         break;
+      case Kind::Dim:
+        p.text(t, {std::round(x), base}, th.textDim);
+        x += t.width;
+        break;
+      case Kind::Tomato:
+      case Kind::Popcorn:
+        if (parts_[i].kind == Kind::Tomato)
+          drawTomato(p, {x + 13, cy}, 26, parts_[i].good);
+        else
+          drawPopcorn(p, {x + 13, cy}, 26, parts_[i].good);
+        p.text(t, {std::round(x + 32), base}, text);
+        x += t.width + 32;
+        break;
+      case Kind::Imdb: {
+        Rect b{x, cy - 14, imdb_.width + 18, 28};
+        p.rect(b, 5, Color::hex(0xF5C518FF));
+        float ib = std::round(cy + (imdb_.ascender + imdb_.descender) * 0.5f);
+        p.text(imdb_, {std::round(x + 9), ib}, Color::hex(0x000000FF));
+        p.text(t, {std::round(b.right() + 9), base}, text);
+        x += b.w + 9 + t.width;
+        break;
+      }
     }
-    x += 22;
+    if (dots && i + 1 < parts_.size()) {
+      float db = std::round(cy + (dot_.ascender + dot_.descender) * 0.5f);
+      p.text(dot_, {std::round(x + 13), db}, th.textFaint);
+    }
+    x += gapWidth();
   }
+}
+
+void drawTomato(Painter& p, Vec2 c, float s, bool fresh) {
+  if (fresh) {
+    // A red tomato with a green crown.
+    float r = s * 0.4f;
+    Vec2 body{c.x, c.y + s * 0.06f};
+    p.circle(body, r, Color::hex(0xE8381FFF));
+    p.circle({body.x - r * 0.35f, body.y - r * 0.35f}, r * 0.22f, Color::hex(0xFFFFFF40));
+    Color leaf = Color::hex(0x3FA34DFF);
+    float top = body.y - r * 0.85f;
+    p.triangle({c.x - s * 0.24f, top - s * 0.02f}, {c.x, top + s * 0.1f}, {c.x - s * 0.02f, top - s * 0.12f}, leaf, 1);
+    p.triangle({c.x + s * 0.24f, top - s * 0.02f}, {c.x, top + s * 0.1f}, {c.x + s * 0.02f, top - s * 0.12f}, leaf, 1);
+    p.line({c.x, top + s * 0.02f}, {c.x + s * 0.05f, top - s * 0.16f}, s * 0.06f, leaf);
+  } else {
+    // A green splat.
+    Color g = Color::hex(0x6BBF59FF);
+    float r = s * 0.3f;
+    p.circle(c, r, g);
+    for (int k = 0; k < 6; ++k) {
+      float a = float(k) * 1.047f + 0.3f;
+      float d = r * (k % 2 ? 1.05f : 1.25f);
+      p.circle({c.x + std::cos(a) * d, c.y + std::sin(a) * d}, r * (k % 2 ? 0.28f : 0.2f), g);
+    }
+  }
+}
+
+void drawPopcorn(Painter& p, Vec2 c, float s, bool upright) {
+  // A striped bucket with popcorn on top; spilled ones are green and empty.
+  float topW = s * 0.72f, botW = s * 0.5f, h = s * 0.55f;
+  float y0 = c.y - h * 0.25f, y1 = y0 + h;
+  Color red = upright ? Color::hex(0xE8381FFF) : Color::hex(0x6BBF59FF);
+  Color white = upright ? Color::hex(0xF4F1EAFF) : Color::hex(0xD8EFD2FF);
+  if (upright) {
+    Color corn = Color::hex(0xF8E7B0FF);
+    for (int k = 0; k < 3; ++k) p.circle({c.x + (float(k) - 1) * topW * 0.3f, y0 - s * 0.08f}, s * 0.15f, corn);
+    p.circle({c.x, y0 - s * 0.2f}, s * 0.13f, corn);
+  }
+  auto quad = [&](float a0, float a1, Color col) {
+    // A slice of the bucket between fractions a0 and a1 of its width.
+    float tl = c.x - topW * 0.5f + topW * a0, tr = c.x - topW * 0.5f + topW * a1;
+    float bl = c.x - botW * 0.5f + botW * a0, br = c.x - botW * 0.5f + botW * a1;
+    p.triangle({tl, y0}, {tr, y0}, {br, y1}, col);
+    p.triangle({tl, y0}, {br, y1}, {bl, y1}, col);
+  };
+  for (int k = 0; k < 5; ++k) quad(float(k) / 5, float(k + 1) / 5, k % 2 ? white : red);
 }
 
 std::vector<MetaRow::Part> metaParts(const media::Item& it, bool withGenres) {

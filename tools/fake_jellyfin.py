@@ -418,7 +418,7 @@ def drawn_art(item_id, kind, index):
     if kind in ("Primary", "Thumb"):
         wide = kind == "Thumb" or a.get("wide")
         w, h = (640, 360) if wide else (400, 600)
-        text = a["title"].upper().replace("'", "").replace(":", "")
+        text = a["title"].split(":")[-1].strip().upper().replace("'", "")
         size = 54 if len(text) < 12 else 40 if len(text) < 18 else 32
         return ffmpeg_image("gradients=s=%dx%d:c0=%s:c1=%s:c2=%s:nb_colors=3:x0=%d:y0=0:x1=%d:y1=%d:seed=%d"
                             % (w, h, c[2], c[1], c[0], w // 3, w, h, a["seed"]),

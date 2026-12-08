@@ -1883,6 +1883,12 @@ void App::play(const media::Item& item, bool fromStart) {
   });
 }
 
+void App::playFrom(const media::Item& item, double seconds) {
+  play(item, seconds <= 0);
+  // The start position goes in once the stream is known (see play).
+  if (mode_ == Mode::Starting && pendingPlay_ == item.id && seconds > 0) resumeAt_ = seconds;
+}
+
 bool App::saveScreen(const std::string& path) {
   Surface* s = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
   if (!s || !s->sampleTexture()) return false;
@@ -3321,7 +3327,7 @@ void App::buildScene() {
   scene_.room = anchors_.room();
 
   // Corner handles: a bracket just outside each corner (resize) and, a
-  // little further out, a dotted quarter ring round the corner (turn).
+  // little further out, a thin arc round the corner (turn).
   // They fade in while a pointer is on the screen and out after it rests;
   // the one under the ray eases to the accent colour.
   if (handleFade_.value > 0.001f) {

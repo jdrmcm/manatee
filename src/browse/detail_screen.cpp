@@ -1,5 +1,13 @@
-// Movie, show and episode pages: backdrop, logo or title, facts, synopsis,
-// actions, then seasons and episodes (shows) and the cast. The download
+// Movie, show and episode pages. The hero: backdrop, logo or title, a line
+// of facts (year, rating, runtime and when it would end, genres; for shows
+// the network, whether it goes on, seasons and episodes), ratings and
+// picture and sound badges, synopsis, actions, and who stars in it and
+// directed it. Rows below fill in as they arrive: seasons and episodes,
+// trailers and extras, chapters, cast and crew, the rest of the box set,
+// titles like it, Seerr's recommendations; then the facts in columns
+// (studio, dates, money, languages, picture and sound), links as QR codes
+// and the tags. Nothing waits for Seerr; what has no data stays out. The
+// download
 // button shows the download state; on a show it opens a short list (this
 // season, the whole show, the focused episode, manage).
 //
@@ -13,10 +21,14 @@
 // download progress, Declined, Failed) that opens the requests view. Once
 // Seerr says the title is in the library, Play links to the library item.
 // Library shows missing seasons Seerr knows about get Request too.
+#include <cctype>
 #include <cmath>
 
 #include "browse/cards.h"
+#include "browse/detail_parts.h"
 #include "browse/screens.h"
+#include "media/item_facts.h"
+#include "media/tracks.h"
 #include "ui/collections.h"
 
 namespace mt::browse {
@@ -28,6 +40,9 @@ namespace {
 
 const Vec2 kEpisode{416, 234};
 const Vec2 kPerson{156, 156};
+const Vec2 kExtra{408, 230};
+const Vec2 kChapter{320, 180};
+constexpr float kHeroWidth = 1040, kSideWidth = 560;
 
 std::string clock(double seconds) {
   int s = int(seconds);
@@ -44,6 +59,24 @@ class Scrim : public Node {
  public:
   void drawSelf(Painter& p) override { p.rect(frame, 0, Color::hex(0x00000099)); }
 };
+
+std::string joined(const std::vector<std::string>& v, size_t max, const char* sep = ", ") {
+  std::string s;
+  for (size_t i = 0; i < v.size() && i < max; ++i) s += (i ? sep : "") + v[i];
+  if (v.size() > max) s += " and " + std::to_string(v.size() - max) + " more";
+  return s;
+}
+
+std::string plural(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+
+// "2019-2023", "2024-" while it runs (with en dashes), "2024".
+std::string yearsOf(const media::Item& it) {
+  if (!it.year) return {};
+  std::string y = std::to_string(it.year);
+  if (it.status == "Continuing") return y + "\xE2\x80\x93";
+  if (it.endDate.size() >= 4 && it.endDate.substr(0, 4) != y) return y + "\xE2\x80\x93" + it.endDate.substr(0, 4);
+  return y;
+}
 
 std::string percent(float k) { return std::to_string(int(std::floor(clampf(k, 0, 1) * 100))) + "%"; }
 
@@ -163,34 +196,42 @@ class DetailScreen : public Screen {
     page_->scroll.tau = 0.12f;
     page_->margin = 40;
 
+    // The hero: the title and what to do on the left, who is in it on the
+    // right, both resting on the bottom.
     header_ = page_->add<Node>();
-    header_->axis = Axis::Column;
-    header_->gap = 18;
-    header_->padding = Insets{look::kSide, 170, 0, 20};
-    header_->height = 760;
-    header_->justify = Align::End;
+    header_->axis = Axis::Row;
+    header_->align = Align::End;
+    header_->gap = 88;
+    header_->padding = Insets{look::kSide, 150, look::kSide, 20};
+    header_->height = 820;
+    Node* hero = header_->add<Node>();
+    hero->axis = Axis::Column;
+    hero->gap = 16;
+    hero->width = kHeroWidth;
 
-    logo_ = header_->add<Image>();
+    logo_ = hero->add<Image>();
     logo_->width = 620;
-    logo_->height = 190;
+    logo_->height = 180;
     logo_->contain = true;
     logo_->focus = {0, 1};
     logo_->placeholder = {0, 0, 0, 0};
-    title_ = header_->add<Label>("", look::kHero, FontWeight::SemiBold);
-    title_->setWrap(1100, 2);
-    original_ = header_->add<Label>("", look::kRowTitle, FontWeight::Medium);
-    original_->setWrap(1100, 1);
+    title_ = hero->add<Label>("", look::kHero, FontWeight::SemiBold);
+    title_->setWrap(kHeroWidth, 2);
+    original_ = hero->add<Label>("", look::kRowTitle, FontWeight::Medium);
+    original_->setWrap(kHeroWidth, 1);
     original_->color = Color::hex(0xC4CAD3FF);
-    meta_ = header_->add<MetaRow>();
-    tagline_ = header_->add<Label>("", look::kBody, FontWeight::Medium);
-    tagline_->setWrap(1000, 1);
+    meta_ = hero->add<MetaRow>();
+    meta_->dots = true;
+    ratings_ = hero->add<MetaRow>();
+    tagline_ = hero->add<Label>("", look::kBody, FontWeight::Medium);
+    tagline_->setWrap(kHeroWidth, 1);
     tagline_->color = Color::hex(0xE6E9EEFF);
-    overview_ = header_->add<Label>("", look::kBody);
-    overview_->setWrap(940, 4);
+    overview_ = hero->add<Label>("", look::kBody);
+    overview_->setWrap(960, 3);
     overview_->lineSpacing = 1.42f;
     overview_->color = Color::hex(0xD2D7DEFF);
 
-    Node* actions = header_->add<Node>();
+    Node* actions = hero->add<Node>();
     actions->axis = Axis::Row;
     actions->gap = 18;
     actions->align = Align::Center;
@@ -219,6 +260,21 @@ class DetailScreen : public Screen {
     playInfo_ = actions->add<Label>("", look::kMeta, FontWeight::Medium);
     playInfo_->color = theme().textDim;
     playInfo_->padding = Insets{10, 0, 0, 0};
+
+    // Beside the synopsis: who stars in it, who made it.
+    side_ = header_->add<Node>();
+    side_->axis = Axis::Column;
+    side_->gap = 6;
+    side_->width = kSideWidth;
+    side_->padding = Insets{0, 0, 0, 112};
+    for (int i = 0; i < 2; ++i) {
+      sideHead_[i] = side_->add<Label>("", look::kSmall, FontWeight::Medium);
+      sideHead_[i]->color = theme().textDim;
+      if (i == 1) sideHead_[i]->padding = Insets{0, 14, 0, 0};
+      sideText_[i] = side_->add<Label>("", look::kMeta);
+      sideText_[i]->setWrap(kSideWidth, 2);
+      sideText_[i]->color = Color::hex(0xE1E5EBFF);
+    }
 
     // Shows: season tabs, episodes, focused episode synopsis.
     seasonsBox_ = page_->add<Node>();
@@ -262,10 +318,25 @@ class DetailScreen : public Screen {
     episodeInfo_->padding = Insets{look::kSide, 0, 0, 20};
     seasonsBox_->setVisible(false);
 
+    // Trailers and special features play from here.
+    extras_ = addCardRow(page_, "Trailers and Extras", Card::Style::Landscape, kExtra, 32.f, [this](Card* c, int i) {
+      if (i >= int(extras_.items.size())) return c->bindPlaceholder();
+      media::Item x = extras_.items[i];
+      c->bindExtra(x, repo());
+      c->onActivate = [this, x] { b_.host().play(x, true); };
+    });
+    // Chapters start the film at their time.
+    chapters_ = addCardRow(page_, "Chapters", Card::Style::Landscape, kChapter, 24.f, [this](Card* c, int i) {
+      c->bindChapter(item_, i, repo());
+      double at = i < int(item_.details.chapters.size()) ? item_.details.chapters[i].start : 0;
+      c->onActivate = [this, at] { b_.host().playFrom(item_, at); };
+    });
+
     castBox_ = page_->add<Node>();
     castBox_->axis = Axis::Column;
     castBox_->align = Align::Stretch;
-    auto* castTitle = castBox_->add<Label>("Cast", look::kRowTitle, FontWeight::SemiBold);
+    castBox_->revealTarget = true;
+    auto* castTitle = castBox_->add<Label>("Cast and Crew", look::kRowTitle, FontWeight::SemiBold);
     castTitle->padding = Insets{look::kSide, 10, 0, 0};
     Vec2 pcell = Card::sizeFor(Card::Style::Person, kPerson);
     pcell.x = 196;
@@ -276,9 +347,67 @@ class DetailScreen : public Screen {
     cast_->revealMargin = look::kSide;
     cast_->create = [] { return std::make_unique<Card>(Card::Style::Person, kPerson, 196); };
     cast_->bind = [this](Node* n, int i) {
-      if (i < int(cast_items_.size())) static_cast<Card*>(n)->bindPerson(cast_items_[i], repo());
+      if (i >= int(cast_items_.size())) return;
+      auto* c = static_cast<Card*>(n);
+      c->bindPerson(cast_items_[i], repo());
+      media::Person p = cast_items_[i];
+      c->onActivate = [this, p] { b_.openPerson(p, item_.backdrop); };
     };
     castBox_->setVisible(false);
+
+    auto posterRow = [this](CardRow* row, const std::string& title, bool requestable) {
+      *row = addCardRow(page_, title, Card::Style::Poster, kRowPoster, 28.f, [this, row, requestable](Card* c, int i) {
+        if (i >= int(row->items.size())) return c->bindPlaceholder();
+        c->markRequestable = requestable;
+        c->bindItem(row->items[i], repo());
+        media::Item target = openTarget(row->items[i]);
+        bool here = target.id == item_.id;
+        c->setMarked(here);
+        if (here)
+          c->onActivate = [this] { b_.focus().setFocus(initialFocus()); };
+        else
+          c->onActivate = [this, target] { b_.openItem(target); };
+      });
+    };
+    posterRow(&collection_, "Collection", false);
+    posterRow(&similar_, "More Like This", false);
+    posterRow(&recommended_, "Recommended", true);
+
+    // The facts in columns, the links and the tags.
+    infoBox_ = page_->add<Node>();
+    infoBox_->axis = Axis::Column;
+    infoBox_->gap = 26;
+    infoBox_->padding = Insets{look::kSide, 18, look::kSide, 0};
+    infoBox_->revealTarget = true;
+    infoBox_->add<Label>("About", look::kRowTitle, FontWeight::SemiBold);
+    Node* cols = infoBox_->add<Node>();
+    cols->axis = Axis::Row;
+    cols->gap = 64;
+    // Four columns: the basics; releases and money; languages over
+    // picture and sound; links.
+    facts_ = cols->add<FactColumn>("Information", 420);
+    Node* second = second_ = cols->add<Node>();
+    second->axis = Axis::Column;
+    second->gap = 34;
+    release_ = second->add<FactColumn>("Release", 340);
+    money_ = second->add<FactColumn>("Box Office", 340);
+    Node* third = third_ = cols->add<Node>();
+    third->axis = Axis::Column;
+    third->gap = 34;
+    langs_ = third->add<FactColumn>("Languages", 380);
+    tech_ = third->add<FactColumn>("Picture and Sound", 380);
+    links_ = cols->add<Node>();
+    links_->axis = Axis::Column;
+    links_->gap = 14;
+    links_->add<Label>("Links", look::kMeta, FontWeight::SemiBold)->padding = Insets{0, 0, 0, 2};
+    linkRow_ = links_->add<Node>();
+    linkRow_->axis = Axis::Row;
+    linkRow_->gap = 28;
+    links_->setVisible(false);
+    tags_ = infoBox_->add<Label>("", look::kSmall);
+    tags_->setWrap(1700, 2);
+    tags_->color = theme().textFaint;
+    infoBox_->setVisible(false);
     page_->add<Node>()->height = 80;
 
     show(item_);
@@ -286,7 +415,11 @@ class DetailScreen : public Screen {
   }
 
   Node* initialFocus() override {
-    if (scrim_) return popup_ ? popup_->selectedNode() : picker_ ? picker_->firstNode() : nullptr;
+    if (scrim_)
+      return popup_       ? popup_->selectedNode()
+             : picker_    ? picker_->firstNode()
+             : linkPopup_ ? linkPopup_->closeButton()
+                          : nullptr;
     if (wantEpisode_)
       if (Node* n = wantedCard()) return n;
     if (play_->visible && play_->enabled) return play_;
@@ -334,6 +467,12 @@ class DetailScreen : public Screen {
 
   void update(float dt) override {
     backdrop_->setDim(clampf(page_->scroll.value / 360.f, 0, 1));
+    // "Ends at" follows the clock.
+    clockT_ += dt;
+    if (clockT_ > 20) {
+      clockT_ = 0;
+      if (!isShow()) updateMeta();
+    }
     syncDownload(dt);
     syncRequest(dt);
     // Synopsis of the focused episode under the row.
@@ -370,6 +509,16 @@ class DetailScreen : public Screen {
       b->navNext[int(Dir::Down)] = down;
     for (int i = 0; i < episodes_->count(); ++i)
       if (Node* n = episodes_->built(i)) n->navNext[int(Dir::Up)] = up;
+    // Down from the last row reaches the link codes, which sit to the right.
+    Node* firstLink = links_->visible && !linkRow_->children.empty() ? linkRow_->children[0].get() : nullptr;
+    VirtualList* last = nullptr;
+    for (VirtualList* l : {episodes_, extras_.list, chapters_.list, cast_, collection_.list, similar_.list,
+                           recommended_.list})
+      if (l->shown() && l->count() > 0) last = l;
+    for (VirtualList* l : {episodes_, extras_.list, chapters_.list, cast_, collection_.list, similar_.list,
+                           recommended_.list})
+      for (int i = 0; i < l->count(); ++i)
+        if (Node* n = l->built(i)) n->navNext[int(Dir::Down)] = l == last ? firstLink : nullptr;
     // Opened on an episode (from an episode page): focus it once it is
     // built, unless that takes so long the user has moved on.
     wantT_ = wantEpisode_ ? wantT_ + dt : 0;
@@ -421,7 +570,7 @@ class DetailScreen : public Screen {
     title_->setVisible(!hasLogo);
     bool episode = it.kind == ItemKind::Episode;
     // Episode pages sit a little higher, so the season row shows whole.
-    float headerH = episode ? 700.f : 760.f;
+    float headerH = episode ? 740.f : 820.f;
     if (header_->height != headerH) {
       header_->height = headerH;
       header_->invalidateLayout();
@@ -433,11 +582,13 @@ class DetailScreen : public Screen {
     bool showOrig = !orig.empty() && orig != it.name;
     original_->setText(showOrig ? orig : "");
     original_->setVisible(showOrig);
-    meta_->setParts(metaParts(it, true));
+    tech_info_ = media::techInfo(it);
+    updateMeta();
     std::string tag = episode ? media::episodeCode(it) + "  \xC2\xB7  " + it.name : it.tagline;
     tagline_->setText(tag);
     tagline_->setVisible(!tag.empty());
     overview_->setText(it.overview);
+    overview_->setVisible(!it.overview.empty());
     bool played = it.user.played;
     watched_->setSelected(played);
     watched_->setLabel(played ? "Watched" : "");
@@ -452,16 +603,304 @@ class DetailScreen : public Screen {
     } else {
       restart_->setVisible(false);
     }
-    // Cast with photos first; crew is left out.
-    cast_items_.clear();
-    for (auto& p : it.people)
-      if (p.type == "Actor" || p.type == "GuestStar") cast_items_.push_back(p);
-    if (cast_items_.size() > 30) cast_items_.resize(30);
-    castBox_->setVisible(!cast_items_.empty());
-    cast_->setCount(int(cast_items_.size()));
+    fillPeople(it);
+    // Chapters as a row only when the server made pictures of them, and
+    // not offline (the pictures are not kept with downloads).
+    bool pictures = false;
+    for (auto& c : it.details.chapters) pictures |= c.image.valid();
+    bool chapters = pictures && r && !r->offline() && !external_;
+    chapters_.box->setVisible(chapters);
+    chapters_.list->setCount(chapters ? int(it.details.chapters.size()) : 0);
+    chapters_.list->rebindAll();
+    fillInfo();
     if (isShow()) updateShowPlay();
     dlVersion_ = 0;  // download state and what it allows, again
     updateRequest();
+  }
+
+  // Seerr's facts: the title itself, or Seerr's view of a library title.
+  const media::Details& seerrDetails() const { return external_ ? item_.details : seerrFacts_.details; }
+
+  // The line of facts and the line of ratings and badges under the title.
+  void updateMeta() {
+    using K = MetaRow::Kind;
+    const media::Item& it = item_;
+    std::vector<MetaRow::Part> parts;
+    auto text = [&](const std::string& s) {
+      if (!s.empty()) parts.push_back({K::Text, s});
+    };
+    if (isShow()) {
+      text(yearsOf(it));
+      if (!it.officialRating.empty()) parts.push_back({K::Box, it.officialRating});
+      const auto& studios = !it.details.studios.empty() ? it.details.studios : seerrDetails().studios;
+      if (!studios.empty()) text(studios[0]);
+      if (it.status == "Continuing" || it.status == "Ended") text(it.status);
+      int seasons = it.childCount;
+      int episodes = it.details.episodeCount > 0 ? it.details.episodeCount : seerrDetails().episodeCount;
+      std::string count = seasons > 0 ? plural(seasons, "season", "seasons") : "";
+      if (episodes > 0) count += (count.empty() ? "" : ", ") + plural(episodes, "episode", "episodes");
+      text(count);
+    } else {
+      if (it.kind == ItemKind::Episode)
+        text(media::dateText(it.premiereDate));
+      else if (it.year)
+        text(std::to_string(it.year));
+      if (!it.officialRating.empty()) parts.push_back({K::Box, it.officialRating});
+      text(media::runtimeText(it.runtime));
+      if (!external_) {
+        double left = it.runtime - (it.user.inProgress() ? it.user.position : 0);
+        std::string ends = media::endsAtText(left);
+        if (!ends.empty()) parts.push_back({K::Dim, ends});
+      }
+    }
+    if (it.kind != ItemKind::Episode) {
+      std::vector<std::string> g(it.genres.begin(), it.genres.begin() + std::min<size_t>(3, it.genres.size()));
+      text(joined(g, 3));
+    }
+    meta_->setParts(std::move(parts));
+    meta_->setVisible(!meta_->empty());
+
+    std::vector<MetaRow::Part> rp;
+    char buf[16];
+    if (it.communityRating > 0) {
+      std::snprintf(buf, sizeof buf, "%.1f", it.communityRating);
+      rp.push_back({K::Star, buf});
+    }
+    if (ratings_v_.critics >= 0)
+      rp.push_back({K::Tomato, std::to_string(ratings_v_.critics) + "%", ratings_v_.criticsFresh});
+    else if (it.criticRating > 0)
+      rp.push_back({K::Tomato, std::to_string(int(it.criticRating + 0.5)) + "%", it.criticRating >= 60});
+    if (ratings_v_.audience >= 0)
+      rp.push_back({K::Popcorn, std::to_string(ratings_v_.audience) + "%", ratings_v_.audienceUpright});
+    if (ratings_v_.imdb > 0) {
+      std::snprintf(buf, sizeof buf, "%.1f", ratings_v_.imdb);
+      rp.push_back({K::Imdb, buf});
+    }
+    for (auto& b : media::techBadges(tech_info_)) rp.push_back({K::Badge, b});
+    ratings_->setParts(std::move(rp));
+    ratings_->setVisible(!ratings_->empty());
+  }
+
+  // Cast first, then guest stars and the crew; beside the synopsis, who
+  // stars in it and who directed or created it.
+  void fillPeople(const media::Item& it) {
+    cast_items_.clear();
+    for (const char* type : {"Actor", "GuestStar"})
+      for (auto& p : it.people)
+        if (p.type == type && cast_items_.size() < 30) cast_items_.push_back(p);
+    std::vector<media::Person> crew = media::peopleOfType(it, {"Director", "Writer", "Producer"});
+    for (auto& p : crew) {
+      media::Person c = p;
+      if (c.role.empty()) c.role = c.type;
+      if (cast_items_.size() < 42) cast_items_.push_back(c);
+    }
+    castBox_->setVisible(!cast_items_.empty());
+    cast_->setCount(int(cast_items_.size()));
+    cast_->rebindAll();
+
+    std::vector<media::Person> stars = media::peopleOfType(it, {"Actor"});
+    if (stars.empty()) stars = media::peopleOfType(it, {"GuestStar"});
+    std::vector<media::Person> directors = media::peopleOfType(it, {"Director"});
+    std::vector<media::Person> creators;
+    for (auto& p : it.people)
+      if (p.role == "Creator") creators.push_back(p);
+    std::vector<media::Person> writers = media::peopleOfType(it, {"Writer"});
+    std::pair<std::string, std::string> lines[2];
+    int n = 0;
+    if (!stars.empty()) lines[n++] = {"Starring", media::joinNames(stars, 3)};
+    if (!creators.empty())
+      lines[n++] = {"Created by", media::joinNames(creators, 2)};
+    else if (!directors.empty())
+      lines[n++] = {directors.size() > 1 ? "Directors" : "Director", media::joinNames(directors, 2)};
+    else if (!writers.empty())
+      lines[n++] = {writers.size() > 1 ? "Writers" : "Writer", media::joinNames(writers, 2)};
+    for (int i = 0; i < 2; ++i) {
+      sideHead_[i]->setText(i < n ? lines[i].first : "");
+      sideText_[i]->setText(i < n ? lines[i].second : "");
+      sideHead_[i]->setVisible(i < n);
+      sideText_[i]->setVisible(i < n);
+    }
+    side_->setVisible(n > 0);
+  }
+
+  // The columns at the bottom: dates, studio, money; languages; picture
+  // and sound; links; tags.
+  void fillInfo() {
+    const media::Item& it = item_;
+    const media::Details& sd = seerrDetails();
+    facts_->clear();
+    release_->clear();
+    money_->clear();
+    langs_->clear();
+    tech_->clear();
+    bool show = isShow(), episode = isEpisode();
+    const auto& studios = !it.details.studios.empty() ? it.details.studios : sd.studios;
+    facts_->add(show ? (studios.size() > 1 ? "Networks" : "Network") : (studios.size() > 1 ? "Studios" : "Studio"),
+                joined(studios, 3));
+    std::string released = media::dateText(it.premiereDate, true);
+    std::string theatrical;
+    for (auto& rd : sd.releases)
+      if (rd.kind == "Theatrical") theatrical = media::dateText(rd.date, true);
+    facts_->add(show ? "First aired" : episode ? "Aired" : "Released", released.empty() ? theatrical : released);
+    if (show && it.status == "Ended") facts_->add("Last aired", media::dateText(it.endDate, true));
+    if (show && !sd.nextAirDate.empty()) {
+      std::string code;
+      if (sd.nextSeason >= 0) code = "S" + std::to_string(sd.nextSeason);
+      if (sd.nextEpisode >= 0) code += (code.empty() ? "E" : " E") + std::to_string(sd.nextEpisode);
+      std::string date = media::dateText(sd.nextAirDate, true);
+      facts_->add("Next episode", code.empty() ? date : code + ", " + date);
+    }
+    if (!show) facts_->add("Run time", media::runtimeText(it.runtime));
+    facts_->add("Rated", it.officialRating);
+    if (!sd.originalLanguage.empty()) facts_->add("Original language", media::langName(sd.originalLanguage));
+    // The theatrical date once: under Released when that is the same day.
+    std::string shownRelease = released.empty() ? theatrical : released;
+    for (auto& rd : sd.releases) {
+      std::string date = media::dateText(rd.date, true);
+      if (rd.kind != "Theatrical" || date != shownRelease) release_->add(rd.kind, date);
+    }
+    money_->add("Budget", media::moneyText(sd.budget));
+    money_->add("Worldwide", media::moneyText(sd.revenue));
+
+    langs_->add("Audio", joined(tech_info_.audioLanguages, 6));
+    langs_->add("Subtitles", joined(tech_info_.subtitleLanguages, 6));
+
+    const media::TechInfo& t = tech_info_;
+    std::string video = t.resolution;
+    if (!t.videoCodec.empty()) video += (video.empty() ? "" : " ") + t.videoCodec;
+    if (!t.hdr.empty()) video += (video.empty() ? "" : ", ") + t.hdr;
+    tech_->add("Video", video);
+    std::string audio = t.audio;
+    if (!t.channels.empty()) audio += (audio.empty() ? "" : " ") + t.channels;
+    tech_->add("Audio", audio);
+    if (!it.sources.empty() && it.sources[0].size > 0) {
+      char buf[48];
+      double gb = double(it.sources[0].size) / double(1 << 30);
+      std::snprintf(buf, sizeof buf, gb >= 1 ? "%.1f GB" : "%.0f MB", gb >= 1 ? gb : gb * 1024);
+      std::string container = it.sources[0].container.substr(0, it.sources[0].container.find(','));
+      for (char& c : container) c = char(std::toupper(static_cast<unsigned char>(c)));
+      tech_->add("File", container.empty() ? std::string(buf) : container + ", " + buf);
+    }
+
+    // Links for a phone, not offline (there is no phone to hand them to
+    // without a network either, but the codes need nothing).
+    std::string imdb = !it.details.imdbId.empty() ? it.details.imdbId : sd.imdbId;
+    std::vector<std::pair<std::string, std::string>> links;
+    if (!imdb.empty() && !episode) links.push_back({"IMDb", imdbUrl(imdb)});
+    if (std::string tmdb = tmdbUrl(it); !tmdb.empty()) links.push_back({"TMDB", tmdb});
+    if (links != shownLinks_) {
+      shownLinks_ = links;
+      b_.focus().forgetWithin(linkRow_);
+      linkRow_->clearChildren();
+      for (auto& [name, url] : links) {
+        auto* tile = linkRow_->add<LinkTile>(name, url);
+        tile->onActivate = [this, tile] { openLink(tile); };
+      }
+      links_->setVisible(!links.empty());
+    }
+    tags_->setText(joined(it.details.tags, 12, "  \xC2\xB7  "));
+    tags_->setVisible(!it.details.tags.empty());
+    second_->setVisible(!release_->empty() || !money_->empty());
+    third_->setVisible(!langs_->empty() || !tech_->empty());
+    infoBox_->setVisible(!facts_->empty() || !release_->empty() || !money_->empty() || !langs_->empty() ||
+                         !tech_->empty() || !links.empty());
+  }
+
+  // The rows that come from separate requests, each asked for once, when
+  // what it needs is known. None of them holds up the page.
+  void loadMore() {
+    media::Repository* r = repo();
+    if (!r) return;
+    std::weak_ptr<bool> alive = alive_;
+    bool film = item_.kind == ItemKind::Movie, show = isShow();
+    if (!external_ && (film || show) && !askedSimilar_) {
+      askedSimilar_ = true;
+      r->similar(item_, [this, alive](const media::Result<std::vector<media::Item>>& res) {
+        if (alive.expired() || !res.ok) return;
+        similarRaw_ = res.value;
+        updateSimilar();
+      });
+    }
+    bool extras = item_.details.trailerCount != 0 || item_.details.extraCount != 0;
+    if (!external_ && (film || show || (isEpisode() && item_.details.extraCount > 0)) && extras && !askedExtras_) {
+      askedExtras_ = true;
+      r->extras(item_, [this, alive](const media::Result<std::vector<media::Item>>& res) {
+        if (alive.expired() || !res.ok) return;
+        extras_.set(res.value);
+      });
+    }
+    if (!external_ && film && !item_.details.collectionTmdbId.empty() && !askedCollection_) {
+      askedCollection_ = true;
+      r->collection(item_, [this, alive](const media::Result<media::Row>& res) {
+        if (alive.expired() || !res.ok) return;
+        // A box set of one says nothing.
+        bool some = res.value.items.size() > 1;
+        if (some) collection_.title->setText(res.value.title);
+        collection_.set(some ? res.value.items : std::vector<media::Item>{});
+        updateSimilar();
+      });
+    }
+    if (!r->canRequest() || item_.tmdbId.empty() || !(film || show)) return;
+    if (!askedRatings_) {
+      askedRatings_ = true;
+      r->ratings(item_, [this, alive](const media::Result<media::Ratings>& res) {
+        if (alive.expired() || !res.ok) return;
+        ratings_v_ = res.value;
+        updateMeta();
+      });
+    }
+    if (!askedRecommended_) {
+      askedRecommended_ = true;
+      r->recommended(item_, [this, alive](const media::Result<std::vector<media::Item>>& res) {
+        if (alive.expired() || !res.ok) return;
+        recommended_.set(res.value);
+      });
+    }
+    // A library film: Seerr's facts (budget, release dates). Shows get
+    // them with Seerr's view of their seasons (loadView).
+    if (!external_ && film && !askedFacts_) {
+      askedFacts_ = true;
+      r->requestView(item_, [this, alive](const media::Result<media::Item>& res) {
+        if (alive.expired() || !res.ok) return;
+        seerrFacts_ = res.value;
+        updateMeta();
+        fillInfo();
+      });
+    }
+  }
+
+  // Similar titles without this one and the box set's films.
+  void updateSimilar() {
+    std::vector<media::Item> out;
+    for (auto& it : similarRaw_) {
+      bool dup = it.id == item_.id;
+      for (auto& c : collection_.items) dup |= c.id == it.id;
+      if (!dup) out.push_back(it);
+    }
+    similar_.set(std::move(out));
+  }
+
+  void openLink(LinkTile* tile) {
+    closePopup();
+    auto* scrim = root_->add<PageScrim>();
+    scrim->width = 1920;
+    scrim->height = 1080;
+    scrim->axis = Axis::Stack;
+    scrim->align = Align::Center;
+    scrim->justify = Align::Center;
+    auto* pop = scrim->add<LinkPopup>(tile->name(), tile->url());
+    returnTo_ = tile;
+    pop->onClose = [this] {
+      // Closing destroys the popup that runs this: finish next frame.
+      std::weak_ptr<bool> alive = alive_;
+      b_.host().mainQueue().post([this, alive] {
+        if (!alive.expired()) closePopup();
+      });
+    };
+    scrim_ = scrim;
+    linkPopup_ = pop;
+    root_->invalidateLayout();
+    b_.focus().setFocus(pop->closeButton());
   }
 
   void load() {
@@ -475,6 +914,7 @@ class DetailScreen : public Screen {
       if (isEpisode() && item_.seasonId != rowSeason_) loadSeasonRow();
       // A library show: what Seerr has that the library lacks.
       if (!external_ && isShow() && res.final && !item_.tmdbId.empty()) loadView();
+      loadMore();
     });
     loadAccess();
     if (isEpisode()) loadSeasonRow();
@@ -846,12 +1286,15 @@ class DetailScreen : public Screen {
   void closePopup() {
     if (!scrim_) return;
     bool picking = picker_ != nullptr;
+    Node* back = linkPopup_ ? returnTo_ : picking ? static_cast<Node*>(request_) : download_;
     b_.focus().forgetWithin(scrim_);
     root_->removeChild(scrim_);
     scrim_ = nullptr;
     popup_ = nullptr;
     picker_ = nullptr;
-    b_.focus().setFocus(picking ? static_cast<Node*>(request_) : download_);
+    linkPopup_ = nullptr;
+    returnTo_ = nullptr;
+    b_.focus().setFocus(back);
   }
 
   // ---- requests (Seerr)
@@ -880,7 +1323,13 @@ class DetailScreen : public Screen {
       if (alive.expired() || !res.ok) return;
       view_ = res.value;
       hasView_ = true;
+      bool first = seerrFacts_.id.empty();
+      seerrFacts_ = res.value;
       updateRequest();
+      if (first) {
+        updateMeta();
+        fillInfo();
+      }
     });
   }
 
@@ -1148,7 +1597,23 @@ class DetailScreen : public Screen {
   Label* original_ = nullptr;
   Label *title_ = nullptr, *tagline_ = nullptr, *overview_ = nullptr, *playInfo_ = nullptr,
         *episodeInfo_ = nullptr;
-  MetaRow* meta_ = nullptr;
+  MetaRow *meta_ = nullptr, *ratings_ = nullptr;
+  Node* side_ = nullptr;
+  Label *sideHead_[2] = {}, *sideText_[2] = {};
+  CardRow extras_, chapters_, collection_, similar_, recommended_;
+  std::vector<media::Item> similarRaw_;
+  Node *infoBox_ = nullptr, *links_ = nullptr, *linkRow_ = nullptr, *second_ = nullptr, *third_ = nullptr;
+  FactColumn *facts_ = nullptr, *release_ = nullptr, *money_ = nullptr, *langs_ = nullptr, *tech_ = nullptr;
+  Label* tags_ = nullptr;
+  std::vector<std::pair<std::string, std::string>> shownLinks_;
+  LinkPopup* linkPopup_ = nullptr;
+  Node* returnTo_ = nullptr;  // focus after the link popup
+  media::TechInfo tech_info_;
+  media::Ratings ratings_v_;
+  media::Item seerrFacts_;  // Seerr's view of a library title
+  bool askedSimilar_ = false, askedExtras_ = false, askedCollection_ = false, askedRatings_ = false,
+       askedRecommended_ = false, askedFacts_ = false;
+  float clockT_ = 0;
   ActionButton *play_ = nullptr, *restart_ = nullptr, *watched_ = nullptr, *download_ = nullptr;
   ActionButton *request_ = nullptr, *state_ = nullptr, *show_ = nullptr;
   Label* seasonTitle_ = nullptr;

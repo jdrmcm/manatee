@@ -38,6 +38,8 @@ class BrowserHost {
   virtual MainQueue& mainQueue() = 0;
   virtual const std::string& deviceId() = 0;
   virtual void play(const media::Item& item, bool fromStart) = 0;
+  // Plays `item` from `seconds` in (a chapter).
+  virtual void playFrom(const media::Item& item, double seconds) { play(item, seconds <= 0); }
   virtual void signedIn(const media::Session& s) = 0;
   virtual void signOut() = 0;
   // Sign in over the offline library (back returns to it).
@@ -252,6 +254,9 @@ class Browser : public ui::NodeObserver {
   // Tells the top screen what played last.
   void playbackEnded(const media::Item& item);
   void openLibrary(const media::Item& library);
+  // Someone in the cast or crew; `backdrop` (the title they came from)
+  // dims behind their page.
+  void openPerson(const media::Person& person, const media::ImageRef& backdrop = {});
   void openSearch();
   // The downloads view; with a show, only that show's downloads.
   void openDownloads(const media::Item* show = nullptr);
