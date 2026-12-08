@@ -2635,7 +2635,7 @@ ScreenGeometry::Handle App::handleFor(const PointerCtx& ctx, Vec2 l) const {
 }
 
 void App::tick(const PointerState& p) {
-  if (p.source == PointerSource::Controller) haptics_.push_back({p.id, 0.25f, 0.012f});
+  if (p.source == PointerSource::Controller) haptics_.push_back({p.id, 0.1f, 0.006f});
 }
 
 void App::beginRotate(const PointerState& p, PointerCtx& ctx, Vec2 local) {
@@ -3359,17 +3359,24 @@ void App::buildScene() {
           OverlayShape::Kind::RoundRect, t * 0.5f);
       add({sx * (gap - thick * 0.5f + t * 0.5f), sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm}, col,
           OverlayShape::Kind::RoundRect, t * 0.5f);
-      // The ring: dots on a quarter circle about the corner, in the middle
-      // of the turn zone.
+      // The turn handle: a thin arc about the corner, in the middle of the
+      // turn zone. It shows only when the ray comes near the corner (on
+      // the bracket or the arc) and thickens on the arc itself.
       float ring = ringHot_[c].value;
-      Color rc = mix(Color::hex(0xF4F5F7FF), th.accent, ring);
-      rc = rc.withAlpha(handleAlpha * lerpf(resizing || turning ? 0.3f : 0.55f, 1.f, ring));
-      float rr = zone * (ScreenGeometry::kResizeOut + ScreenGeometry::kRotateOut) * 0.5f;
-      float dot = thick * (1.3f + 0.5f * ring);
-      constexpr int kDots = 7;
-      for (int k = 0; k < kDots; ++k) {
-        float a = radians(8 + 74.0f * k / (kDots - 1));
-        add({sx * rr * std::cos(a), sy * rr * std::sin(a)}, {dot, dot}, rc, OverlayShape::Kind::Disc, 0);
+      float near = std::max(hot, ring);
+      if (near > 0.01f) {
+        Color rc = mix(Color::hex(0xF4F5F7FF), th.accent, ring);
+        rc = rc.withAlpha(handleAlpha * near * lerpf(0.6f, 1.f, ring));
+        OverlayShape s;
+        s.kind = OverlayShape::Kind::Arc;
+        // Local +X points out of the corner, along the diagonal.
+        float diag = std::atan2(sy, sx);
+        s.pose = {base, q * Quat::axisAngle({0, 0, 1}, diag)};
+        s.radius = zone * (ScreenGeometry::kResizeOut + ScreenGeometry::kRotateOut) * 0.5f;
+        s.width = thick * (0.8f + 0.5f * ring);
+        s.aperture = radians(34);
+        s.color = rc;
+        scene_.overlay.push_back(s);
       }
     }
   }

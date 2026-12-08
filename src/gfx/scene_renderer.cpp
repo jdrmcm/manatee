@@ -107,7 +107,8 @@ void main() {
 }
 )";
 
-// params: x = kind (0 round rect, 1 disc, 2 ray), y = half width, z = half height, w = radius
+// params: x = kind (0 round rect, 1 disc, 2 ray, 3 arc), y = half width, z = half height, w = radius
+// (arc: y = radius, z = half thickness, w = half aperture about +x)
 const char* kOverlayFS = R"(
 in vec2 v_local; in vec4 v_color; in vec4 v_params;
 out vec4 o_color;
@@ -130,6 +131,15 @@ void main() {
     // Dark rim so the cursor reads on bright video.
     float rim = smoothstep(hs.x * 0.62, hs.x * 0.72, r);
     rgb = mix(rgb, vec3(0.02), rim * 0.85);
+  } else if (kind == 3) {
+    // Arc with round ends.
+    float r = length(v_local);
+    float ang = abs(atan(v_local.y, v_local.x));
+    vec2 end = hs.x * vec2(cos(v_params.w), sin(v_params.w));
+    vec2 p = vec2(v_local.x, abs(v_local.y));
+    float d = ang <= v_params.w ? abs(r - hs.x) - hs.y : length(p - end) - hs.y;
+    float aa = fwidth(d);
+    a = clamp(0.5 - d / max(aa, 1e-6), 0.0, 1.0);
   } else {
     // Ray: fade along its length (local.y 0 at origin, 1 at the end) and across.
     float across = 1.0 - smoothstep(0.55, 1.0, abs(v_local.x));
@@ -280,16 +290,18 @@ void SceneRenderer::drawOverlay(const std::vector<OverlayShape>& shapes, const M
       push(p3, {-1, 1}, s.color, 2, {}, 0);
       continue;
     }
-    float kind = s.kind == OverlayShape::Kind::Disc ? 1.f : 0.f;
-    Vec2 hs{s.size.x * 0.5f, s.size.y * 0.5f};
+    bool arc = s.kind == OverlayShape::Kind::Arc;
+    float kind = arc ? 3.f : s.kind == OverlayShape::Kind::Disc ? 1.f : 0.f;
+    Vec2 hs = arc ? Vec2{s.radius, s.width * 0.5f} : Vec2{s.size.x * 0.5f, s.size.y * 0.5f};
     // Grow the quad a little so edge antialiasing has room.
-    float g = std::max(hs.x, hs.y) * 0.15f;
-    Vec2 e{hs.x + g, hs.y + g};
+    float ext = arc ? s.radius + s.width : std::max(hs.x, hs.y);
+    float g = ext * 0.15f;
+    Vec2 e = arc ? Vec2{ext + g, ext + g} : Vec2{hs.x + g, hs.y + g};
     Vec2 corners[4] = {{-e.x, -e.y}, {e.x, -e.y}, {e.x, e.y}, {-e.x, e.y}};
     Vec3 w[4];
     for (int i = 0; i < 4; ++i) w[i] = s.pose.transform({corners[i].x, corners[i].y, 0});
     int idx[6] = {0, 1, 2, 0, 2, 3};
-    for (int i : idx) push(w[i], corners[i], s.color, kind, hs, s.radius);
+    for (int i : idx) push(w[i], corners[i], s.color, kind, hs, arc ? s.aperture : s.radius);
   }
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

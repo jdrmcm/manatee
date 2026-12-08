@@ -31,6 +31,7 @@ std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& shapes, V
     // Rounded rects and discs: the renderer grows the quad by 15% for
     // antialiasing; the card does the same.
     Vec2 hs{s.size.x * 0.5f, s.size.y * 0.5f};
+    if (s.kind == OverlayShape::Kind::Arc) hs = {s.radius + s.width, s.radius + s.width};
     float g = std::max(hs.x, hs.y) * 0.15f;
     Vec2 e{hs.x + g, hs.y + g};
     if (s.group >= 0) {
@@ -58,8 +59,10 @@ std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& shapes, V
   for (OverlayCard& c : out) {
     if (c.cellW) continue;
     float a = c.half.x / std::max(c.half.y, 1e-6f);
-    c.cellW = a >= 1 ? 128 : std::max(16, int(std::lround(128 * a)));
-    c.cellH = a >= 1 ? std::max(16, int(std::lround(128 / a))) : 128;
+    // A thin arc needs more pixels across its circle to stay smooth.
+    int cell = !c.shapes.empty() && c.shapes[0]->kind == OverlayShape::Kind::Arc ? 192 : 128;
+    c.cellW = a >= 1 ? cell : std::max(16, int(std::lround(cell * a)));
+    c.cellH = a >= 1 ? std::max(16, int(std::lround(cell / a))) : cell;
   }
   return out;
 }

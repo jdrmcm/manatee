@@ -543,12 +543,12 @@ gives the old release for comparison.
    5 s, and which file under `/sys/class/power_supply` reports the
    charger (`grep . /sys/class/power_supply/*/{type,online,status,scope}`).
 9. **Turning the screen.** Point just outside a corner: the bracket lights
-   (resize); a little further out the dotted ring lights (turn). Drag the
-   ring round: the screen turns in 15 degree steps, each step shows its
+   (resize) and a thin arc shows round the corner; a little further out
+   the arc lights (turn). Drag the arc round: the screen turns in 15 degree steps, each step shows its
    angle over the screen and ticks in the controller. A double press on
-   the ring levels it. The picture's own corners take clicks (a button in
-   a corner of a page). Say whether the ticks can be felt and whether the
-   ring is easy to find.
+   the arc levels it. The picture's own corners take clicks (a button in
+   a corner of a page). Say whether the ticks can be felt (they are
+   faint on purpose) and whether the arc is easy to find.
 10. **Pinned.** Pick Pinned, look around inside the screen and glance to
    the side and back: nothing moves. Turn the head 60 degrees and hold it:
    about half a second later the screen comes round over about a second,

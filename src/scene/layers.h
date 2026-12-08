@@ -55,10 +55,11 @@ struct Layer {
 };
 
 struct OverlayShape {
-  enum class Kind { RoundRect, Disc, Ray } kind = Kind::RoundRect;
+  enum class Kind { RoundRect, Disc, Ray, Arc } kind = Kind::RoundRect;
   Pose pose;      // center; the shape lies in the local XY plane
   Vec2 size;      // meters
-  float radius = 0;
+  float radius = 0;  // corners; for an arc, its radius (width is its thickness)
+  float aperture = 0;  // arc: half its angle about local +X, radians
   Color color;
   Vec3 a, b;      // ray endpoints
   float width = 0;

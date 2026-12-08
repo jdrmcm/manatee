@@ -429,10 +429,11 @@ the turn zone is a band beyond it, out to 2.1 zone sizes. A zone size is
 7% of the screen's distance, 6 to 60 cm, and at most 30% of the screen's
 shorter side.
 
-A bracket just outside each corner marks the resize handle, and a dotted
-quarter ring round the corner, in the middle of its band, the turn
-handle. They fade in (0.2 s, eased) while a pointer moves on the screen
-or drags it, and out after it rests. The handle under the ray eases to
+A bracket just outside each corner marks the resize handle, and a thin
+arc round the corner, in the middle of its band, the turn handle
+(`OverlayShape::Kind::Arc`). The brackets fade in (0.2 s, eased) while a
+pointer moves on the screen or drags it, and out after it rests; an arc
+shows only while the ray is on its corner's bracket or on the arc. The handle under the ray eases to
 the accent colour; a bracket grows from its outer corner, so it does not
 shift. A handle keeps its hot state until the ray leaves a zone a quarter
 larger (no flicker for a shaking hand on the edge). A resize hits the
@@ -443,7 +444,7 @@ Dragging a ring turns the screen in its own plane as the ray goes round
 the screen's center (`ScreenManipulator::updateRotate`), snapped to 15
 degree steps, with anything within 10 degrees of level taken as level.
 Each step shows the angle over the screen ("15°", "Level") and, on a
-controller, plays a light tick (`SceneFrame::haptics`, an OpenXR
+controller, plays a faint tick (amplitude 0.1 for 6 ms; `SceneFrame::haptics`, an OpenXR
 vibration action on each hand's haptic output). A double press on a ring
 (two presses within 0.45 s, the first without a turn) levels the
 screen.

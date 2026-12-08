@@ -66,8 +66,8 @@ UxPlay's output to `airplay.log`.
 
 Desktop controls: the mouse is the controller ray (left click selects,
 left drag scrolls the library like a finger, left drag on the picture
-moves the screen, drag just outside a corner to resize, drag the dotted
-ring beyond a corner to turn the screen (double-click it to level it), the
+moves the screen, drag just outside a corner to resize, drag the arc
+beyond a corner to turn the screen (double-click it to level it), the
 wheel scrolls, and pushes and pulls while dragging the screen). Right drag
 looks around. Arrow keys navigate, Enter selects, Esc goes back, Space
 plays or pauses, R recenters, M or Tab shows the controls (the quick bar
