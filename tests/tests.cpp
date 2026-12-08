@@ -648,6 +648,8 @@ static void testDetailMapping() {
 
   // Words and numbers.
   CHECK(clockText(21, 42, false) == "21:42" && clockText(21, 42, true) == "9:42 PM");
+  CHECK(steam24HourClock(R"("FriendsUIJSON"		"{\"nChatFontSize\":2,\"b24HourClock\":true,\"x\":1}")") == 1);
+  CHECK(steam24HourClock(R"({\"b24HourClock\":false})") == 0 && steam24HourClock("{}") == -1);
   CHECK(clockText(0, 5, true) == "12:05 AM" && clockText(12, 0, true) == "12:00 PM" && clockText(7, 3, false) == "07:03");
   CHECK(dateText("2021-03-05") == "5 Mar 2021" && dateText("2021-03-05T00:00:00Z", true) == "5 March 2021");
   CHECK(dateText("soon").empty() && dateText("").empty());
