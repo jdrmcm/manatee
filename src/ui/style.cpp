@@ -435,8 +435,9 @@ void drawPageVeil(Painter& p, const Rect& r, float a0, float a1, bool vertical) 
       return;
     }
     case StyleId::Glass: {
-      // The page's glass again, fading in.
-      Color c0 = white(a0), c1 = white(a1);
+      // The page's glass again, fading in; artwork under it still glows
+      // through a little.
+      Color c0 = white(a0 * 0.9f), c1 = white(a1 * 0.9f);
       Color cs[4] = {c0, vertical ? c0 : c1, c1, vertical ? c1 : c0};
       const Backdrop& b = gBackdrop;
       if (b.texture && b.size.x > 0) {
@@ -540,7 +541,7 @@ ControlPaint drawControl(Painter& p, const Rect& r, float radius, const Look& k,
     case StyleId::Glass: {
       if (kind != ControlKind::Tab && lift > 0.003f) {
         p.shadow(r.offset(0, 8 * lift), radius, 24, black(0.28f * lift));
-        p.shadow(r, radius, 18, white(0.07f * lift));
+        p.shadow(r, radius, 20, white(0.10f * lift));
       }
       if (kind == ControlKind::Primary || kind == ControlKind::Chosen) {
         Color base = mix(th.accent, Color{0, 0, 0, 1}, 0.34f);
@@ -555,7 +556,7 @@ ControlPaint drawControl(Painter& p, const Rect& r, float radius, const Look& k,
       } else if (kind == ControlKind::Quiet) {
         glassPlatter(p, r, radius, 0.14f * lift, lift);
       } else {
-        glassPlatter(p, r, radius, 0.10f + 0.10f * lift, 0.6f + 0.4f * lift);
+        glassPlatter(p, r, radius, 0.09f + 0.19f * lift, 0.55f + 0.6f * lift);
       }
       drawSheen(p, r, radius, lift * 0.6f);
       drawFlash(p, r, radius, k.press);
