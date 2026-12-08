@@ -156,7 +156,11 @@ videos.
 
 - Steam Workshop environments (needs Steamworks and an App ID): each item
   is a folder in the layout `scene/environments.h` reads (panorama.jpg,
-  info.json, thumb.jpg), dropped beside the user's own.
+  info.json, thumb.jpg), dropped beside the user's own. The Steam build
+  then bundles only one or two panoramas, and the picker gets a Browse
+  button that opens the Workshop.
+- Panoramas as cube maps, converted on load, to remove the pinching at the
+  top and bottom of the sphere.
 - Depth for panoramas: run a depth model (Depth Anything V2 or similar)
   on each panorama once, offline, ship the depth map beside the image, and
   push the sphere's points out to their distance. Gives parallax with head
