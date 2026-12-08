@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "media/tracks.h"
 
@@ -162,8 +165,51 @@ std::string clockText(int hour, int minute, bool twelveHour) {
   return buf;
 }
 
+int steam24HourClock(const std::string& sharedconfig) {
+  // Inside a JSON string in the VDF, so the quotes come escaped.
+  for (const char* key : {"\\\"b24HourClock\\\":", "\"b24HourClock\":"}) {
+    size_t at = sharedconfig.find(key);
+    if (at == std::string::npos) continue;
+    at += std::string(key).size();
+    if (sharedconfig.compare(at, 4, "true") == 0) return 1;
+    if (sharedconfig.compare(at, 5, "false") == 0) return 0;
+  }
+  return -1;
+}
+
+namespace {
+
+// The setting from the Steam user who used this machine last: the newest
+// userdata/<id>/7/remote/sharedconfig.vdf.
+int steamClockSetting() {
+  namespace fs = std::filesystem;
+  const char* home = std::getenv("HOME");
+  if (!home) return -1;
+  std::error_code ec;
+  fs::path newest;
+  fs::file_time_type newestTime{};
+  for (const char* root : {"/.steam/steam/userdata", "/.local/share/Steam/userdata"}) {
+    fs::path dir = fs::path(home).concat(root);
+    for (const auto& user : fs::directory_iterator(dir, ec)) {
+      fs::path f = user.path() / "7" / "remote" / "sharedconfig.vdf";
+      auto t = fs::last_write_time(f, ec);
+      if (ec) continue;
+      if (newest.empty() || t > newestTime) newest = f, newestTime = t;
+    }
+    if (!newest.empty()) break;
+  }
+  if (newest.empty()) return -1;
+  std::ifstream in(newest);
+  std::stringstream text;
+  text << in.rdbuf();
+  return steam24HourClock(text.str());
+}
+
+}  // namespace
+
 bool uses12HourClock() {
   static const bool twelve = [] {
+    if (int steam = steamClockSetting(); steam >= 0) return steam == 0;
     // The locale's own time format, without touching the process locale
     // (number parsing depends on it).
     locale_t loc = newlocale(LC_TIME_MASK, "", locale_t(0));

@@ -30,8 +30,13 @@ std::vector<std::string> techBadges(const TechInfo& t);
 
 // "21:42", or "9:42 PM" on a 12 hour clock.
 std::string clockText(int hour, int minute, bool twelveHour);
-// True when the system's time locale (LC_ALL, LC_TIME, LANG) writes times
-// on a 12 hour clock.
+// Steam's own "24-hour clock" choice from the text of a user's
+// sharedconfig.vdf (`"b24HourClock":true` in FriendsUIJSON): 1 for 24
+// hours, 0 for 12, -1 when the file doesn't say.
+int steam24HourClock(const std::string& sharedconfig);
+// True for a 12 hour clock. Steam's setting wins (Steam starts apps with
+// en_US, which would always say 12); the time locale (LC_ALL, LC_TIME,
+// LANG) decides without it.
 bool uses12HourClock();
 // "Ends at 9:42 PM": now plus `secondsLeft`, local time. Empty when there
 // is nothing left.
