@@ -1,6 +1,7 @@
 // Player controls (scrub bar, transport, track buttons), the quick bar
 // under the screen (curve, plane mode and placement on one row;
-// environment, brightness and night on the other), the track pickers, the hand dock
+// passthrough, environment, brightness and night on the other), the track
+// pickers and the environment picker, the hand dock
 // (Back and Menu for hands without buttons), the tracking badge and a short
 // notice line.
 #pragma once
@@ -29,7 +30,9 @@ struct PlayerActions {
   std::function<void()> toggleCurve;
   std::function<void()> playNext;
   std::function<void()> dismissUpNext;
-  std::function<void(Environment)> environment;
+  std::function<void()> togglePassthrough;
+  std::function<void()> openEnvironments;  // the environment picker
+  std::function<void(const std::string&)> selectEnvironment;
   std::function<void(int)> brightness;  // steps up or down
   std::function<void()> toggleNight;
   std::function<void()> togglePlane;
@@ -40,7 +43,8 @@ struct PlayerActions {
 
 // What the quick bar shows besides the screen placement.
 struct ViewState {
-  Environment environment = Environment::Void;
+  std::string environmentName = "Void";
+  bool passthrough = false;
   bool passthroughAvailable = false;
   float brightness = 1;
   bool night = false;
@@ -55,7 +59,16 @@ double upNextLead(const std::vector<Chapter>& chapters, double duration, double 
 
 class PlayerUI {
  public:
-  enum class Picker { None, Audio, Subtitles };
+  enum class Picker { None, Audio, Subtitles, Environment };
+
+  // One entry of the environment picker.
+  struct EnvChoice {
+    std::string id, name;
+    media::ImageRequest thumb;  // invalid: none (Void)
+  };
+  // What the environment picker lists, and the current one. Rebuilds it
+  // if it is open.
+  void setEnvironments(std::vector<EnvChoice> list, const std::string& current);
 
   explicit PlayerUI(PlayerActions actions);
 
@@ -90,6 +103,7 @@ class PlayerUI {
   // The first tile, where focus lands when the quick bar opens.
   ui::Node* quickFirst() const { return curve_; }
   ui::Node* planeButton() const { return plane_; }
+  ui::Node* environmentButton() const { return env_; }
   ui::Box* pickerBox() const { return pickerBox_; }
   ui::Node* audioButton() const { return audio_; }
   ui::Node* subsButton() const { return subs_; }
@@ -130,7 +144,10 @@ class PlayerUI {
   ui::Button* subs_ = nullptr;
   ui::Button* comments_ = nullptr;
   ui::Button* curve_ = nullptr;
-  ui::Button* envs_[3] = {};
+  ui::Button* passthrough_ = nullptr;
+  ui::Button* env_ = nullptr;
+  std::vector<EnvChoice> envChoices_;
+  std::string envCurrent_;
   ui::Button* dimmer_ = nullptr;
   ui::Button* brighter_ = nullptr;
   ui::Button* level_ = nullptr;

@@ -150,8 +150,25 @@ videos.
   converter (the code already prefers P010; it has not run).
 - Zero-copy 10-bit frames into the GL context.
 - VP9 in hardware, once the decoder firmware is stable with it.
-- A quality setting for the Theater environment.
 - Send FFmpeg patch 0009 (`hevc_mp4toannexb` parameter sets) upstream.
+
+## Environments
+
+- Steam Workshop environments (needs Steamworks and an App ID): each item
+  is a folder in the layout `scene/environments.h` reads (panorama.jpg,
+  info.json, thumb.jpg), dropped beside the user's own.
+- Depth for panoramas: run a depth model (Depth Anything V2 or similar)
+  on each panorama once, offline, ship the depth map beside the image, and
+  push the sphere's points out to their distance. Gives parallax with head
+  movement at little cost. Works for users' own panoramas if the tool to
+  make the depth map ships too.
+- glTF scenes: load a `.glb` from the same environment folder (cgltf).
+  Baked or unlit textures only, with limits on triangles and texture size
+  for the Frame. Sources: Poly Haven models (CC0), Kenney and Quaternius
+  (CC0), Sketchfab rooms with baked lighting (CC-BY or CC0; keep the
+  credits).
+- Gaussian splats of real places, if the Frame can draw enough of them in
+  stereo. Check licenses of public captures.
 
 ## Maybe
 

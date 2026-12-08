@@ -47,6 +47,7 @@ constexpr double kStickFirstRepeat = 0.38, kStickRepeat = 0.14;
 constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt shows
 constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
 constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
+constexpr float kPlayDim = 0.4f;          // the environment's brightness while a film plays, with dimming on
 
 float smoothK(float dt, float tau) { return 1.0f - std::exp(-dt / tau); }
 
@@ -174,13 +175,17 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   ui::setAccent(config_.getString("ui.accent", ui::kDefaultAccent));
   stab_.setPlaneMode(planeMode_);
   {
-    std::string e = config_.getString("view.env", "void");
-    env_ = e == "cinema" ? Environment::Cinema : e == "passthrough" ? Environment::Passthrough : Environment::Void;
+    // Before environments were folders, view.env was void, cinema or
+    // passthrough. The cinema room is gone; passthrough is a switch now.
+    std::string e = config_.getString("view.env", kVoidEnvironment);
+    passthroughOn_ = config_.getBool("view.passthrough", e == "passthrough");
+    envId_ = e == "cinema" || e == "passthrough" || e.empty() ? kVoidEnvironment : e;
+    envDim_ = config_.getBool("view.envdim", true);
   }
   brightness_ = clampf(config_.getFloat("view.brightness", 1.0f), 0.3f, 1.0f);
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
-  if (!tintPass_.init() || !screenLight_.init()) return false;
+  if (!tintPass_.init()) return false;
   mainQueue_.setWake(wake);
 
   VideoOptions vo = opts.video;
@@ -236,7 +241,9 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     upNextDismissed_ = true;
     showUpNext(false);
   };
-  a.environment = [this](Environment e) { setEnvironment(e); };
+  a.togglePassthrough = [this] { setPassthrough(!passthroughOn_); };
+  a.openEnvironments = [this] { mainQueue_.post([this] { openEnvironmentPicker(); }); };
+  a.selectEnvironment = [this](const std::string& id) { setEnvironment(id); };
   a.brightness = [this](int d) { stepBrightness(d); };
   a.toggleNight = [this] { setNight(!night_); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
@@ -311,6 +318,15 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   dataRoot_ = !opts.configDir.empty() ? opts.configDir + "/data" : dataDir();
   volumeSource_ = std::make_unique<media::SystemVolumes>();
   volumes_ = std::make_unique<media::VolumeList>(volumeSource_.get(), dataRoot_ + "/downloads");
+  // Panoramas the user added sit beside the downloads; thumbnails made
+  // for them go to the cache.
+  // (Absolute: the image loader takes local files by absolute path.)
+  {
+    std::error_code ec;
+    envUserDir_ = std::filesystem::absolute(dataRoot_ + "/environments", ec).string();
+    envThumbDir_ = std::filesystem::absolute(cacheRoot_ + "/environment-thumbs", ec).string();
+  }
+  refreshEnvironments();
 #if MATINEE_YOUTUBE
   // yt-dlp and Deno live beside the downloads, outside the app bundle, so
   // they can be updated on their own.
@@ -435,7 +451,9 @@ void App::shutdown() {
   images_.reset();
   store_.close();
   stopTrace();
-  screenLight_.destroy();
+  work_.clear();
+  work_.waitIdle(3000);
+  pano_.clear();
   video_->shutdown();
   screenSurface_.reset();
   browserSurface_.reset();
@@ -455,9 +473,9 @@ void App::saveConfig() {
   config_.setBool("ray.tilt", rayTilt_.on());
   config_.setBool("screen.pinned", anchors_.pinned());
   config_.set("ui.accent", ui::accentId());
-  config_.set("view.env", env_ == Environment::Cinema        ? "cinema"
-                          : env_ == Environment::Passthrough ? "passthrough"
-                                                             : "void");
+  config_.set("view.env", envId_);
+  config_.setBool("view.passthrough", passthroughOn_);
+  config_.setBool("view.envdim", envDim_);
   config_.setFloat("view.brightness", brightness_);
   config_.setBool("view.night", night_);
   if (!config_.save(configPath_)) LOGW("could not save %s", configPath_.c_str());
@@ -555,13 +573,112 @@ void App::setPlacement(Placement p) {
   LOGI("placement %s", placementName(p));
 }
 
-void App::setEnvironment(Environment e) {
-  if (e == Environment::Passthrough && !passthroughAvailable_) return;
-  if (e == env_) return;
-  env_ = e;
+// ---------------------------------------------------------------- environments
+
+void App::refreshEnvironments() {
+  envs_ = listEnvironments(assetPath("environments"), envUserDir_);
+  ++envVersion_;
+  // A folder without thumb.jpg gets one made once, in the cache, named by
+  // the panorama's size and time so a new picture gets a new one.
+  for (auto& e : envs_) {
+    if (e.isVoid() || !e.thumb.empty()) continue;
+    std::error_code ec;
+    auto size = std::filesystem::file_size(e.panorama, ec);
+    auto time = std::filesystem::last_write_time(e.panorama, ec).time_since_epoch().count();
+    std::string thumb = envThumbDir_ + "/" + e.id + "-" + std::to_string(size) + "-" + std::to_string(time) + ".jpg";
+    if (std::filesystem::exists(thumb, ec)) {
+      e.thumb = thumb;
+      continue;
+    }
+    std::weak_ptr<bool> alive = alive_;
+    work_.post([this, alive, id = e.id, pano = e.panorama, thumb] {
+      if (!makeEnvironmentThumb(pano, thumb)) return;
+      mainQueue_.post([this, alive, id, thumb] {
+        auto a = alive.lock();
+        if (!a || !*a) return;
+        for (auto& x : envs_)
+          if (x.id == id) x.thumb = thumb;
+        ++envVersion_;
+      });
+    });
+  }
+}
+
+void App::openEnvironmentPicker() {
+  refreshEnvironments();
+  if (!quickShown_ && mode_ != Mode::Play) setQuickBar(true);
+  if (mode_ == Mode::Play) showControls(true);
+  std::vector<PlayerUI::EnvChoice> list;
+  for (auto& e : envs_) {
+    PlayerUI::EnvChoice c;
+    c.id = e.id;
+    c.name = e.name;
+    if (!e.thumb.empty()) c.thumb = {"env:" + e.thumb, e.thumb, {}};
+    list.push_back(std::move(c));
+  }
+  ui_->setEnvironments(std::move(list), envId_);
+  ui_->openPicker(PlayerUI::Picker::Environment, video_->state(), focus_, routers(), fonts_);
+  updateFocusScopes();
+  touchActivity();
+}
+
+void App::setEnvironment(const std::string& id) {
+  const EnvironmentInfo& e = findEnvironment(envs_, id);
+  if (e.id == envId_) return;
+  envId_ = e.id;
   configDirty_ = true;
   ++prefsVersion_;
   touchActivity();
+  LOGI("environment %s", e.isVoid() ? "void" : e.bundled ? e.id.c_str() : "of the user's");
+  std::vector<PlayerUI::EnvChoice> list;
+  for (auto& x : envs_) list.push_back({x.id, x.name, x.thumb.empty() ? media::ImageRequest{} : media::ImageRequest{"env:" + x.thumb, x.thumb, {}}});
+  ui_->setEnvironments(std::move(list), envId_);
+}
+
+void App::setPassthrough(bool on) {
+  if (on && !passthroughAvailable_) return;
+  if (on == passthroughOn_) return;
+  passthroughOn_ = on;
+  configDirty_ = true;
+  ++prefsVersion_;
+  touchActivity();
+  LOGI("passthrough %s", on ? "on" : "off");
+}
+
+void App::setEnvironmentDim(bool on) {
+  if (on == envDim_) return;
+  envDim_ = on;
+  configDirty_ = true;
+  ++prefsVersion_;
+}
+
+bool App::stepEnvironment(float dt) {
+  bool moving = false;
+  const EnvironmentInfo& want = findEnvironment(envs_, envId_);
+  if (want.id != envShownId_) {
+    // Fade the old one out, then swap.
+    envFade_.set(0);
+    if (envFade_.value < 0.01f || !pano_.texture()) {
+      envShownId_ = want.id;
+      if (want.isVoid())
+        pano_.clear();
+      else
+        pano_.load(want.panorama);
+    }
+    moving = true;
+  }
+  moving |= pano_.step();
+  if (want.id == envShownId_) {
+    if (pano_.failed() && !want.isVoid()) {
+      showNotice("Could not load " + want.name);
+      envId_ = envShownId_ = kVoidEnvironment;
+      pano_.clear();
+      ++prefsVersion_;
+    }
+    envFade_.set(pano_.texture() ? 1.f : 0.f);
+  }
+  moving |= envFade_.step(dt);
+  return moving;
 }
 
 void App::setAccent(const std::string& id) {
@@ -581,8 +698,11 @@ App::Prefs App::prefs() const {
   p.placement = placementMode();
   p.plane = planeMode_;
   p.rayTilt = rayTilt_.on();
-  p.environment = env_;
+  p.environment = envId_;
+  for (auto& e : envs_) p.environments.push_back({e.id, e.name});
+  p.passthrough = passthroughOn_;
   p.passthroughAvailable = passthroughAvailable_;
+  p.environmentDim = envDim_;
   media::background::Settings bg = media::background::loadSettings(config_);
   p.backgroundDownloads = bg.enabled;
   p.finishOnCharger = bg.charger;
@@ -1260,6 +1380,7 @@ void App::setQuickBar(bool show) {
     updateFocusScopes();
     focus_.setFocus(ui_->quickFirst());
   } else {
+    if (ui_->pickerKind() == PlayerUI::Picker::Environment) ui_->closePicker(focus_, routers());
     focus_.forgetWithin(&ui_->quickBar.root);
     browser_->restoreFocus();
   }
@@ -1326,10 +1447,10 @@ ResumeState App::suspend() {
 }
 
 void App::printView() {
-  std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d placement=%s "
+  std::printf("VIEW env=%s shown=%.2f passthrough=%.2f lights=%.2f brightness=%.1f night=%d plane=%d follow=%d placement=%s "
               "follows=%d fallback=%d trusted=%d jumps=%d tilt=%d lifecycle=%d paused=%d roll=%.0f handle=%d%s\n",
-              env_ == Environment::Cinema ? "cinema" : env_ == Environment::Passthrough ? "passthrough" : "void",
-              passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_),
+              envId_.c_str(), pano_.texture() ? envFade_.value : 0.f, passthrough_.value, ambient_.value,
+              brightness_, int(night_), int(planeMode_), int(followOn_),
               placementName(placementMode()), anchors_.follows(),
               int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(),
               int(rayTilt_.on()), int(lifecycle_), int(video_->state().paused), degrees(placement_.roll),
@@ -2275,7 +2396,8 @@ void App::update(const InputFrame& in) {
   updateFocusScopes();
   {
     ViewState v;
-    v.environment = env_;
+    v.environmentName = findEnvironment(envs_, envId_).name;
+    v.passthrough = passthroughOn_;
     v.passthroughAvailable = passthroughAvailable_;
     v.brightness = brightness_;
     v.night = night_;
@@ -2466,14 +2588,15 @@ void App::update(const InputFrame& in) {
   for (auto& p : pointers_)
     if (p.hasHit && time_ - p.lastMove < kCursorIdle + 0.5) moving = true;
 
-  // House lights dim while a film plays and come back on pause or in the
-  // browser; passthrough fades in for the Passthrough environment.
+  // The lights (the environment's brightness, with dimming on) go down
+  // while a film plays and come back on pause or in the browser.
+  // Passthrough fades in over the environment and out again.
   bool dimmed = mode_ == Mode::Play && st.loaded && !st.paused;
-  ambient_.set(dimmed ? 0.1f : 1.0f);
+  ambient_.set(dimmed ? 0.f : 1.f);
   moving |= ambient_.step(dt);
-  bool pass = passthroughAvailable_ && env_ == Environment::Passthrough;
-  passthrough_.set(pass ? 1.f : 0.f);
+  passthrough_.set(passthroughAvailable_ && passthroughOn_ ? 1.f : 0.f);
   moving |= passthrough_.step(dt);
+  moving |= stepEnvironment(dt);
 
   if (configDirty_ && manipPointer_ < 0) {
     if (configSaveAt_ == 0) configSaveAt_ = time_ + 1.0;
@@ -2896,7 +3019,9 @@ void App::handleBrowseKey(NavKey k) {
   }
   switch (k) {
     case NavKey::Back:
-      if (quickShown_)
+      if (ui_->pickerKind() != PlayerUI::Picker::None)
+        ui_->closePicker(focus_, routers());
+      else if (quickShown_)
         setQuickBar(false);
       else
         browser_->back();
@@ -2970,7 +3095,8 @@ void App::layoutPanels() {
     q.pose = geom_.pose * Pose{{0, y, z}, {}};
     q.sharedOffset = {-q.width * 0.5f, -(y + q.height * 0.5f)};
   }
-  // Picker: above the right end of the controls.
+  // Picker: above the right end of the controls; the environment picker
+  // above the middle of the quick bar.
   {
     PanelPlacement& pk = pickerH_->pl;
     size(pickerH_);
@@ -2979,6 +3105,14 @@ void App::layoutPanels() {
     float x = boxRight - (p.width * 0.5f - margin) * mpp;
     float y = controlsTop + (12 - margin) * mpp + pk.height * 0.5f;
     float z = cl.position.z + curveLift(std::fabs(x) + pk.width * 0.5f) * 0.5f + dist * 0.008f;
+    if (ui_->pickerKind() == PlayerUI::Picker::Environment) {
+      const PanelPlacement& q = quickH_->pl;
+      Vec3 qc = geom_.pose.inverseTransform(q.pose.position);
+      float quickTop = qc.y + (ui_->quickBox()->frame.y - ui_->quickBar.height * 0.5f) * -mpp;
+      x = 0;
+      y = quickTop + (8 - margin) * mpp + pk.height * 0.5f;
+      z = curveLift(pk.width * 0.5f) + dist * 0.02f;
+    }
     pk.pose = geom_.pose * Pose{{x, y, z}, {}};
     pk.sharedOffset = {x - pk.width * 0.5f, -(y + pk.height * 0.5f)};
   }
@@ -3063,9 +3197,11 @@ void App::layoutPanels() {
   quickH_->shown = fade > 0.002f;
   quickH_->focusable = play || quickShown_;
   quickH_->interactive = fade > 0.5f;
-  pickerH_->shown = play && picker && fade > 0.002f;
-  pickerH_->focusable = play && picker;
-  pickerH_->interactive = play && picker && fade > 0.5f;
+  // The environment picker opens from the quick bar, while browsing too.
+  bool pickerHere = picker && (play || ui_->pickerKind() == PlayerUI::Picker::Environment);
+  pickerH_->shown = pickerHere && fade > 0.002f;
+  pickerH_->focusable = pickerHere;
+  pickerH_->interactive = pickerHere && fade > 0.5f;
   upNextH_->shown = play && upNextFade_.value > 0.002f;
   upNextH_->focusable = play && upNextShown_;
   upNextH_->interactive = play && upNextFade_.value > 0.5f;
@@ -3120,7 +3256,6 @@ bool App::renderSurfaces() {
       videoDraw_.seq = ++videoDraws_;
       marks_->issue(t, videoDraw_.seq);
     }
-    if (mode_ == Mode::Play && env_ == Environment::Cinema) lightFrom(t.texture());
     screenSurface_->end();
     drawn = true;
   }
@@ -3131,21 +3266,12 @@ bool App::renderSurfaces() {
     browser_->panel.render(painter_);
     gl::enableSrgbWrite(false);
     tintPass_.apply(t, tint());
-    if (env_ == Environment::Cinema) lightFrom(t.texture());
     browserSurface_->end();
     drawn = true;
   }
   Vec3 tn = tint();
   drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); });
   return drawn;
-}
-
-void App::lightFrom(GLuint texture) {
-  // Blend toward the new picture over about half a second of frames.
-  double gap = std::min(time_ - lastLightAt_, 0.5);
-  lastLightAt_ = time_;
-  screenLight_.accumulate(texture, float(1.0 - std::exp(-std::max(gap, 1.0 / 60) / 0.35)));
-  lightValid_ = true;
 }
 
 void App::presented() {
@@ -3184,15 +3310,14 @@ void App::buildScene() {
   }
   panels_.addLayers(scene_.layers);
 
-  scene_.environment = env_;
-  if (env_ == Environment::Passthrough && !passthroughAvailable_) scene_.environment = Environment::Void;
-  scene_.ambient = ambient_.value;
+  // The environment: the panorama at its own brightness, lower while a
+  // film plays (with dimming on), faded on a switch.
+  const EnvironmentInfo& shown = findEnvironment(envs_, envShownId_);
+  scene_.panorama = pano_.texture();
+  scene_.panoramaYaw = shown.yaw;
+  scene_.panoramaLevel = envFade_.value * shown.dim * (envDim_ ? lerpf(kPlayDim, 1, ambient_.value) : 1.f);
   scene_.passthrough = passthrough_.value;
   scene_.room = anchors_.room();
-  scene_.screenCenter = geom_.pose.position;
-  scene_.screenHalfX = geom_.pose.orientation.rotate({geom_.width * 0.5f, 0, 0});
-  scene_.screenHalfY = geom_.pose.orientation.rotate({0, geom_.height * 0.5f, 0});
-  scene_.screenLight = lightValid_ ? screenLight_.texture() : 0;
 
   // Corner handles: a bracket just outside each corner (resize) and, a
   // little further out, a dotted quarter ring round the corner (turn).
@@ -3288,7 +3413,6 @@ void App::buildScene() {
       o.b += offset_;
     }
     scene_.room.position += offset_;
-    scene_.screenCenter += offset_;
   }
 }
 

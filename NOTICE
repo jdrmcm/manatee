@@ -53,3 +53,18 @@ The source code of matinee is at https://github.com/jdrmcm/matinee. For
 three years after we distribute a build, we send the complete source of
 every GPL or LGPL part of it to anyone who asks; open an issue at that
 address.
+
+The panoramas in assets/environments/ come from Poly Haven
+(https://polyhaven.com) under CC0 1.0 (public domain); each folder's
+info.json names its source and author. They were downloaded as Poly
+Haven's tonemapped 8192x4096 JPEGs and saved again at JPEG quality 86,
+with a 384x192 thumbnail cut from the middle.
+
+- night-sky: Rogland Clear Night by Greg Zaal,
+  https://polyhaven.com/a/rogland_clear_night
+- fireplace: Fireplace by Greg Zaal, https://polyhaven.com/a/fireplace
+- lakeside: Lakeside Sunrise by Greg Zaal and Jarod Guest,
+  https://polyhaven.com/a/lakeside_sunrise
+- beach: Umhlanga Sunrise by Greg Zaal, https://polyhaven.com/a/umhlanga_sunrise
+- alps: Alps Field by Andreas Mischok, https://polyhaven.com/a/alps_field
+- meadow: Meadow 2 by Sergej Majboroda, https://polyhaven.com/a/meadow_2

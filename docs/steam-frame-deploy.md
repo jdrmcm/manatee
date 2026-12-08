@@ -172,7 +172,8 @@ Debian libraries load fine next to SteamOS glibc 2.43.
 3. **Session states (tested).** IDLE, READY, SYNCHRONIZED, VISIBLE,
    FOCUSED, and on quit VISIBLE, SYNCHRONIZED, STOPPING, IDLE, EXITING.
 4. **Blend modes (tested).** Two, alpha blend included. The Passthrough
-   environment shows the room (seen in a compositor capture).
+   environment showed the room (seen in a compositor capture); it is a
+   switch over the environment now.
 5. **Extensions (tested).** Cylinder layers, `XR_EXT_hand_interaction`,
    `XR_VALVE_frame_controller_interaction` and
    `XR_FB_display_refresh_rate` are all listed. A curved screen goes out
@@ -461,7 +462,9 @@ gives the old release for comparison.
 ## Measurements still to take
 
 - Battery drain per hour of playback.
-- GPU frame time with the Theater environment against Void.
+- GPU frame time with a panorama against Void, and the time an 8192x4096
+  panorama takes from the pick to showing (decode about 0.2 s on one core,
+  measured; the upload in 8 MB strips is not).
 - Text legibility at the default screen and a small near one (1.3 m wide at 1.25 m).
 - Time from launch to the home rows, warm and cold.
 - Plane mode on a real trip.
@@ -515,7 +518,14 @@ gives the old release for comparison.
 5. **Sleep and wake.** Take the headset off mid-film and put it back on:
    playback pauses, the controls show, the position is where it was. The log
    shows the state changes.
-6. **Theater.** Pick Theater and say whether it holds the frame rate.
+6. **Environments.** Open the picker from the quick bar's Environment
+   tile: thumbnails and names, the current one checked. Pick each in turn:
+   a short fade out and in, no stutter while it loads, the frame rate
+   holds, no line where the picture's edges meet (look behind you) and
+   nothing odd straight up or down. Say whether 8192 px looks sharp
+   enough, whether the dimming during a film suits, and whether any
+   panorama should be turned (`yaw` in its `info.json`). Passthrough on
+   shows the room over it; off brings it back.
 7. **Background downloads.** Queue a long download, quit from the system
    menu: `systemctl --user status matinee-downloads` is active and
    `downloads.log` shows progress. Close matinee from Steam instead of

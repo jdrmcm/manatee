@@ -62,7 +62,7 @@ A native VR media app for the Valve Steam Frame that browses and plays a persona
 - Quick way to see your surroundings (passthrough) without stopping playback.
 
 ## Environments and comfort
-- A pure dark void, a cinema, and passthrough as viewing environments.
+- A pure dark void and calm 360 degree panoramas as viewing environments, with passthrough on top; panoramas can be added as folders.
 - Ambient lighting that dims when playback starts.
 - Adjustable screen brightness.
 - Comfortable for multi-hour sessions.

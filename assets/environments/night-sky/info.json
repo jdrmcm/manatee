@@ -1,0 +1,9 @@
+{
+  "name": "Night sky",
+  "order": 1,
+  "dim": 1.0,
+  "yaw": 0,
+  "source": "https://polyhaven.com/a/rogland_clear_night",
+  "author": "Greg Zaal",
+  "license": "CC0 1.0"
+}

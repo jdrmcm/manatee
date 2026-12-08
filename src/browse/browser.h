@@ -82,8 +82,13 @@ class BrowserHost {
     Placement placement = Placement::Follow;
     bool plane = false;
     bool rayTilt = false;
-    Environment environment = Environment::Void;
+    // The environment's id and the ones to pick from (id, name), Void
+    // first; passthrough on top of it; dimming while a film plays.
+    std::string environment = "void";
+    std::vector<std::pair<std::string, std::string>> environments;
+    bool passthrough = false;
     bool passthroughAvailable = false;
+    bool environmentDim = true;
     bool backgroundDownloads = true;  // downloads go on after the app closes
     bool finishOnCharger = false;     // and keep the headset awake on the charger
 #if MATINEE_YOUTUBE
@@ -97,7 +102,9 @@ class BrowserHost {
   virtual void setPlacement(Placement p) {}
   virtual void setPlaneMode(bool on) {}
   virtual void setRayTilt(bool on) {}
-  virtual void setEnvironment(Environment e) {}
+  virtual void setEnvironment(const std::string& id) {}
+  virtual void setPassthrough(bool on) {}
+  virtual void setEnvironmentDim(bool on) {}
   virtual void setBackgroundDownloads(bool on) {}
   virtual void setFinishOnCharger(bool on) {}
 #if MATINEE_YOUTUBE

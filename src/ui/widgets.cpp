@@ -203,16 +203,11 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.line(P(0, -5.5f), P(0, 0.5f), stroke, col);
       p.line(P(0, 0.5f), P(4, 3), stroke, col);
       break;
-    case Icon::Void:
-      p.arc(c, 9 * u, stroke, 0, kPi, col);
-      p.circle(c, 1.8f * u, col.withAlpha(col.a * 0.6f));
-      break;
-    case Icon::Theater:
-      // A screen over two rows of seats.
-      p.rect({c.x - 10 * u, c.y - 10 * u, 20 * u, 6 * u}, 1.4f * u, col);
-      for (int row = 0; row < 2; ++row)
-        for (int i = 0; i < 3; ++i)
-          p.rect({c.x + (-9.5f + i * 7) * u, c.y + (1 + row * 5.5f) * u, 5 * u, 3.6f * u}, 1.2f * u, col);
+    case Icon::Landscape:
+      // Two hills under a sun: a place around you.
+      p.triangle(P(-11, 8), P(-3, -3), P(5, 8), col, 0.8f * u);
+      p.triangle(P(-1, 8), P(5, 0), P(11, 8), col, 0.8f * u);
+      p.circle(P(6, -7), 2.6f * u, col);
       break;
     case Icon::Window:
       // A window onto the room: frame and panes.

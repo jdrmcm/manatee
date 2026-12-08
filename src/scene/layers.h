@@ -67,8 +67,6 @@ struct OverlayShape {
   int group = -1;
 };
 
-enum class Environment { Void, Cinema, Passthrough };
-
 // A short buzz on a controller: the pointer's id (0 left, 1 right).
 struct HapticPulse {
   int pointer = -1;
@@ -80,17 +78,17 @@ struct SceneFrame {
   std::vector<Layer> layers;          // back to front
   std::vector<OverlayShape> overlay;  // drawn over all layers
   std::vector<HapticPulse> haptics;   // to play now, where the device can
-  Environment environment = Environment::Void;
-  float ambient = 1;                  // house lights, 0..1
+  // The environment: a panorama on a sphere far behind everything (GL
+  // texture, 0 for Void), turned by its own yaw on top of the room's, at
+  // `panoramaLevel` brightness (linear; 0 hides it).
+  unsigned panorama = 0;
+  float panoramaYaw = 0;
+  float panoramaLevel = 0;
   float passthrough = 0;              // 0 the environment .. 1 the real world
-  Pose room;                          // where the cinema room stands (runtime space)
-  // The screen, for lighting the room: center and half extents (runtime
-  // space), and a 2x1 texture with the average of its left and right halves.
-  Vec3 screenCenter, screenHalfX, screenHalfY;
-  unsigned screenLight = 0;
+  Pose room;                          // how the environment is turned (runtime space)
   // True when the environment draws nothing (black, no passthrough): an XR
   // front end can skip the projection layer.
-  bool environmentEmpty() const { return environment != Environment::Cinema && passthrough <= 0.001f; }
+  bool environmentEmpty() const { return (panorama == 0 || panoramaLevel <= 0.001f) && passthrough <= 0.001f; }
 };
 
 }  // namespace mt

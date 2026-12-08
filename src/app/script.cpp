@@ -505,10 +505,13 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "accent" && !c.args.empty()) {
       app.setAccent(c.args[0]);
     } else if (c.op == "env") {
-      std::string e = c.args.empty() ? "" : c.args[0];
-      app.setEnvironment(e == "cinema"        ? Environment::Cinema
-                         : e == "passthrough" ? Environment::Passthrough
-                                              : Environment::Void);
+      app.setEnvironment(c.args.empty() ? std::string(kVoidEnvironment) : c.args[0]);
+    } else if (c.op == "passthrough") {
+      app.setPassthrough(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "env-dim") {
+      app.setEnvironmentDim(c.args.empty() || c.args[0] != "off");
+    } else if (c.op == "env-picker") {
+      app.openEnvironmentPicker();
     } else if (c.op == "bright") {
       app.stepBrightness(int(f(0, 1)));
     } else if (c.op == "night") {

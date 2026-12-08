@@ -13,6 +13,7 @@
 // AirPlay (UxPlay's lines, the session, the relay and the receiver on
 // local sockets and a stand-in program). No network, no GPU.
 #include <sqlite3.h>
+#include <turbojpeg.h>
 #include <zlib.h>
 #include <sys/stat.h>
 #include <sys/file.h>
@@ -75,6 +76,8 @@
 #include "scene/screen.h"
 #include "scene/side_panel.h"
 #include "scene/anchor.h"
+#include "scene/environments.h"
+#include "gfx/panorama.h"
 #include "scene/tracking.h"
 #include "input/gestures.h"
 #include "video/decode_policy.h"
@@ -2015,6 +2018,96 @@ static void testPinned() {
     if (m == Placement::Follow) CHECK(a.follows() == 1 && off < 1);
     if (m == Placement::Pinned) CHECK(a.follows() == 0 && a.pinFollow().moves() >= 1 && off < 0.5f);
   }
+}
+
+// A test JPEG of `w` x `h`, a gradient.
+static std::string testJpeg(int w, int h) {
+  std::vector<unsigned char> px(size_t(w) * h * 3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      unsigned char* p = &px[(size_t(y) * w + x) * 3];
+      p[0] = (unsigned char)(x * 255 / std::max(1, w - 1));
+      p[1] = (unsigned char)(y * 255 / std::max(1, h - 1));
+      p[2] = 90;
+    }
+  tjhandle e = tjInitCompress();
+  unsigned char* jpeg = nullptr;
+  unsigned long size = 0;
+  tjCompress2(e, px.data(), w, 0, h, TJPF_RGB, &jpeg, &size, TJSAMP_420, 90, 0);
+  std::string out(reinterpret_cast<char*>(jpeg), size);
+  tjFree(jpeg);
+  tjDestroy(e);
+  return out;
+}
+
+// Environments: info.json read with limits, the folders listed in order
+// (a user folder replacing a bundled one, broken ones left out), panoramas
+// decoded as JPEGs only and only at 2:1, mipmaps, and thumbnails.
+static void testEnvironments() {
+  namespace fs = std::filesystem;
+  // info.json: kept in range, wrong types ignored, control characters out.
+  EnvironmentInfo e;
+  e.name = "folder";
+  parseEnvironmentInfo(R"({"name":"Lake\u0007 at dusk","dim":3,"yaw":90,"order":2,"author":"A. N. Other"})", e);
+  CHECK(e.name == "Lake at dusk" && e.dim == 1.0f && near(e.yaw, radians(90)) && e.order == 2 && e.author == "A. N. Other");
+  EnvironmentInfo f;
+  parseEnvironmentInfo(R"({"name":42,"dim":"bright","yaw":null})", f);
+  CHECK(f.name.empty() && f.dim == 0.7f && f.yaw == 0);
+  parseEnvironmentInfo("not json", f);
+  parseEnvironmentInfo(R"({"name":")" + std::string(500, 'x') + R"(","dim":0.01})", f);
+  CHECK(f.name.size() <= 120 && f.dim == 0.2f);
+
+  std::string root = tempDir("matinee-test-envs");
+  std::string bundled = root + "/assets", user = root + "/user";
+  std::string jpeg = testJpeg(512, 256);
+  auto put = [](const std::string& path, const std::string& bytes) {
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream(path, std::ios::binary) << bytes;
+  };
+  put(bundled + "/lake/panorama.jpg", jpeg);
+  put(bundled + "/lake/info.json", R"({"name":"Lake","order":2})");
+  put(bundled + "/lake/thumb.jpg", testJpeg(64, 32));
+  put(bundled + "/hills/panorama.jpg", jpeg);
+  put(bundled + "/hills/info.json", R"({"name":"Hills","order":1})");
+  put(bundled + "/empty/info.json", R"({"name":"Nothing"})");  // no panorama
+  put(user + "/lake/panorama.jpg", jpeg);                       // replaces the bundled lake
+  put(user + "/lake/info.json", R"({"name":"My lake"})");
+  put(user + "/attic/panorama.jpg", jpeg);                      // no info: named by its folder
+  put(user + "/junk/panorama.jpg", "GIF89a this is not a jpeg");
+  put(user + "/void/panorama.jpg", jpeg);                       // may not take Void's place
+  std::vector<EnvironmentInfo> list = listEnvironments(bundled, user);
+  std::vector<std::string> ids;
+  for (auto& x : list) ids.push_back(x.id);
+  CHECK((ids == std::vector<std::string>{"void", "hills", "attic", "lake"}));
+  CHECK(list[0].isVoid() && list[1].bundled && !list[3].bundled && list[3].name == "My lake");
+  CHECK(list[2].name == "attic" && list[2].thumb.empty() && list[1].thumb.empty());
+  CHECK(findEnvironment(list, "hills").name == "Hills" && findEnvironment(list, "gone").isVoid());
+  CHECK(listEnvironments(root + "/none", "").size() == 1);
+
+  // Decoding: only JPEGs, only about 2:1; mipmaps down to a pixel high.
+  PanoramaImage img;
+  std::string err;
+  CHECK(panorama::decode(jpeg, 8192, img, err) && img.width == 512 && img.height == 256);
+  CHECK(img.levels.size() == 9 && img.levels.back().size() == 2 * 1 * 4);
+  CHECK(img.levels[1].size() == size_t(256 * 128 * 4));
+  CHECK(!panorama::decode(testJpeg(300, 300), 8192, img, err) && !err.empty());
+  CHECK(!panorama::decode("GIF89a", 8192, img, err) && !panorama::decode("", 8192, img, err));
+  CHECK(panorama::decode(jpeg, 256, img, err) && img.width == 256 && img.height == 128);  // scaled down
+  CHECK(panorama::downscaleFor(16384, 8192) == 2 && panorama::downscaleFor(8192, 8192) == 1);
+  CHECK(panorama::downscaleFor(100000, 8192) == 0);
+
+  // A thumbnail for a folder without one.
+  std::string thumb = root + "/thumbs/attic.jpg";
+  CHECK(makeEnvironmentThumb(list[2].panorama, thumb));
+  std::string tb = readFile(thumb);
+  tjhandle h = tjInitDecompress();
+  int tw = 0, th = 0, sub = 0, cs = 0;
+  CHECK(tjDecompressHeader3(h, reinterpret_cast<const unsigned char*>(tb.data()), (unsigned long)tb.size(), &tw, &th,
+                            &sub, &cs) == 0 &&
+        tw == 384 && th == 192);
+  tjDestroy(h);
+  CHECK(!makeEnvironmentThumb(user + "/junk/panorama.jpg", root + "/thumbs/junk.jpg"));
+  fs::remove_all(root);
 }
 
 // Every accent carries readable text and has its own shades.
@@ -4681,6 +4774,7 @@ int main() {
   testInputAndPlaybackRules();
   testStabilizer();
   testPinned();
+  testEnvironments();
   testAccents();
   testFacing();
   testSidePanel();

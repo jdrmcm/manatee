@@ -100,6 +100,7 @@ add_library(matinee_core STATIC
   src/gfx/post.cpp
   src/gfx/png_writer.cpp
   src/gfx/texture_cache.cpp
+  src/gfx/panorama.cpp
   src/ui/node.cpp
   src/ui/theme.cpp
   src/ui/text.cpp
@@ -114,6 +115,7 @@ add_library(matinee_core STATIC
   src/scene/tracking.cpp
   src/scene/anchor.cpp
   src/scene/side_panel.cpp
+  src/scene/environments.cpp
   src/input/gestures.cpp
   src/input/tracking_sim.cpp
   src/app/app.cpp

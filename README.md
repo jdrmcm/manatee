@@ -14,8 +14,9 @@ With AirPlay on (Settings), an iPhone or iPad can mirror its screen to
 matinee through UxPlay, which runs as a separate program.
 
 Plane mode keeps the screen steady when tracking drifts or drops out in a
-moving vehicle. The screen sits in a void, a small cinema, or the room
-around you.
+moving vehicle. The screen sits in a void or in a 360 degree panorama (six
+come with it; more can be added as folders), with passthrough to the room
+around you on top.
 
 It runs in OpenXR, or on a normal desktop with the mouse standing in for a
 controller.
@@ -70,8 +71,8 @@ ring beyond a corner to turn the screen (double-click it to level it), the
 wheel scrolls, and pushes and pulls while dragging the screen). Right drag
 looks around. Arrow keys navigate, Enter selects, Esc goes back, Space
 plays or pauses, R recenters, M or Tab shows the controls (the quick bar
-while browsing). The quick bar holds curve, plane mode, placement, the
-environments and brightness.
+while browsing). The quick bar holds curve, plane mode, placement,
+passthrough, the environment picker and brightness.
 
 `tools/make-test-clips.sh` writes test clips into `media/`.
 

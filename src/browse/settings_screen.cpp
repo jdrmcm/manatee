@@ -296,10 +296,17 @@ class SettingsScreen : public Screen {
     tiltOn_ = choice(r, Icon::Up, "On", [this] { b_.host().setRayTilt(true); });
     note(col, "Controller rays point 30 degrees higher, to aim from your lap. A bumper also turns it on or off.");
 
+    // The environment by name from a list (the quick bar's picker shows
+    // pictures), passthrough over it, and dimming while a film plays.
     r = row(col, "Environment");
-    envs_[0] = choice(r, Icon::None, "Void", [this] { b_.host().setEnvironment(Environment::Void); });
-    envs_[1] = choice(r, Icon::None, "Theater", [this] { b_.host().setEnvironment(Environment::Cinema); });
-    envs_[2] = choice(r, Icon::None, "Passthrough", [this] { b_.host().setEnvironment(Environment::Passthrough); });
+    env_ = r->add<ActionButton>(Icon::Landscape, "Void", ActionButton::Kind::Pill);
+    env_->onActivate = [this] { openEnvironments(); };
+    envDimOff_ = choice(r, Icon::None, "Steady", [this] { b_.host().setEnvironmentDim(false); });
+    envDimOn_ = choice(r, Icon::None, "Dim for films", [this] { b_.host().setEnvironmentDim(true); });
+    r = row(col, "Passthrough");
+    passOff_ = choice(r, Icon::None, "Off", [this] { b_.host().setPassthrough(false); });
+    passOn_ = choice(r, Icon::Window, "On", [this] { b_.host().setPassthrough(true); });
+    note(col, "Shows the room around you through the headset's cameras, over the environment.");
   }
 
   // Downloads after the app closes (media/background.h): off, on, or on
@@ -651,8 +658,14 @@ class SettingsScreen : public Screen {
     planeOn_->setSelected(p.plane);
     tiltOff_->setSelected(!p.rayTilt);
     tiltOn_->setSelected(p.rayTilt);
-    Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
-    for (int i = 0; i < 3; ++i) envs_[i]->setSelected(p.environment == envs[i]);
+    std::string envName = "Void";
+    for (auto& [id, name] : p.environments)
+      if (id == p.environment) envName = name;
+    env_->setLabel(envName);
+    envDimOff_->setSelected(!p.environmentDim);
+    envDimOn_->setSelected(p.environmentDim);
+    passOff_->setSelected(!p.passthrough || !p.passthroughAvailable);
+    passOn_->setSelected(p.passthrough && p.passthroughAvailable);
     bgOff_->setSelected(!p.backgroundDownloads);
     bgOn_->setSelected(p.backgroundDownloads && !p.finishOnCharger);
     bgCharger_->setSelected(p.backgroundDownloads && p.finishOnCharger);
@@ -660,9 +673,9 @@ class SettingsScreen : public Screen {
     cookiesOff_->setSelected(!p.youtubeCookies);
     cookiesOn_->setSelected(p.youtubeCookies);
 #endif
-    if (envs_[2]->enabled != p.passthroughAvailable) {
-      envs_[2]->enabled = p.passthroughAvailable;
-      envs_[2]->invalidate();
+    if (passOn_->enabled != p.passthroughAvailable) {
+      passOn_->enabled = p.passthroughAvailable;
+      passOn_->invalidate();
     }
   }
 
@@ -761,6 +774,21 @@ class SettingsScreen : public Screen {
     lr.subs->setLabel("Subtitles: " + subtitleLabel(lr.tracks));
   }
 
+  // The environments by name, the current one selected.
+  void openEnvironments() {
+    BrowserHost::Prefs p = b_.host().prefs();
+    LanguageChoice c;
+    std::vector<std::string> ids;
+    for (auto& [id, name] : p.environments) {
+      if (id == p.environment) c.selected = int(ids.size());
+      ids.push_back(id);
+      c.options.push_back(name);
+    }
+    openPopup("Environment", c, env_, [this, ids](int pick) {
+      if (pick >= 0 && pick < int(ids.size())) b_.host().setEnvironment(ids[size_t(pick)]);
+    });
+  }
+
   void openLanguages(size_t i, bool audio) {
     if (i >= libs_.size()) return;
     LibRow& lr = libs_[i];
@@ -826,7 +854,8 @@ class SettingsScreen : public Screen {
   ActionButton *follow_ = nullptr, *lock_ = nullptr, *pinned_ = nullptr;
   ActionButton *planeOff_ = nullptr, *planeOn_ = nullptr;
   ActionButton *tiltOff_ = nullptr, *tiltOn_ = nullptr;
-  ActionButton* envs_[3] = {};
+  ActionButton *env_ = nullptr, *envDimOff_ = nullptr, *envDimOn_ = nullptr;
+  ActionButton *passOff_ = nullptr, *passOn_ = nullptr;
   ActionButton *bgOff_ = nullptr, *bgOn_ = nullptr, *bgCharger_ = nullptr;
   Label* placementNote_ = nullptr;
   StateLine *jfState_ = nullptr, *seerrState_ = nullptr;

@@ -20,12 +20,13 @@ src/
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses (also on a pseudo-terminal)
   gfx/                  GL loader, shaders, 2D painter, fonts, scene renderer,
-                        texture cache
+                        texture cache, panorama loading
   ui/                   UI tree, layout, widgets, virtual lists, text layout,
                         keyboard, focus, animation, panels
   scene/                screen placement and grab math, layer description,
                         head tracking stabiliser, the anchor (follow, lock,
-                        pinned), the place of a panel beside the screen
+                        pinned), the place of a panel beside the screen,
+                        the environment folders
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
@@ -55,6 +56,7 @@ tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
                         and Lounge servers, a fake UxPlay and iPhone, network shim for offline tests, CJK font
                         subset, aarch64 cross build
 assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
+assets/environments/    the bundled panoramas (Poly Haven, CC0)
 patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
 NOTICE                  the Apache-2.0 method adapted in video/q10c/
 ```
@@ -1733,31 +1735,68 @@ downloads without waiting.
 
 ## Environments and comfort
 
-Three environments, picked on the quick bar's second row and remembered
-(`view.env`):
+The environment is Void or a 360 degree panorama, picked on the quick
+bar's Environment tile (a picker with a thumbnail and the name of each,
+the current one checked) or in Settings, and remembered (`view.env`, the
+folder's id). Passthrough is a switch of its own on top
+(`view.passthrough`): on, the real world fades in over the environment;
+off, the environment comes back. Settings from before (`view.env` set to
+`cinema` or `passthrough`) become Void, with passthrough on for the
+second.
 
 | Environment | What draws it | Cost |
 |---|---|---|
 | Void | nothing: the projection layer is left out in XR, a clear on the desktop | none |
-| Theater | a dark room traced in the environment shader (walls with acoustic panels, ten rows of seats, sconces, aisle lights) | one full-screen pass, about 20 box tests per pixel |
-| Passthrough | XR: the projection layer's alpha with `ALPHA_BLEND`; desktop: a grey stand-in room | a clear (XR) |
+| A panorama | one full-screen pass in the projection layer: the view direction, turned into the panorama's frame, looks up the equirectangular picture | one texture read per pixel |
+| Passthrough on | XR: the projection layer's alpha with `ALPHA_BLEND`; desktop: a grey stand-in | a clear (XR) |
 
-Theater should get a quality setting on the headset (fewer rows, no screen
-light) if the pass turns out heavy at the Frame's resolution; it stays as
-it is until measured.
+`scene/environments.*` finds them. Each panorama is a folder with
+`panorama.jpg` (equirectangular, 2:1, the middle of the picture ahead),
+an optional `info.json` (name, `dim` 0.2 to 1, `yaw` in degrees, `order`,
+author, source, licence) and an optional `thumb.jpg`, in
+`share/matinee/environments/` (bundled) or
+`$XDG_DATA_HOME/matinee/environments/` (added by hand; later Steam
+Workshop items, in the same layout). A user folder with a bundled one's
+id takes its place. Files in user folders are untrusted: the panorama is
+only decoded as a JPEG (turbojpeg; under 64 MB, about 2:1, at most
+32768 px high), `info.json` is read with limits on its size and every
+field, and a folder that fails is left out of the list or, if it fails
+to decode, falls back to Void with a notice. Folders without a thumbnail
+get one made once in the cache (`environment-thumbs/`), from an eighth
+size decode of the middle of the picture.
 
-House lights (`SceneFrame::ambient`) ease to 10% over about a second when
-playback runs and back to full on pause or in the browser. The screen
-lights the room: after each new video frame (or browser redraw) in Theater,
-`ScreenLight` blends a 2x1 average of the picture (64 taps per half) into
-a tiny texture, about 0.35 s to settle. The room shader reads its two
-texels for a left and right tint; nothing is read back to the CPU.
+The panorama is drawn on a sphere at infinity: the lookup uses the
+direction alone, so it always sits behind the screen and the panels and
+has no parallax. Its mip level comes from derivatives that skip the
+jump where the longitude wraps, so the seam shows no line. It is turned
+with the room (`room()`) and by its own `yaw`.
+
+`gfx/panorama.*` loads it: a worker reads and decodes the file, scaled
+down by turbojpeg to at most 8192 px wide, and makes the mipmaps (a box
+filter); the main thread uploads 8 MB strips per frame into an
+`GL_SRGB8_ALPHA8` texture, so no frame stalls. On the Steam Frame an
+8192x4096 picture decodes in 140 to 200 ms and its mipmaps take 50 ms on
+one core (measured with the bundled ones; 4096 px takes 40 ms); peak
+memory on the worker is about 300 MB, and the texture holds about 180 MB
+with its mipmaps. 8192 px across 360 degrees is about 23 px per degree,
+close to the Frame's display; 4096 px would look soft. Only one panorama
+is loaded at a time: a switch fades the old one out (about 0.3 s), frees
+it, loads the new one and fades it in.
+
+The panorama shows at its `dim` (linear; the bundled ones 0.55 to 1), so
+the screen stands out. With dimming on (Settings, `view.envdim`, the
+default) it eases down to 40% of that over about a second while a film
+plays, and back on pause or in the browser.
+
+Six panoramas come with the app, from Poly Haven (CC0; authors and
+sources in `NOTICE` and each `info.json`), as 8192x4096 JPEGs at quality
+86, 44 MB in all: Night sky, Fireplace, Lakeside, Beach, Alps and
+Meadow.
 
 Passthrough comes from the `ALPHA_BLEND` blend mode, found at start in
 `xrEnumerateEnvironmentBlendModes`. Without it the Passthrough tile is
-disabled and the environment falls back to Void. Passthrough fades only
-the environment (0.16 s); the screen and panels keep their size and
-brightness, and playback goes on.
+disabled. Passthrough fades only the environment (0.16 s); the screen and
+panels keep their size and brightness, and playback goes on.
 
 Brightness (30 to 100% in steps of 10) and Night (a warm tint: green x0.80,
 blue x0.58) multiply the video and every UI surface in linear light

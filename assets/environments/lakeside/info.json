@@ -1,0 +1,9 @@
+{
+  "name": "Lakeside",
+  "order": 3,
+  "dim": 0.6,
+  "yaw": 0,
+  "source": "https://polyhaven.com/a/lakeside_sunrise",
+  "author": "Greg Zaal, Jarod Guest",
+  "license": "CC0 1.0"
+}

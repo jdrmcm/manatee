@@ -25,6 +25,52 @@ std::string languageName(const std::string& code) {
   return it != names.end() ? it->second : code;
 }
 
+// One environment in the picker: a check for the current one, its
+// thumbnail (black for Void) and its name.
+class EnvItem : public Node {
+ public:
+  EnvItem(std::string name, const media::ImageRequest& thumb, bool selected) : selected(selected), name_(std::move(name)) {
+    focusable = true;
+    slot_.set(thumb);
+  }
+  bool selected;
+  Vec2 measureContent(FontSystem& fonts) override {
+    if (!shaped_) {
+      text_ = fonts.shape(name_, theme().textBody, FontWeight::Medium);
+      shaped_ = true;
+    }
+    return {std::ceil(56 + kThumbW + 20 + text_.width + theme().space5), 92};
+  }
+  bool animateSelf(float dt) override {
+    bool redraw = false;
+    bool more = slot_.step(redraw);
+    if (redraw) invalidate();
+    return more;
+  }
+  void drawSelf(Painter& p) override {
+    const Theme& th = theme();
+    float f = focusAnim, h = hoverAnim;
+    Rect r = frame.inset(2);
+    if (h * (1 - f) > 0.001f) p.rect(r, th.radiusItem, th.hover.withAlpha(h * (1 - f)));
+    if (f > 0.001f) p.rect(r, th.radiusItem, th.focus.withAlpha(f * f * f));
+    Color fg = mix(th.text, th.textOnFocus, f);
+    if (selected) drawIcon(p, Icon::Check, {r.x + 28, r.center().y}, 24, mix(th.accent, fg, f));
+    Rect img{r.x + 56, std::round(r.center().y - kThumbH * 0.5f), kThumbW, kThumbH};
+    p.rect(img, 10, Color::hex(0x050608FF));
+    if (slot_.req.valid()) slot_.draw(p, img, 10, Color{1, 1, 1, 1});
+    float x = img.right() + 20;
+    float baseline = r.center().y + (text_.ascender + text_.descender) * 0.5f;
+    p.text(text_, {x, std::round(baseline)}, fg);
+  }
+
+ private:
+  static constexpr float kThumbW = 128, kThumbH = 64;
+  std::string name_;
+  ShapedText text_;
+  bool shaped_ = false;
+  ImageSlot slot_;
+};
+
 std::string channelName(int ch) {
   switch (ch) {
     case 0: return "";
@@ -275,15 +321,10 @@ void PlayerUI::buildQuickBar() {
   // Follow, Lock or Pinned: one tile that steps through them.
   follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
 
-  // The view: environment, brightness, night.
+  // The view: passthrough, the environment (its picker), brightness, night.
   Node* view = row();
-  const char* envNames[3] = {"Void", "Theater", "Passthrough"};
-  Icon envIcons[3] = {Icon::Void, Icon::Theater, Icon::Window};
-  Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
-  for (int i = 0; i < 3; ++i) {
-    Environment e = envs[i];
-    envs_[i] = tile(view, envIcons[i], envNames[i], [this, e] { if (act_.environment) act_.environment(e); });
-  }
+  passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
+  env_ = tile(view, Icon::Landscape, "Void", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
   sep(view);
   dimmer_ = view->add<Button>(Icon::Minus);
   dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
@@ -395,12 +436,13 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   subs_->enabled = hasSubs;
   curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
   curve_->setLabel(curved ? "Curved" : "Flat");
-  Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
-  for (int i = 0; i < 3; ++i) envs_[i]->setSelected(v.environment == envs[i]);
-  if (envs_[2]->enabled != v.passthroughAvailable) {
-    envs_[2]->enabled = v.passthroughAvailable;
-    envs_[2]->invalidate();
+  passthrough_->setSelected(v.passthrough && v.passthroughAvailable);
+  if (passthrough_->enabled != v.passthroughAvailable) {
+    passthrough_->enabled = v.passthroughAvailable;
+    passthrough_->invalidate();
   }
+  env_->setLabel(v.environmentName);
+  env_->setSelected(pickerKind_ == Picker::Environment);
   char pct[16];
   std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
   level_->setLabel(pct);
@@ -466,6 +508,22 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   pickerBox_->gap = th.space1;
   pickerBox_->align = Align::Stretch;
   pickerBox_->width = 520;
+
+  if (pickerKind_ == Picker::Environment) {
+    auto* header = pickerBox_->add<Label>("Environment", th.textSmall, FontWeight::SemiBold);
+    header->color = th.textDim;
+    header->padding = Insets{16, 4, 16, 8};
+    auto* list = pickerBox_->add<ScrollList>();
+    list->align = Align::Stretch;
+    list->maxHeight = 500;
+    for (auto& e : envChoices_) {
+      auto* item = list->add<EnvItem>(e.name, e.thumb, e.id == envCurrent_);
+      std::string id = e.id;
+      item->onActivate = [this, id] { if (act_.selectEnvironment) act_.selectEnvironment(id); };
+    }
+    root.invalidateLayout();
+    return;
+  }
 
   bool audio = pickerKind_ == Picker::Audio;
   auto* header = pickerBox_->add<Label>(audio ? "Audio" : "Subtitles", th.textSmall, FontWeight::SemiBold);
@@ -552,6 +610,9 @@ void PlayerUI::openPicker(Picker p, const PlayerState& s, FocusManager& focus,
     if (auto* li = dynamic_cast<ListItem*>(n); li && li->selected) {
       target = n;
       break;
+    } else if (auto* ei = dynamic_cast<EnvItem*>(n); ei && ei->selected) {
+      target = n;
+      break;
     }
   // Lay out now so the list can scroll the target into view.
   layout(picker.root, {0, 0, float(picker.width), float(picker.height)}, fonts);
@@ -560,7 +621,9 @@ void PlayerUI::openPicker(Picker p, const PlayerState& s, FocusManager& focus,
 
 void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> routers) {
   if (pickerKind_ == Picker::None) return;
-  Node* back = pickerKind_ == Picker::Audio ? static_cast<Node*>(audio_) : subs_;
+  Node* back = pickerKind_ == Picker::Audio         ? static_cast<Node*>(audio_)
+               : pickerKind_ == Picker::Environment ? static_cast<Node*>(env_)
+                                                    : subs_;
   focus.forgetWithin(&picker.root);
   for (auto* r : routers) r->forgetWithin(&picker.root);
   pickerKind_ = Picker::None;
@@ -569,6 +632,21 @@ void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> rout
   pickerBox_ = nullptr;
   subScaleValue_ = nullptr;
   focus.setFocus(back);
+}
+
+void PlayerUI::setEnvironments(std::vector<EnvChoice> list, const std::string& current) {
+  if (pickerKind_ == Picker::Environment && list.size() == envChoices_.size()) {
+    // Open: move the check without rebuilding (focus stays where it is).
+    std::vector<Node*> items;
+    collectFocusable(picker.root, items);
+    for (size_t i = 0; i < items.size() && i < list.size(); ++i)
+      if (auto* e = dynamic_cast<EnvItem*>(items[i]); e && e->selected != (list[i].id == current)) {
+        e->selected = list[i].id == current;
+        e->invalidate();
+      }
+  }
+  envChoices_ = std::move(list);
+  envCurrent_ = current;
 }
 
 }  // namespace mt

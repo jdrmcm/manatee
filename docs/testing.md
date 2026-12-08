@@ -16,7 +16,10 @@ turn that waits for the head to rest, then arrives with a soft start, no
 overshoot, no backing up and no step at the end, in 0.8 to 1.5 s; a
 retarget mid-move with no kick; walking; a home off to one side; a grab
 that pins anew; position lost; switching between Follow, Lock and
-Pinned; recenter), the accent options (text contrast, shades), the settings round
+Pinned; recenter), environments (info.json kept to its limits, the
+folders in order with a user folder replacing a bundled one and broken
+ones left out, panoramas decoded as JPEGs only and only at 2:1, scaled
+down when too wide, with mipmaps, and thumbnails), the accent options (text contrast, shades), the settings round
 trip, focus navigation (staggered keyboard
 rows too), finger scrolling, Jellyfin JSON to
 model mapping and library query paths, the repository's store-then-server
@@ -223,7 +226,10 @@ Commands, separated by `;` or new lines:
 | `curve`, `recenter`, `screen-width M` | screen: curved or flat, back in front, width in meters |
 | `mark` | start a measurement |
 | `stats` | print a `STATS` line: drops, A/V sync since `mark`, decoder, paused |
-| `env void\|cinema\|passthrough` | environment |
+| `env ID` | environment by id (`void`, a folder name such as `lakeside`) |
+| `passthrough on\|off` | passthrough over the environment |
+| `env-dim on\|off` | the environment dims while a film plays |
+| `env-picker` | open the environment picker on the quick bar |
 | `bright N` | brightness up or down N steps of 10% |
 | `night on\|off` | warm tint |
 | `plane on\|off`, `follow on\|off` | plane mode, follow or lock |

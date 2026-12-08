@@ -20,6 +20,7 @@
 #include "core/tasks.h"
 #include "gfx/font.h"
 #include "gfx/painter.h"
+#include "gfx/panorama.h"
 #include "gfx/post.h"
 #include "input/gestures.h"
 #include "gfx/texture_cache.h"
@@ -31,6 +32,7 @@
 #include "media/volumes.h"
 #include "media/playback_session.h"
 #include "scene/anchor.h"
+#include "scene/environments.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
 #include "scene/tracking.h"
@@ -129,7 +131,18 @@ class App : public browse::BrowserHost {
   // Pinned (plane.follow, screen.pinned).
   Placement placementMode() const;
   void setPlacement(Placement p) override;
-  void setEnvironment(Environment e) override;
+  // The environment by id (scene/environments.h; kVoidEnvironment for
+  // none), view.env. Switching fades out, loads, and fades in.
+  void setEnvironment(const std::string& id) override;
+  // Passthrough on top of the environment (view.passthrough); off brings
+  // the environment back.
+  void setPassthrough(bool on) override;
+  // The environment dims further while a film plays (view.envdim).
+  void setEnvironmentDim(bool on) override;
+  // Looks for environments again (new user folders).
+  void refreshEnvironments();
+  // Opens the environment picker over the quick bar.
+  void openEnvironmentPicker();
   void stepBrightness(int steps);
   void setNight(bool on);
   // Controller rays point 30 degrees higher while on (ray.tilt).
@@ -289,7 +302,8 @@ class App : public browse::BrowserHost {
   void markSurfacesDirty();
   Vec3 tint() const;
   void writeTrace(const InputFrame& in);
-  void lightFrom(GLuint texture);
+  // Each frame: fades between environments and uploads a panorama.
+  bool stepEnvironment(float dt);
   void handleKey(NavKey k);
   void handleBrowseKey(NavKey k);
   void layoutPanels();
@@ -399,19 +413,24 @@ class App : public browse::BrowserHost {
   double resumeAt_ = -1;
 
   // Environment and comfort
-  Environment env_ = Environment::Void;
+  std::vector<EnvironmentInfo> envs_;
+  std::string envId_ = kVoidEnvironment;       // chosen (view.env)
+  std::string envShownId_ = kVoidEnvironment;  // loaded or loading
+  bool passthroughOn_ = false;                 // view.passthrough
+  bool envDim_ = true;                         // view.envdim
+  Panorama pano_;
+  ui::Smoothed envFade_{0, 0.1f};  // 0..1: out on a switch, in once loaded
+  std::string envUserDir_, envThumbDir_;
+  uint64_t envVersion_ = 1;  // goes up when the list or a thumbnail changes
   float brightness_ = 1.0f;
   bool night_ = false;
   bool passthroughAvailable_ = false;
   ui::Smoothed passthrough_{0, 0.16f};
-  ui::Smoothed ambient_{1, 0.8f};
+  ui::Smoothed ambient_{1, 0.8f};  // 1, or 0 while a film plays
   double lastNavAt_ = -100;  // last directional step (stick, d-pad, keys)
   bool handsSeen_ = false;
   double handsLastSeen_ = -100;
   TintPass tintPass_;
-  ScreenLight screenLight_;
-  double lastLightAt_ = 0;
-  bool lightValid_ = false;
 
   // Library
   MainQueue mainQueue_;

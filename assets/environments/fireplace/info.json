@@ -1,0 +1,9 @@
+{
+  "name": "Fireplace",
+  "order": 2,
+  "dim": 0.75,
+  "yaw": 0,
+  "source": "https://polyhaven.com/a/fireplace",
+  "author": "Greg Zaal",
+  "license": "CC0 1.0"
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Alps",
+  "order": 5,
+  "dim": 0.55,
+  "yaw": 0,
+  "source": "https://polyhaven.com/a/alps_field",
+  "author": "Andreas Mischok",
+  "license": "CC0 1.0"
+}
