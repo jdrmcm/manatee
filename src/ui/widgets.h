@@ -261,6 +261,10 @@ class Group : public Node {
 };
 
 // Vertical list that scrolls to keep the focused child in view.
+// How far a scrolling list's clip reaches past its sides across the
+// scroll (in effect, no clip that way).
+constexpr float kClipSlack = 4096;
+
 class ScrollList : public Node {
  public:
   ScrollList() { axis = Axis::Column; }

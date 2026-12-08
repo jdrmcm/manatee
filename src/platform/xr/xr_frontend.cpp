@@ -1108,7 +1108,7 @@ bool XrFrontend::frame() {
             y += shelf + pad;
             shelf = 0;
           }
-          if (y + c.cellH > kAtlas) break;
+          if (y + c.cellH > kAtlas) continue;  // no room: leave this one out, smaller ones may fit
           glViewport(x, y, c.cellW, c.cellH);
           std::vector<OverlayShape> shapes;
           for (const OverlayShape* sh : c.shapes) shapes.push_back(*sh);

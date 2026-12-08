@@ -900,7 +900,9 @@ bool ScrollList::animateSelf(float dt) {
 
 void ScrollList::draw(Painter& p) {
   if (!visible) return;
-  p.pushClip(frame);
+  // Clip only along the scroll: across it nothing scrolls out, and rows,
+  // pills and cards that grow under the ray must not lose their sides.
+  p.pushClip({frame.x - kClipSlack, frame.y, frame.w + 2 * kClipSlack, frame.h});
   Node::draw(p);
   p.popClip();
 }

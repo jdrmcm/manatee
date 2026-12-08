@@ -1,4 +1,5 @@
 #include "ui/collections.h"
+#include "ui/widgets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -161,7 +162,11 @@ bool VirtualList::animateSelf(float dt) {
 void VirtualList::draw(Painter& p) {
   if (!visible) return;
   drawSelf(p);
-  p.pushClip(frame);
+  // Clip only along the scroll, so cards that grow under the ray keep
+  // their edges across it (see ScrollList::draw).
+  Rect clip = horizontal() ? Rect{frame.x, frame.y - kClipSlack, frame.w, frame.h + 2 * kClipSlack}
+                           : Rect{frame.x - kClipSlack, frame.y, frame.w + 2 * kClipSlack, frame.h};
+  p.pushClip(clip);
   Rect view = frame;
   for (auto& b : built_)
     if (b.node->visible && !b.node->focused && b.node->frame.intersects(view)) b.node->draw(p);

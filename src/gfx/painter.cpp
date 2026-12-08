@@ -299,8 +299,9 @@ void Painter::pushClip(const Rect& r0) {
   flush();
   Vec2 off = offsets_.back();
   Rect r = r0.offset(off.x, off.y);
-  if (!clips_.empty()) {
-    const Rect& p = clips_.back();
+  {
+    // Inside the surface, and inside the clip around it.
+    const Rect p = clips_.empty() ? Rect{0, 0, float(w_), float(h_)} : clips_.back();
     float x0 = std::max(r.x, p.x), y0 = std::max(r.y, p.y);
     float x1 = std::min(r.right(), p.right()), y1 = std::min(r.bottom(), p.bottom());
     r = {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};

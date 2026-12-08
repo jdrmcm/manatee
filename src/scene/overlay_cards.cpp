@@ -6,10 +6,18 @@
 
 namespace mt {
 
-std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& shapes, Vec3 eye) {
+std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& input, Vec3 eye) {
   std::vector<OverlayCard> out;
   std::map<int, size_t> groups;
-  for (const OverlayShape& s : shapes) {
+  // Rays and cursors first: when the runtime's layer limit cuts the list,
+  // the handles go before them.
+  std::vector<const OverlayShape*> shapes;
+  for (const OverlayShape& s : input)
+    if (s.kind == OverlayShape::Kind::Ray || s.kind == OverlayShape::Kind::Disc) shapes.push_back(&s);
+  for (const OverlayShape& s : input)
+    if (s.kind != OverlayShape::Kind::Ray && s.kind != OverlayShape::Kind::Disc) shapes.push_back(&s);
+  for (const OverlayShape* sp : shapes) {
+    const OverlayShape& s = *sp;
     if (s.kind == OverlayShape::Kind::Ray) {
       Vec3 axis = s.b - s.a;
       float len = length(axis);
@@ -28,10 +36,23 @@ std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& shapes, V
       out.push_back(std::move(c));
       continue;
     }
+    if (s.kind == OverlayShape::Kind::Arc) {
+      // Only the part of the circle the arc covers (it lies about local +X),
+      // not the whole circle round the screen's corner: a card that size
+      // would sit over a quarter of the picture.
+      float pad = s.width * 1.5f;
+      float x0 = s.radius * std::cos(s.aperture) - pad, x1 = s.radius + pad;
+      float y1 = s.radius * std::sin(s.aperture) + pad;
+      OverlayCard c;
+      c.pose = {s.pose.transform({(x0 + x1) * 0.5f, 0, 0}), s.pose.orientation};
+      c.half = {(x1 - x0) * 0.5f, y1};
+      c.shapes.push_back(&s);
+      out.push_back(std::move(c));
+      continue;
+    }
     // Rounded rects and discs: the renderer grows the quad by 15% for
     // antialiasing; the card does the same.
     Vec2 hs{s.size.x * 0.5f, s.size.y * 0.5f};
-    if (s.kind == OverlayShape::Kind::Arc) hs = {s.radius + s.width, s.radius + s.width};
     float g = std::max(hs.x, hs.y) * 0.15f;
     Vec2 e{hs.x + g, hs.y + g};
     if (s.group >= 0) {

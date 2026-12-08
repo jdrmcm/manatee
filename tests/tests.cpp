@@ -76,6 +76,7 @@
 #include "media/volumes.h"
 #include "scene/screen.h"
 #include "scene/side_panel.h"
+#include "scene/overlay_cards.h"
 #include "scene/anchor.h"
 #include "scene/environments.h"
 #include "gfx/panorama.h"
@@ -467,6 +468,43 @@ static void testJellyfinMapping() {
   CHECK(path.find("genres=Sci-Fi%20%26%20Fantasy") != std::string::npos);
   CHECK(path.find("years=1990%2C1991") != std::string::npos && path.find("1999") != std::string::npos);
   CHECK(path.find("filters=IsUnplayed") != std::string::npos);
+}
+
+// XR overlay cards: rays and cursors first (the layer limit cuts handles
+// first), and a turn arc's card covers the arc, not the circle round the
+// screen's corner.
+static void testOverlayCards() {
+  OverlayShape arc;
+  arc.kind = OverlayShape::Kind::Arc;
+  arc.pose = {{1, 1, -2}, Quat::axisAngle({0, 0, 1}, radians(45))};
+  arc.radius = 0.3f;
+  arc.width = 0.01f;
+  arc.aperture = radians(34);
+  OverlayShape ray;
+  ray.kind = OverlayShape::Kind::Ray;
+  ray.a = {0.3f, -0.4f, 0};
+  ray.b = {1, 1, -2};
+  ray.width = 0.0035f;
+  OverlayShape disc;
+  disc.kind = OverlayShape::Kind::Disc;
+  disc.pose = {{1, 1, -2}, {}};
+  disc.size = {0.03f, 0.03f};
+  std::vector<OverlayShape> shapes = {arc, ray, disc};
+  std::vector<OverlayCard> cards = overlayCards(shapes, {0, 0, 0});
+  CHECK(cards.size() == 3);
+  CHECK(cards[0].shapes[0]->kind == OverlayShape::Kind::Ray && cards[1].shapes[0]->kind == OverlayShape::Kind::Disc);
+  const OverlayCard& c = cards[2];
+  // The card sits beyond the corner along the diagonal and is much smaller
+  // than the circle.
+  Vec3 local = arc.pose.inverseTransform(c.pose.position);
+  CHECK(local.x > 0.2f && std::fabs(local.y) < 1e-4f);
+  CHECK(c.half.x < 0.06f && c.half.y < 0.2f && c.half.y > 0.3f * std::sin(radians(34)));
+  // Both ends of the arc lie inside it.
+  for (float sgn : {-1.f, 1.f}) {
+    Vec3 end = arc.pose.transform({0.3f * std::cos(radians(34)), sgn * 0.3f * std::sin(radians(34)), 0});
+    Vec3 e = c.pose.inverseTransform(end);
+    CHECK(std::fabs(e.x) < c.half.x && std::fabs(e.y) < c.half.y);
+  }
 }
 
 // What detail and person pages show: Jellyfin's extra fields, the
@@ -4939,6 +4977,7 @@ int main() {
   testMove();
   testResize();
   testHandles();
+  testOverlayCards();
   testRotate();
   testCurvedHit();
   testRecenter();
