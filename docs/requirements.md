@@ -28,7 +28,7 @@ A native VR media app for the Valve Steam Frame that browses and plays a persona
 
 ## The screen
 - Grab a corner to resize, grab the screen to move it, pull it closer or push it away. All with the controllers or hands, directly.
-- Quick presets: seat-back size, cinema size, lying down / ceiling.
+- Turn the screen in its own plane by a handle beyond a corner, in steps, with level easy to find. It never tilts by accident.
 - Curved and flat options.
 - Recenter with one action.
 - The screen remembers its last size and position.

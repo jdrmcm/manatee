@@ -2,51 +2,38 @@
 
 #include <cmath>
 
+#include "scene/tracking.h"
+
 namespace mt {
+
+void ScreenPlacement::face() { orientation = faceViewer(center, roll); }
 
 void ScreenPlacement::save(Config& c) const {
   c.setFloat("screen.x", center.x);
   c.setFloat("screen.y", center.y);
   c.setFloat("screen.z", center.z);
-  c.setFloat("screen.qx", orientation.x);
-  c.setFloat("screen.qy", orientation.y);
-  c.setFloat("screen.qz", orientation.z);
-  c.setFloat("screen.qw", orientation.w);
   c.setFloat("screen.width", width);
   c.setBool("screen.curved", curved);
+  c.setFloat("screen.roll", roll);
 }
 
-void ScreenPlacement::load(const Config& c) {
+void ScreenPlacement::load(Config& c) {
+  for (const char* k : {"screen.qx", "screen.qy", "screen.qz", "screen.qw"}) c.remove(k);
   if (!c.has("screen.width")) return;
   center = {c.getFloat("screen.x", center.x), c.getFloat("screen.y", center.y), c.getFloat("screen.z", center.z)};
-  orientation = Quat{c.getFloat("screen.qx", 0), c.getFloat("screen.qy", 0), c.getFloat("screen.qz", 0),
-                     c.getFloat("screen.qw", 1)}.normalized();
   width = clampf(c.getFloat("screen.width", width), ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
   curved = c.getBool("screen.curved", curved);
+  float r = c.getFloat("screen.roll", 0);
+  roll = std::isfinite(r) ? snapRoll(r) : 0;
   float d = length(center);
   if (!(d > ScreenManipulator::kMinDistance * 0.9f) || !(d < ScreenManipulator::kMaxDistance * 1.1f)) *this = {};
+  face();
 }
 
-ScreenPlacement presetPlacement(Preset p, bool curved) {
-  ScreenPlacement s;
-  s.curved = curved;
-  switch (p) {
-    case Preset::Seat:
-      s.center = {0, -0.12f, -1.25f};
-      s.width = 1.3f;
-      break;
-    case Preset::Cinema:
-      s.center = {0, 0.7f, -9.0f};
-      s.width = 12.5f;
-      break;
-    case Preset::Bed:
-      s.center = {0, 2.0f, 0};
-      s.width = 2.6f;
-      s.orientation = lookRotation({0, 1, 0}, {0, 0, 1});
-      return s;
-  }
-  s.orientation = faceViewer(s.center, {});
-  return s;
+float snapRoll(float raw) {
+  float r = wrapAngle(raw);
+  if (std::fabs(r) < kRollZero) return 0;
+  return wrapAngle(std::round(r / kRollStep) * kRollStep);
 }
 
 Pose anchorFromHead(const Pose& head) {
@@ -62,16 +49,14 @@ Pose anchorFromHead(const Pose& head) {
   return {head.position, Quat::axisAngle({0, 1, 0}, yaw)};
 }
 
-Quat faceViewer(Vec3 center, Quat current) {
-  Vec3 fwd = normalize(center);  // from the viewer (origin) to the screen
-  Vec3 up{0, 1, 0};
-  if (std::fabs(fwd.y) > 0.85f) {
-    // Overhead or underfoot: keep the screen's own up so it does not spin.
-    up = current.rotate({0, 1, 0});
-    up = normalize(up - fwd * dot(up, fwd));
-    if (length(up) < 1e-3f) up = {0, 0, 1};
-  }
-  return lookRotation(fwd, up);
+Quat faceViewer(Vec3 center, float roll) {
+  // Yaw and pitch from the center alone: nothing of an earlier
+  // orientation carries over. Straight overhead or underfoot the yaw is
+  // undefined; 0 keeps the screen's top away from the viewer.
+  float h = std::hypot(center.x, center.z);
+  float yaw = h > 1e-4f ? std::atan2(-center.x, -center.z) : 0;
+  float pitch = std::atan2(center.y, h);
+  return (Quat::yawPitch(yaw, pitch) * Quat::axisAngle({0, 0, 1}, roll)).normalized();
 }
 
 ScreenGeometry ScreenGeometry::make(const ScreenPlacement& p, const Pose& anchor, float aspect, float curveAmount) {
@@ -148,13 +133,22 @@ float ScreenGeometry::cornerZone() const {
   return std::min(z, 0.3f * std::min(width, height));
 }
 
-int ScreenGeometry::cornerAt(Vec2 l) const {
-  float z = cornerZone();
+ScreenGeometry::Handle ScreenGeometry::handleAt(Vec2 l, float grow) const {
+  Handle out;
+  float z = cornerZone() * grow;
   float hw = width * 0.5f, hh = height * 0.5f;
-  if (std::fabs(l.x) < hw - z || std::fabs(l.y) < hh - z) return -1;
-  if (l.y > 0) return l.x < 0 ? 0 : 1;
-  return l.x > 0 ? 2 : 3;
+  // Distances past the edges on the corner's side (negative: inside).
+  float u = std::fabs(l.x) - hw, v = std::fabs(l.y) - hh;
+  if (u <= 0 && v <= 0) return out;  // the picture wins
+  if (u < -kAlongEdge * z || v < -kAlongEdge * z) return out;  // along an edge, away from the corner
+  float r = std::hypot(std::max(u, 0.f), std::max(v, 0.f));
+  if (r > kRotateOut * z) return out;
+  out.corner = l.y > 0 ? (l.x < 0 ? 0 : 1) : (l.x > 0 ? 2 : 3);
+  out.rotate = r > kResizeOut * z;
+  return out;
 }
+
+float ScreenGeometry::handleReach(float grow) const { return cornerZone() * grow * kRotateOut; }
 
 void ScreenManipulator::beginMove(const ScreenPlacement& p, const Pose& anchor, const Ray& ray, float hitT) {
   Pose inv = anchor.inverse();
@@ -181,17 +175,20 @@ void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const
   float hand = dot(o - origin0_, dir0_) * kHandGain;
   float dist = (dist0_ + hand) * distScale_;
   Vec3 grab = o + d * std::max(dist, 0.05f);
+  // The grabbed point stays under the ray; the screen turns to face the
+  // viewer about it. A few rounds settle the center and the facing
+  // together; the orientation always comes fresh from the center.
   Quat q = p.orientation;
   Vec3 c = grab + q.rotate(offsetLocal_);
-  for (int i = 0; i < 2; ++i) {
-    q = faceViewer(c, q);
+  for (int i = 0; i < 3; ++i) {
+    q = faceViewer(c, p.roll);
     c = grab + q.rotate(offsetLocal_);
   }
   float cd = length(c);
   if (cd < kMinDistance) c = normalize(c) * kMinDistance;
   if (cd > kMaxDistance) c = normalize(c) * kMaxDistance;
   p.center = c;
-  p.orientation = faceViewer(c, q);
+  p.face();
 }
 
 void ScreenManipulator::beginResize(const ScreenPlacement& p, const ScreenGeometry& g, int corner, Vec2 hitLocal) {
@@ -218,6 +215,29 @@ void ScreenManipulator::updateResize(ScreenPlacement& p, const ScreenGeometry&, 
   // Project onto the corner diagonal: one scale factor keeps the aspect.
   float s = (q.x * half0_.x + q.y * half0_.y) / (half0_.x * half0_.x + half0_.y * half0_.y);
   p.width = clampf(width0_ * s, kMinWidth, kMaxWidth);
+}
+
+void ScreenManipulator::beginRotate(const ScreenPlacement& p, const ScreenGeometry& g, Vec2 hitLocal) {
+  mode_ = Mode::Rotate;
+  geom0_ = g;
+  roll0_ = p.roll;
+  lastAngle_ = std::atan2(hitLocal.y, hitLocal.x);
+  turned_ = 0;
+}
+
+bool ScreenManipulator::updateRotate(ScreenPlacement& p, const Ray& ray) {
+  if (mode_ != Mode::Rotate) return false;
+  // Hits stay on the surface as it was at the press, as for a resize.
+  auto h = geom0_.hit(ray, 1e6f);
+  if (!h || std::hypot(h->local.x, h->local.y) < geom0_.cornerZone() * 0.5f) return false;  // too near the center to tell
+  float a = std::atan2(h->local.y, h->local.x);
+  turned_ += wrapAngle(a - lastAngle_);
+  lastAngle_ = a;
+  float r = snapRoll(roll0_ + turned_);
+  if (std::fabs(wrapAngle(r - p.roll)) < 1e-4f) return false;
+  p.roll = r;
+  p.face();
+  return true;
 }
 
 }  // namespace mt

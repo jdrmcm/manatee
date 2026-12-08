@@ -60,22 +60,6 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.rect({c.x + 1.5f * u, c.y + 0.2f * u, 5 * u, 2.2f * u}, 1.1f * u, col);
       p.rect({c.x - 6.5f * u, c.y + 3.6f * u, 13 * u, 2.2f * u}, 1.1f * u, col);
       break;
-    case Icon::Seat:
-      // Small screen close by, viewer below.
-      p.stroke({c.x - 6 * u, c.y - 9 * u, 12 * u, 8 * u}, 1.8f * u, stroke * 0.85f, col);
-      p.circle(P(0, 7), 2.6f * u, col);
-      break;
-    case Icon::Cinema:
-      p.stroke({c.x - 11 * u, c.y - 10 * u, 22 * u, 11 * u}, 1.8f * u, stroke * 0.85f, col);
-      p.circle(P(0, 7.5f), 2.2f * u, col);
-      break;
-    case Icon::Bed:
-      // Screen overhead, viewer lying below.
-      p.stroke({c.x - 8 * u, c.y - 10 * u, 16 * u, 7 * u}, 1.8f * u, stroke * 0.85f, col);
-      p.circle(P(-7, 6), 2.3f * u, col);
-      p.line(P(-3, 6), P(9, 6), stroke * 1.3f, col);
-      p.line(P(-11, 9.5f), P(11, 9.5f), stroke * 0.7f, col.withAlpha(0.6f));
-      break;
     case Icon::Curved:
       p.arc(P(0, 14), 18 * u, stroke * 1.1f, kPi / 2, 0.62f, col);
       p.circle(P(0, 6), 2.2f * u, col);
@@ -83,14 +67,6 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
     case Icon::Flat:
       p.line(P(-10, -4), P(10, -4), stroke * 1.1f, col);
       p.circle(P(0, 6), 2.2f * u, col);
-      break;
-    case Icon::Recenter:
-      p.arc(c, 7.5f * u, stroke, 0, kPi, col);
-      p.circle(c, 2.4f * u, col);
-      p.line(P(0, -12), P(0, -9.5f), stroke, col);
-      p.line(P(0, 12), P(0, 9.5f), stroke, col);
-      p.line(P(-12, 0), P(-9.5f, 0), stroke, col);
-      p.line(P(12, 0), P(9.5f, 0), stroke, col);
       break;
     case Icon::Check:
       p.line(P(-7, 0.5f), P(-2.5f, 5.5f), stroke * 1.1f, col);
@@ -244,11 +220,6 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.line(P(0, -8.5f), P(0, 8.5f), stroke * 0.8f, col);
       p.line(P(-10, 1.5f), P(10, 1.5f), stroke * 0.8f, col);
       break;
-    case Icon::Eye:
-      p.arc(P(0, 10), 15 * u, stroke, kPi / 2, 0.72f, col);
-      p.arc(P(0, -10), 15 * u, stroke, -kPi / 2, 0.72f, col);
-      p.circle(c, 3.6f * u, col);
-      break;
     case Icon::Sun:
       p.circle(c, 4.4f * u, col);
       for (int i = 0; i < 8; ++i) {
@@ -259,18 +230,6 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
     case Icon::Moon:
       p.arc(P(-1, 0), 7.5f * u, 4.2f * u, kPi, 1.25f, col);
       p.arc(P(-1, 0), 7.5f * u, 2 * u, kPi, 2.0f, col);
-      break;
-    case Icon::Adjust:
-      // Arrows out to the four sides: size and distance.
-      p.line(P(-10, 0), P(10, 0), stroke * 0.9f, col);
-      p.line(P(0, -10), P(0, 10), stroke * 0.9f, col);
-      for (int i = 0; i < 4; ++i) {
-        Vec2 d{i == 0 ? 1.f : i == 1 ? -1.f : 0.f, i == 2 ? 1.f : i == 3 ? -1.f : 0.f};
-        Vec2 n{-d.y, d.x};
-        Vec2 tip = P(d.x * 10.5f, d.y * 10.5f);
-        p.line(tip, P(d.x * 6.5f + n.x * 3.5f, d.y * 6.5f + n.y * 3.5f), stroke * 0.9f, col);
-        p.line(tip, P(d.x * 6.5f - n.x * 3.5f, d.y * 6.5f - n.y * 3.5f), stroke * 0.9f, col);
-      }
       break;
     case Icon::Follow:
       // A turn that comes back to the middle.

@@ -24,9 +24,8 @@ struct PointerState {
   Vec3 right;                 // the controller's +X in world space, zero if unknown
 };
 
-// Peek: a short press of the peek button toggles passthrough on or off.
 // RayTilt: turns the controller ray tilt on or off.
-enum class NavKey { Up, Down, Left, Right, Accept, Back, Menu, Recenter, PlayPause, Peek, RayTilt };
+enum class NavKey { Up, Down, Left, Right, Accept, Back, Menu, Recenter, PlayPause, RayTilt };
 
 struct InputFrame {
   double time = 0;  // seconds
@@ -39,7 +38,6 @@ struct InputFrame {
   std::vector<NavKey> keys;  // discrete presses this frame
   Vec2 navStick;             // analog navigation stick, turned into repeats by the app
   int navStickPointer = -1;  // the pointer whose stick that is, -1 if none (gamepad)
-  bool peek = false;         // peek button held: show the real world while held
   bool userActive = false;   // any input at all, keeps controls awake
   std::string text;          // typed characters (UTF-8); '\b' erases one
 };

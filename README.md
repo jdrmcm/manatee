@@ -65,11 +65,13 @@ UxPlay's output to `airplay.log`.
 
 Desktop controls: the mouse is the controller ray (left click selects,
 left drag scrolls the library like a finger, left drag on the picture
-moves the screen, drag a corner to resize, the wheel scrolls, and pushes
-and pulls while dragging the screen). Right drag looks around. Arrow keys
-navigate, Enter selects, Esc goes back, Space plays or pauses, R recenters,
-M or Tab shows the controls (the quick bar while browsing), P peeks at the
-room. The quick bar holds plane mode, the environments and brightness.
+moves the screen, drag just outside a corner to resize, drag the dotted
+ring beyond a corner to turn the screen (double-click it to level it), the
+wheel scrolls, and pushes and pulls while dragging the screen). Right drag
+looks around. Arrow keys navigate, Enter selects, Esc goes back, Space
+plays or pauses, R recenters, M or Tab shows the controls (the quick bar
+while browsing). The quick bar holds curve, plane mode, placement, the
+environments and brightness.
 
 `tools/make-test-clips.sh` writes test clips into `media/`.
 

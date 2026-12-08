@@ -462,7 +462,7 @@ gives the old release for comparison.
 
 - Battery drain per hour of playback.
 - GPU frame time with the Theater environment against Void.
-- Text legibility at the default screen and the Seat preset.
+- Text legibility at the default screen and a small near one (1.3 m wide at 1.25 m).
 - Time from launch to the home rows, warm and cold.
 - Plane mode on a real trip.
 
@@ -499,15 +499,16 @@ gives the old release for comparison.
 1. **Buttons.** Each hand alone: trigger selects (press and drag scrolls),
    squeeze grabs the screen, stick moves focus, stick click (tap plays or pauses, hold recenters),
    A and d-pad down accept, B and d-pad left go back, Y and d-pad up open
-   the controls (hold: peek), Menu and View peek (tap: toggle), either
-   bumper turns ray tilt on or off with a notice. Check the log for
-   `bindings for /interaction_profiles/valve/frame_controller_valve
-   rejected` (the runtime refused the right Y button).
+   the controls, either bumper turns ray tilt on or off with a notice.
+   Check the log for `bindings for
+   /interaction_profiles/valve/frame_controller_valve rejected` (the
+   runtime refused the right Y button or the haptic outputs; the profile
+   goes in again without them).
 2. **Hands.** Put the controllers down: the log should show
    `interaction profile ...: /interaction_profiles/ext/hand_interaction_ext`,
    and a pinch should select.
-3. **Text and picture.** Read the player bar at the default screen and the
-   Seat preset; look for shimmer on the UI panels.
+3. **Text and picture.** Read the player bar at the default screen and a
+   small near one; look for shimmer on the UI panels.
 4. **Tracking.** Cover the cameras: the screen stays put, after 3 s the
    plane badge shows and the log says `position tracking lost: orientation
    only`.
@@ -531,3 +532,17 @@ gives the old release for comparison.
    another way that ignores the lock), that unplugging releases it within
    5 s, and which file under `/sys/class/power_supply` reports the
    charger (`grep . /sys/class/power_supply/*/{type,online,status,scope}`).
+9. **Turning the screen.** Point just outside a corner: the bracket lights
+   (resize); a little further out the dotted ring lights (turn). Drag the
+   ring round: the screen turns in 15 degree steps, each step shows its
+   angle over the screen and ticks in the controller. A double press on
+   the ring levels it. The picture's own corners take clicks (a button in
+   a corner of a page). Say whether the ticks can be felt and whether the
+   ring is easy to find.
+10. **Pinned.** Pick Pinned, look around inside the screen and glance to
+   the side and back: nothing moves. Turn the head 60 degrees and hold it:
+   about half a second later the screen comes round over about a second,
+   with no jolt at either end, and does not chase the head while it is
+   still turning. Tilt the head or look down: the screen stays level.
+   Say whether the zone (25 degrees), the wait (0.5 s) and the speed
+   (`PinFollow` in `scene/anchor.h`) feel right.

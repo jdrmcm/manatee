@@ -34,7 +34,6 @@ class ScriptHost {
   // and made again, as after XR_SESSION_STATE_LOSS_PENDING).
   virtual void scriptSession(const std::string& state) {}
   // Peek button held or released.
-  virtual void scriptPeek(bool down) {}
   // The desktop pointer acts as a hand (pinch, no buttons) or the mouse.
   virtual void scriptPointerSource(PointerSource s) {}
   // The pointer's own thumbstick (moves focus; pushes while grabbing).

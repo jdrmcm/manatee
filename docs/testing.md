@@ -6,12 +6,17 @@
 ninja -C build && ./build/matinee_tests
 ```
 
-They cover screen math (facing, move, push, resize, curved hit test,
-recenter), the pinned placement (no motion inside the limits, a 60
-degree turn that glides back with a soft start and no overshoot, a quick
-glance that does not, walking, rolling, Bed, position lost, a grab that
-pins anew, and switching between Follow, Lock and Pinned, recenter,
-presets), the accent options (text contrast, shades), the settings round
+They cover screen math (facing, level and roll, a long wobbly drag that
+ends facing the viewer exactly, move, push, resize, the corner handles
+outside the picture, turning in 15 degree steps and back to level,
+curved hit test, recenter, old settings with a saved orientation), the
+pinned follow (no motion inside the zone, under tracking noise, a tilted
+head or a lean; no motion on a quick glance or a short stop; a 60 degree
+turn that waits for the head to rest, then arrives with a soft start, no
+overshoot, no backing up and no step at the end, in 0.8 to 1.5 s; a
+retarget mid-move with no kick; walking; a home off to one side; a grab
+that pins anew; position lost; switching between Follow, Lock and
+Pinned; recenter), the accent options (text contrast, shades), the settings round
 trip, focus navigation (staggered keyboard
 rows too), finger scrolling, Jellyfin JSON to
 model mapping and library query paths, the repository's store-then-server
@@ -89,7 +94,7 @@ lock (one holder, a crashed holder's file is no lock), the handover
 against a forked holder (stops on SIGTERM; one that ignores it is
 killed; another app is left alone), the sleep inhibitor's helper ending
 when released, and the unit text. The comments panel's place:
-beside a default, small, curved and Bed screen (gap, height, facing the
+beside a default, small, curved and overhead screen (gap, height, facing the
 viewer), the same place in the screen's frame wherever the anchor is,
 shrinking near the 45 degree limit, over a screen too wide and near
 (inside it, in front of it, within 32 degrees, above the controls), and
@@ -151,7 +156,7 @@ Commands, separated by `;` or new lines:
 | `click` | press and release select |
 | `wheel N` | wheel notches (push away while grabbing) |
 | `stick X Y` | right stick, pushes or pulls while grabbing |
-| `key NAME` | up, down, left, right, accept, back, menu, recenter, playpause, peek, tilt (a bumper press) |
+| `key NAME` | up, down, left, right, accept, back, menu, recenter, playpause, tilt (a bumper press) |
 | `head YAW PITCH` | turn the virtual head, degrees |
 | `shot PATH` | save the next frame as PNG (XR: a flat picture, from the left eye with a wider field, of every layer sent to the compositor; passthrough shows black) |
 | `shot-screen PATH` | save what the big screen shows (browser or video) at its own resolution |
@@ -215,18 +220,16 @@ Commands, separated by `;` or new lines:
 | `uptime` | print milliseconds since the process started |
 | `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
 | `seek T`, `pause`, `play` | playback |
-| `preset seat\|cinema\|bed`, `curve`, `recenter` | screen |
+| `curve`, `recenter`, `screen-width M` | screen: curved or flat, back in front, width in meters |
 | `mark` | start a measurement |
 | `stats` | print a `STATS` line: drops, A/V sync since `mark`, decoder, paused |
 | `env void\|cinema\|passthrough` | environment |
 | `bright N` | brightness up or down N steps of 10% |
 | `night on\|off` | warm tint |
-| `peek on\|off\|tap` | peek button held, released, or tapped (toggle) |
 | `plane on\|off`, `follow on\|off` | plane mode, follow or lock |
 | `tilt on\|off` | controller ray tilt (the simulated XR controller tilts too, so `point` aims 30 degrees high) |
 | `placement follow\|lock\|pinned` | screen placement mode |
-| `adjust` | stick and arrows change size and distance until Back |
-| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, placement, tracking, peek, ray tilt |
+| `view` | print a `VIEW` line: environment, lights, brightness, plane mode, placement, tracking, ray tilt, the screen's roll, the corner handle under the pointer (`1:resize`, `1:turn`) |
 | `fault drift X Y Z S` | head position slides by X Y Z m over S s, flagged not tracked |
 | `fault jump X Y Z` | position jumps at once, still flagged tracked |
 | `fault lost S` | position invalid for S s (garbage values) |
@@ -311,14 +314,14 @@ so the panel shows; the head turns right to bring it into the desktop
 view, whose field is narrower than the headset's). Keys move focus in
 the panel; the wheel with the mouse on it scrolls (`wheel -4` scrolls
 down); Back leaves the replies, then goes to the player, then closes it.
-Making the screen wide (three `adjust` steps) puts the panel over it:
+Making the screen wide (`screen-width 4.2`) puts the panel over it:
 
 ```sh
 ./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; open-video jNQXAC9IVRw; wait-idle 15; key accept; wait-loaded; wait 1; comments; \
             wait 1; wait-idle 8; head -20 0; key down; wait 1; shot /tmp/mt-yt/player-comments.png; pause; \
             key accept; wait 1; wait-idle 10; shot /tmp/mt-yt/player-comments-replies.png; key back; key back; \
-            key back; adjust; key right; key right; key right; key back; wait 1; comments; wait 1; head -12 0; \
+            key back; screen-width 4.2; wait 1; comments; wait 1; head -12 0; \
             shot /tmp/mt-yt/player-comments-over.png; quit"
 ./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; play-item yt:5THOUSvpCKk; wait-loaded; wait 1; comments; wait 1; head -20 0; \

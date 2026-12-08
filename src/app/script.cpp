@@ -49,7 +49,7 @@ static bool keyByName(const std::string& n, NavKey& k) {
   static const std::pair<const char*, NavKey> map[] = {
       {"up", NavKey::Up}, {"down", NavKey::Down}, {"left", NavKey::Left}, {"right", NavKey::Right},
       {"accept", NavKey::Accept}, {"back", NavKey::Back}, {"menu", NavKey::Menu},
-      {"recenter", NavKey::Recenter}, {"playpause", NavKey::PlayPause}, {"peek", NavKey::Peek},
+      {"recenter", NavKey::Recenter}, {"playpause", NavKey::PlayPause},
       {"tilt", NavKey::RayTilt}};
   for (auto& [name, key] : map)
     if (n == name) {
@@ -446,9 +446,8 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.video().setPaused(true);
     } else if (c.op == "play") {
       app.video().setPaused(false);
-    } else if (c.op == "preset") {
-      std::string p = c.args.empty() ? "" : c.args[0];
-      app.applyPreset(p == "cinema" ? Preset::Cinema : p == "bed" ? Preset::Bed : Preset::Seat);
+    } else if (c.op == "screen-width" && !c.args.empty()) {
+      app.setScreenWidth(f(0));
     } else if (c.op == "curve") {
       app.toggleCurve();
     } else if (c.op == "recenter") {
@@ -514,14 +513,6 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.stepBrightness(int(f(0, 1)));
     } else if (c.op == "night") {
       app.setNight(c.args.empty() || c.args[0] != "off");
-    } else if (c.op == "peek") {
-      std::string a = c.args.empty() ? "tap" : c.args[0];
-      if (a == "tap")
-        app.togglePeek();
-      else
-        host.scriptPeek(a == "on");
-    } else if (c.op == "adjust") {
-      app.toggleAdjust();
     } else if (c.op == "view") {
       app.printView();
     } else if (c.op == "trace") {

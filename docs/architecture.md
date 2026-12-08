@@ -70,7 +70,7 @@ Every loop iteration, in both front ends:
 
 1. The front end builds an `InputFrame`: head pose with the runtime's
    validity flags, pointers (ray, select, grab, stick), discrete nav keys,
-   an analog nav stick and the peek button.
+   and an analog nav stick.
 2. `App::update` passes the head through the stabiliser (see Plane mode
    and tracking), runs callbacks queued by worker threads (`MainQueue`),
    uploads finished artwork, handles input, moves the screen, runs
@@ -256,14 +256,23 @@ property write is `mpv_set_property_async`. `MATINEE_MPV_LOG=v` (or
 
 ## The screen
 
-`scene/screen.*` holds the placement (`ScreenPlacement`: center, rotation,
-width, curved) in anchor space. The anchor is the head pose at the last
-recenter, yaw only. Recenter eases the anchor to the current head, so the
-screen glides back in front. Grabbing keeps the grabbed point under the ray
-and turns the screen to face the viewer; pushing and pulling scale the
-distance exponentially (stick, wheel) and add boosted hand motion along the
-ray. Corners resize about the center with the aspect kept. Presets are fixed
-placements. The placement's width is the screen's width for a picture wider
+`scene/screen.*` holds the placement (`ScreenPlacement`: center, width,
+curved, roll) in anchor space. The anchor is a level pose: the head's
+position and yaw at the last recenter. Recenter eases the anchor to the
+current head, so the screen glides back in front. Grabbing keeps the
+grabbed point under the ray; pushing and pulling scale the distance
+exponentially (stick, wheel) and add boosted hand motion along the ray.
+Corners resize about the center with the aspect kept.
+
+The screen's orientation is never stored or carried over from the hand:
+`faceViewer(center, roll)` works it out each time from the center alone
+(yaw and pitch toward the viewer, the sideways axis level), then turns it
+by the roll in its own plane. So the screen always faces the viewer
+exactly and cannot pick up a slight tilt, however long the drag. Settings
+from before saved a quaternion (`screen.qx` to `.qw`); loading drops it
+and works the orientation out again. The roll changes only through the
+turn rings (see Corner handles), in 15 degree steps, and is saved as
+`screen.roll`. The placement's width is the screen's width for a picture wider
 than it is tall. A portrait picture (a phone held upright, mirrored over
 AirPlay, or a phone video) keeps the height a 16:9 screen of that width
 would have and narrows, so it never grows taller than the room; turning the
@@ -355,9 +364,7 @@ stays on d-pad up.
 | Push / pull, resize | stick up/down, left/right while grabbing | same | same | wheel or W/S while grabbing |
 | Navigate | sticks | sticks | sticks | arrows, gamepad |
 | Back | B, d-pad left | right B, left A | B, Y | Esc, Backspace |
-| Controls (quick bar while browsing) | Y, d-pad up (tap) | left B | menu (tap) | Tab, M |
-| Peek while held | menu, view, or hold Y or d-pad up | hold left B | X, or hold menu | hold P |
-| Peek on or off | tap menu or view | | tap X | tap P |
+| Controls (quick bar while browsing) | Y, d-pad up | left B | menu | Tab, M |
 | Ray tilt on or off | either bumper | | | T |
 | Play/pause | tap a stick | tap a stick | tap a stick | Space |
 | Recenter | hold a stick down 0.6 s | same | same | R |
@@ -412,13 +419,32 @@ The wheel still scrolls what is under the mouse.
 
 ### Corner handles
 
-Brackets just outside the corners fade in (0.2 s, eased) while a pointer
-moves on the screen or drags it, and out after it rests. The corner under
-the ray eases to the accent colour and grows from its outer corner, so it
-does not shift. The corner keeps its hot state until the ray leaves a zone
-a third larger (no flicker for a shaking hand on the edge). A resize hits
-the surface as it was at the press, so a curved screen's radius (which
-can follow its width) does not feed back into the resize.
+Each corner has two handles, both outside the picture, so the picture's
+own corners stay clickable: inside the picture the picture always wins
+(`ScreenGeometry::handleAt`). The resize zone starts at the corner and
+reaches 0.9 zone sizes out (and a zone size along both edges, outside);
+the turn zone is a band beyond it, out to 2.1 zone sizes. A zone size is
+7% of the screen's distance, 6 to 60 cm, and at most 30% of the screen's
+shorter side.
+
+A bracket just outside each corner marks the resize handle, and a dotted
+quarter ring round the corner, in the middle of its band, the turn
+handle. They fade in (0.2 s, eased) while a pointer moves on the screen
+or drags it, and out after it rests. The handle under the ray eases to
+the accent colour; a bracket grows from its outer corner, so it does not
+shift. A handle keeps its hot state until the ray leaves a zone a quarter
+larger (no flicker for a shaking hand on the edge). A resize hits the
+surface as it was at the press, so a curved screen's radius (which can
+follow its width) does not feed back into the resize.
+
+Dragging a ring turns the screen in its own plane as the ray goes round
+the screen's center (`ScreenManipulator::updateRotate`), snapped to 15
+degree steps, with anything within 10 degrees of level taken as level.
+Each step shows the angle over the screen ("15°", "Level") and, on a
+controller, plays a light tick (`SceneFrame::haptics`, an OpenXR
+vibration action on each hand's haptic output). A double press on a ring
+(two presses within 0.45 s, the first without a turn) levels the
+screen.
 
 ### Overlay in XR
 
@@ -486,13 +512,14 @@ from the screen's geometry:
   in linear light: more would hurt the text). It goes back beside under
   41 degrees, so it does not flip at the edge. The default flat 16:9
   screen (2.8 m at 2.4 m) has it beside at 41 degrees; the same screen
-  curved, and Cinema, shrink it a little to stay at 45; Cinema curved
-  and flat screens wider than about 74 degrees of view have it over.
+  curved, and a 12.5 m screen at 9 m, shrink it a little to stay at 45;
+  that one curved and flat screens wider than about 74 degrees of view
+  have it over.
 - It hangs on the screen's geometry, not on the world: grabbing,
-  resizing, presets, Recenter, Follow's glide and Pinned's glide move it
-  with the screen. Bed keeps it beside the screen overhead, in the
-  screen's own frame (to its right as the picture is seen, turned toward
-  the pillow), since that is where the screen is read from.
+  resizing, turning, Recenter, Follow's glide and Pinned's moves take it
+  with the screen. A screen overhead keeps it beside, in the screen's own
+  frame (to its right as the picture is seen, turned toward the pillow),
+  since that is where the screen is read from.
 - It is added before the controls, so over the screen the controls lie
   on top of it.
 
@@ -531,15 +558,15 @@ starts the screen layer switches to the video surface and takes the video's
 shape. Back from playback returns to the page that started it.
 
 Keeping the browser on the screen means one thing to place in the room, the
-same grab, resize, preset and curve for both, and text that stays at the
+same grab, resize, turn and curve for both, and text that stays at the
 size the viewer chose. A separate floating browser panel was the
 alternative; it would need its own placement and would compete with the
 video for the same spot.
 
 The browser fades to black while a stream opens (a spinner shows), and the
 video replaces it on its first frame. If the stream fails, the page comes
-back. The quick bar (presets, curve, recenter) opens with Menu while
-browsing.
+back. The quick bar (curve, plane mode, placement, environments,
+brightness) opens with Menu while browsing.
 
 ### Screens
 
@@ -1387,8 +1414,8 @@ The controls show the phone's name where the time goes and a Close button
 in the middle; there is no scrub bar, skip, pause or track choice. Back or
 Close stops watching, and the receiver restarts UxPlay, which drops the
 phone. When the phone stops mirroring the player closes and the page
-before comes back. Placement, curve, environments, Pinned, brightness and
-peek work as for any video. Going hidden while mirroring also stops
+before comes back. Placement, curve, environments, Pinned and brightness
+work as for any video. Going hidden while mirroring also stops
 watching and drops the phone: a live picture cannot wait.
 
 Measured on the development PC (headless, 60 Hz pacing,
@@ -1602,7 +1629,7 @@ from, in one of three modes:
 |---|---|---|
 | Follow | world-placed; comes back in front after the vehicle turns (below) | yes; without it Follow acts as Lock |
 | Lock | world-placed until Recenter | no |
-| Pinned | stays put while it is in view; glides back to its spot in view when the head turns or walks away | no |
+| Pinned | stays put while you look around it; comes after you once you have turned or walked away and settled | no |
 
 Follow and Lock are remembered as `plane.follow`, Pinned apart from them
 as `screen.pinned`, so leaving Pinned returns to whichever of Follow and
@@ -1612,63 +1639,59 @@ shows them side by side, with Follow greyed out while plane mode is off.
 
 #### Pinned
 
-Place the screen, pick Pinned, and from then on that spot in view is its
-home: walk around, lie back, turn in the seat, and it comes along. No
-controller needed. It follows lazily: while it sits near its spot the
-screen stays world-fixed, so the head can look around it, read the edge
-of the picture or glance at a neighbour without the screen moving.
+Place the screen, pick Pinned, and from then on it keeps its place in
+front of you: turn in the seat, walk across the room, and it comes along,
+calmly and a moment later, never stuck to the head. No controller needed.
+`PinFollow` (`scene/anchor.*`) is a pure state machine with no clock, so
+the tests drive it with fixed steps.
 
-- Pinning stores the anchor in head space (`HeadPin::pin`). Each frame
-  `HeadPin` compares where the screen's center is in the head's frame with
-  where the pinned offset puts it. It starts a glide when, for 0.35 s
-  without a break (`kDwell`), any of these holds:
-
-  | Limit | Constant | Value |
-  |---|---|---|
-  | left or right of its spot | `kYawLimit` | 30 degrees |
-  | above or below | `kPitchLimit` | 20 degrees |
-  | rolled about the line of sight (head tilted, lying on one side) | `kRollLimit` | 30 degrees |
-  | the anchor this far from where the head puts it (walking, leaning) | `kPosLimit` | 0.35 m |
-
-  The Frame shows about 110 degrees across, so the angle limits are near
-  the edge of view. A glance to the side and back is shorter than the
-  dwell and moves nothing; a real turn starts the glide about a third of
-  a second after it crosses the limit.
-- A glide always goes all the way back to the pinned spot, not just
-  inside the limits, so the screen does not creep after the head in
-  steps. The pinned spot keeps following the head during the glide.
-- The glide is two critically damped springs in a row (`kOmega`, 9
-  rad/s, for both): a lead pose follows the pinned spot and the anchor
-  follows the lead, on position and orientation. The motion starts with
-  no jolt (its push builds up over the first 0.1 s), never overshoots,
-  is fastest after 0.3 s at about twice its average speed, and covers
-  95% of the way in 0.87 s and 98% in 1.0 s. The springs step with their
-  exact solution, so a long frame cannot make them overshoot. The glide
-  ends once the screen is within 3 mm and 0.15 degrees of its spot and
-  nearly still (`kSettle*`); from then on it is world-fixed again.
-- Tracking noise never reaches a screen at rest. During a glide the
-  springs smooth it out.
+- It moves only the anchor, and the anchor is level: a position and a
+  yaw. The head's pitch and tilt never reach the screen; the screen's own
+  height and pitch come from the placement.
+- Home is where the anchor sat from the head when it was pinned or a
+  grab let go: a yaw offset and a position offset in the head's level
+  frame. A screen pinned off to one side stays off to that side.
+- While the head stays within the zone round home nothing moves, so it
+  can look around the screen, read its edge or glance at a neighbour.
+- A move starts only once the head has rested outside the zone for the
+  dwell. Resting means turning slower than 20 degrees/s and moving slower
+  than 0.25 m/s (smoothed over 0.1 s). A quick glance never rests out
+  there long enough.
+- The target is home as seen from the head at that moment. The anchor
+  goes there on two critically damped springs in a row (a lead follows
+  the target and the anchor follows the lead), stepped with their exact
+  solution, so a long frame cannot make them overshoot. The motion starts
+  with no kick, never overshoots or backs up, and covers 98% of a 60
+  degree turn in about 1.2 s, fastest (about 100 degrees/s) after a
+  third of a second.
+- It does not follow the head while the head moves. During a move a
+  head that comes to rest more than 8 degrees (or half the distance
+  zones) from the target sets a new target; the springs keep their speed,
+  so the move bends toward it without a jolt.
+- A move ends when the anchor and the lead are within 0.005 degrees and
+  0.5 mm of the target and slower than 0.1 degrees/s and 2 mm/s; that
+  last step cannot be seen. Then the screen is world-fixed again.
 - It uses the stabilised head, so it needs no position: with position
   lost or in plane mode the stabiliser holds the head's position and
   turning alone brings the screen round, at the same distance.
-- Grabbing and resizing stop any glide. On release the spot where the
-  screen was left becomes the pinned spot, so it stays there instead of
-  gliding off by the angle the head happened to be turned. Adjust changes
-  the placement, which is relative to the anchor, so the new size and
-  distance are pinned at once.
-- The environment stays world-placed (`room()`).
-- Turning Pinned off leaves the screen world-placed where it is, which is
-  in view. Recenter (and the held stick click) also ends Pinned and brings
-  the screen in front as usual. When the runtime moves its origin, a
-  pinned screen stays pinned; only the room moves.
-- A preset picked while pinned pins again where a recenter would put it,
-  in front of the head, and glides there at once without waiting for a
-  limit. Bed and Pinned go together: lying down, Bed puts the screen
-  overhead and Pinned brings it back overhead in view after the head
-  turns on the pillow or the body rolls onto its side. The limits apply
-  to the screen's real center, so a screen overhead is measured overhead.
-- The tilt of the head when pinned is kept: a screen pinned while looking
-  down stays low in view.
+- Grabbing, resizing and turning stop any move. On release the spot
+  where the screen was left becomes home.
+- Recenter (a held stick click, R) keeps Pinned: home becomes straight
+  ahead and the screen comes there at once, without the dwell. When the
+  runtime moves its origin, a pinned screen stays where it is in view;
+  only the room comes round.
+- The environment stays world-placed (`room()`). Turning Pinned off
+  leaves the screen world-placed where it is, which is in view.
+
+| Constant (`PinFollow`) | Value | What it does |
+|---|---|---|
+| `kZone` | 25 degrees | head yaw off home before anything can move |
+| `kPosZone` | 0.35 m | head off home sideways (walking, leaning) |
+| `kHeightZone` | 0.25 m | head off home up or down (sitting up, standing) |
+| `kDwell` | 0.5 s | rest outside the zone before a move |
+| `kRestTurn`, `kRestMove` | 20 degrees/s, 0.25 m/s | slower than this counts as resting |
+| `kRetargetZone` | 8 degrees | during a move, a new rest this far from the target retargets |
+| `kOmega` | 7.5 rad/s | both springs; higher is quicker (9 gives about 1.0 s) |
 
 #### Follow
 
@@ -1684,7 +1707,6 @@ anchor (the direction faced at the last recenter):
   screen then waits 8 s of stillness instead of 2.5, and coming back
   within 22 degrees cancels it. Looking at a neighbour for a few seconds
   does not drag the screen along.
-- The Bed preset (screen overhead) never follows.
 
 Lock turns follow off: the screen stays world-locked until Recenter.
 
@@ -1703,10 +1725,8 @@ downloads without waiting.
 
 ### Cramped seats
 
-- Size and distance need no arm movement: the Adjust tile (quick bar) turns
-  the stick into distance (up and down) and size (left and right) until
-  Back, Accept or Menu; arrows step. While grabbing, stick left and right
-  resizes and up and down pushes and pulls.
+- Size and distance need little arm movement: while grabbing, stick left
+  and right resizes and up and down pushes and pulls.
 - Ray tilt aims from the lap: a bumper turns controller rays up 30 degrees.
 - Recenter is a held stick click on either hand.
 - One controller does everything; hands have the dock.
@@ -1734,11 +1754,10 @@ a tiny texture, about 0.35 s to settle. The room shader reads its two
 texels for a left and right tint; nothing is read back to the CPU.
 
 Passthrough comes from the `ALPHA_BLEND` blend mode, found at start in
-`xrEnumerateEnvironmentBlendModes`. Without it the Passthrough tile and
-Peek are disabled and the environment falls back to Void. Peek fades only
+`xrEnumerateEnvironmentBlendModes`. Without it the Passthrough tile is
+disabled and the environment falls back to Void. Passthrough fades only
 the environment (0.16 s); the screen and panels keep their size and
-brightness, and playback goes on. Hold the peek button (or Menu) to look
-while held; tap it to leave passthrough on; tap again to come back.
+brightness, and playback goes on.
 
 Brightness (30 to 100% in steps of 10) and Night (a warm tint: green x0.80,
 blue x0.58) multiply the video and every UI surface in linear light
@@ -1753,10 +1772,11 @@ Comfort checks against the 26 px per degree rule: UI panels keep that
 density at any screen distance. Browser text sits at 21 to 64 px on a
 1920 px page; at the default screen (2.8 m wide at 2.4 m, about 61
 degrees) that is 31 px per degree, so the smallest text is 0.66 degrees.
-The Seat preset (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree and
-0.6 degrees. No screen is full white: pages use a near-black background,
+A small near screen (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree
+and 0.6 degrees. No screen is full white: pages use a near-black background,
 focus rings and the focused button are the brightest things. UI motion is
-eased (0.1 to 0.26 s); follow glides cap near 20 degrees/s.
+eased (0.1 to 0.26 s); follow glides cap near 20 degrees/s, and Pinned's
+moves near 100 degrees/s for a 60 degree turn.
 
 ### Battery and idle
 

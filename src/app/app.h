@@ -101,10 +101,12 @@ class App : public browse::BrowserHost {
 
   VideoBackend& video() { return *video_; }
   const ScreenPlacement& placement() const { return placement_; }
-  void applyPreset(Preset p);
   void toggleCurve();
-  // Brings the screen back in front and ends Pinned. `fromRuntime`: the
-  // runtime moved its origin; a pinned screen stays pinned.
+  // Scripts: the screen's width in meters (as a corner drag would set it).
+  void setScreenWidth(float meters);
+  // Brings the screen back in front (a held stick click, R). Pinned stays
+  // pinned. `fromRuntime`: the runtime moved its origin; a pinned screen
+  // stays where it is in view and only the room comes round.
   void recenter(bool fromRuntime = false);
   void saveConfig();
 
@@ -130,14 +132,11 @@ class App : public browse::BrowserHost {
   void setEnvironment(Environment e) override;
   void stepBrightness(int steps);
   void setNight(bool on);
-  void togglePeek();
   // Controller rays point 30 degrees higher while on (ray.tilt).
   void setRayTilt(bool on) override;
   bool rayTilt() const { return rayTilt_.on(); }
   // A short line over the top of the screen that fades after a moment.
   void showNotice(const std::string& text);
-  // Stick and arrows change the screen's size and distance until Back.
-  void toggleAdjust();
   void setQuickBar(bool show);
   const HeadStabilizer& stabilizer() const { return stab_; }
   void setStabilizerBypass(bool on) { stab_.setBypass(on); }
@@ -252,7 +251,7 @@ class App : public browse::BrowserHost {
     ui::PointerRouter router;
     enum class Target { None, Panel, Screen, Corner, Browser } target = Target::None;
     HostedPanel* panel = nullptr;
-    int corner = -1;  // corner under the ray last frame
+    ScreenGeometry::Handle handle;  // the corner handle under the ray last frame
     bool selectWas = false, grabWas = false;
     bool pendingClick = false;
     Vec3 pressDir;
@@ -278,10 +277,15 @@ class App : public browse::BrowserHost {
   // Before a directional step: focus the item under a ray that moved since
   // the last step, so the stick carries on from where the ray was.
   void focusFromHover();
-  // The corner under a screen point, with hysteresis for this pointer.
-  int cornerFor(PointerCtx& ctx, Vec2 local) const;
+  // The corner handle under a screen point, with hysteresis for this
+  // pointer.
+  ScreenGeometry::Handle handleFor(const PointerCtx& ctx, Vec2 local) const;
+  // Starts turning the screen by a corner's ring (a quick second press on
+  // the ring sets it level).
+  void beginRotate(const PointerState& p, PointerCtx& ctx, Vec2 local);
+  // A light tick on a controller (a turn step).
+  void tick(const PointerState& p);
   void updateTracking(const InputFrame& in, float dt);
-  void adjustScreen(Vec2 stick, float dt);
   void markSurfacesDirty();
   Vec3 tint() const;
   void writeTrace(const InputFrame& in);
@@ -398,11 +402,9 @@ class App : public browse::BrowserHost {
   Environment env_ = Environment::Void;
   float brightness_ = 1.0f;
   bool night_ = false;
-  bool peekToggle_ = false, peekHeld_ = false;
   bool passthroughAvailable_ = false;
   ui::Smoothed passthrough_{0, 0.16f};
   ui::Smoothed ambient_{1, 0.8f};
-  bool adjusting_ = false;
   double lastNavAt_ = -100;  // last directional step (stick, d-pad, keys)
   bool handsSeen_ = false;
   double handsLastSeen_ = -100;
@@ -487,7 +489,13 @@ class App : public browse::BrowserHost {
   ScreenPlacement shownPlacement_;  // eases toward placement_
   ScreenManipulator manip_;
   int manipPointer_ = -1;
-  int activePreset_ = -1;
+  // Turning: when a press on a ring ended without turning (for the second
+  // press of a double press), and on which pointer.
+  double rotateTapAt_ = -100;
+  int rotateTapPointer_ = -1;
+  bool rotateTurned_ = false;
+  ScreenGeometry::Handle manipHandle_;  // the handle a resize or turn started from
+  std::vector<HapticPulse> haptics_;    // for the next scene
   ui::Smoothed curve_{0, 0.12f};
   ScreenGeometry geom_;
   float aspect_ = 16.f / 9.f;
@@ -509,9 +517,10 @@ class App : public browse::BrowserHost {
   double noticeUntil_ = -100;
   ui::Smoothed handleFade_{0, 0.2f};
   ui::Smoothed cornerHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
+  ui::Smoothed ringHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   bool controlsShown_ = false;
   double lastActivity_ = 0;
-  int hoverCorner_ = -1;
+  ScreenGeometry::Handle hover_;  // the handle under any ray this frame
   bool screenHovered_ = false;
 
   PointerCtx pointers_[3];

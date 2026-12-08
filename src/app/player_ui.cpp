@@ -266,25 +266,16 @@ void PlayerUI::buildQuickBar() {
     return b;
   };
 
-  // The screen: presets, curve, recenter, size and distance, plane mode.
+  // The screen: curve, plane mode, placement. Size, distance and turn
+  // come from grabbing the screen and its corners.
   Node* screen = row();
-  const char* names[3] = {"Seat", "Cinema", "Bed"};
-  Icon icons[3] = {Icon::Seat, Icon::Cinema, Icon::Bed};
-  Preset ps[3] = {Preset::Seat, Preset::Cinema, Preset::Bed};
-  for (int i = 0; i < 3; ++i) {
-    Preset p = ps[i];
-    presets_[i] = tile(screen, icons[i], names[i], [this, p] { if (act_.preset) act_.preset(p); });
-  }
-  sep(screen);
   curve_ = tile(screen, Icon::Flat, "Flat", [this] { if (act_.toggleCurve) act_.toggleCurve(); });
-  center_ = tile(screen, Icon::Recenter, "Center", [this] { if (act_.recenter) act_.recenter(); });
-  adjust_ = tile(screen, Icon::Adjust, "Adjust", [this] { if (act_.adjust) act_.adjust(); });
   sep(screen);
   plane_ = tile(screen, Icon::Plane, "Plane", [this] { if (act_.togglePlane) act_.togglePlane(); });
   // Follow, Lock or Pinned: one tile that steps through them.
   follow_ = tile(screen, Icon::Follow, "Follow", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
 
-  // The view: environment, peek, brightness, night.
+  // The view: environment, brightness, night.
   Node* view = row();
   const char* envNames[3] = {"Void", "Theater", "Passthrough"};
   Icon envIcons[3] = {Icon::Void, Icon::Theater, Icon::Window};
@@ -293,8 +284,6 @@ void PlayerUI::buildQuickBar() {
     Environment e = envs[i];
     envs_[i] = tile(view, envIcons[i], envNames[i], [this, e] { if (act_.environment) act_.environment(e); });
   }
-  sep(view);
-  peek_ = tile(view, Icon::Eye, "Peek", [this] { if (act_.togglePeek) act_.togglePeek(); });
   sep(view);
   dimmer_ = view->add<Button>(Icon::Minus);
   dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
@@ -374,7 +363,7 @@ double upNextLead(const std::vector<Chapter>& chapters, double duration, double 
   return fallback;
 }
 
-void PlayerUI::sync(const PlayerState& s, bool curved, int activePreset, const ViewState& v) {
+void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   // A live picture has no time, chapters or pause.
   if (!live_) {
     scrub_->setTimes(s.position, s.duration, s.cachedUntil);
@@ -404,18 +393,14 @@ void PlayerUI::sync(const PlayerState& s, bool curved, int activePreset, const V
   }
   audio_->enabled = hasAudio;
   subs_->enabled = hasSubs;
-  for (int i = 0; i < 3; ++i) presets_[i]->setSelected(activePreset == i);
   curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
   curve_->setLabel(curved ? "Curved" : "Flat");
-  adjust_->setSelected(v.adjusting);
   Environment envs[3] = {Environment::Void, Environment::Cinema, Environment::Passthrough};
   for (int i = 0; i < 3; ++i) envs_[i]->setSelected(v.environment == envs[i]);
   if (envs_[2]->enabled != v.passthroughAvailable) {
-    envs_[2]->enabled = peek_->enabled = v.passthroughAvailable;
+    envs_[2]->enabled = v.passthroughAvailable;
     envs_[2]->invalidate();
-    peek_->invalidate();
   }
-  peek_->setSelected(v.peek);
   char pct[16];
   std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
   level_->setLabel(pct);

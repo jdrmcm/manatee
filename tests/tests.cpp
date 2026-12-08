@@ -105,20 +105,31 @@ static Ray rayAt(float yawDeg, float pitchDeg) {
 }
 
 static void testFacing() {
-  // A screen placed by faceViewer shows its front (+Z) to the origin.
-  for (Vec3 c : {Vec3{0, 0, -2}, Vec3{1.5f, 0.3f, -2}, Vec3{-3, -1, 0.5f}, Vec3{0, 2, -0.1f}}) {
-    Quat q = faceViewer(c, {});
-    Vec3 n = q.rotate({0, 0, 1});
-    CHECK(near(n, normalize(-c)));
+  // A screen placed by faceViewer shows its front (+Z) to the origin and
+  // stays level: its sideways axis is horizontal.
+  for (Vec3 c : {Vec3{0, 0, -2}, Vec3{1.5f, 0.3f, -2}, Vec3{-3, -1, 0.5f}, Vec3{0, 2, -0.1f}, Vec3{2, 1.8f, 0.4f}}) {
+    Quat q = faceViewer(c);
+    CHECK(near(q.rotate({0, 0, 1}), normalize(-c)));
+    CHECK(near(q.rotate({1, 0, 0}).y, 0, 1e-5f));
+    CHECK(q.rotate({0, 1, 0}).y >= -1e-5f);  // never upside down
   }
-  // Presets face the viewer too.
-  for (Preset p : {Preset::Seat, Preset::Cinema, Preset::Bed}) {
-    ScreenPlacement s = presetPlacement(p, false);
-    CHECK(near(s.orientation.rotate({0, 0, 1}), normalize(-s.center)));
-  }
-  // Bed: overhead, top of the picture toward the crown (+Z when lying back).
-  ScreenPlacement bed = presetPlacement(Preset::Bed, false);
-  CHECK(near(bed.orientation.rotate({0, 1, 0}), {0, 0, 1}));
+  // Roll turns it in its own plane, counter-clockwise as seen, and only
+  // there: it still faces the viewer.
+  Vec3 c{0.8f, 0.4f, -2.2f};
+  Quat level = faceViewer(c), turned = faceViewer(c, radians(30));
+  CHECK(near(turned.rotate({0, 0, 1}), level.rotate({0, 0, 1}), 1e-5f));
+  Vec3 x0 = level.rotate({1, 0, 0}), x1 = turned.rotate({1, 0, 0}), n = level.rotate({0, 0, 1});
+  CHECK(near(std::atan2(dot(cross(x0, x1), n), dot(x0, x1)), radians(30), 1e-4f));
+  // Overhead (lying back): top of the picture toward the crown (+Z), the
+  // same way every time.
+  ScreenPlacement over;
+  over.center = {0, 2.0f, 0};
+  over.face();
+  CHECK(near(over.orientation.rotate({0, 1, 0}), {0, 0, 1}) && near(over.orientation.rotate({0, 0, 1}), {0, -1, 0}));
+  // Rolls snap to 15 degree steps, and near level to level.
+  CHECK(snapRoll(radians(8)) == 0 && snapRoll(radians(-9.5f)) == 0);
+  CHECK(near(snapRoll(radians(11)), radians(15)) && near(snapRoll(radians(37)), radians(30)));
+  CHECK(near(snapRoll(radians(-53)), radians(-60)) && near(std::fabs(snapRoll(radians(179))), radians(180)));
 }
 
 static void testMove() {
@@ -149,6 +160,28 @@ static void testMove() {
   for (int i = 0; i < 60; ++i) m.updateMove(p, anchor, r2, 1.0f, 1.0f / 60);
   CHECK(length(p.center) > d0 * 1.5f);
   m.end();
+
+  // A long wobbly drag, up high and back, with the screen turned 30
+  // degrees: it ends facing the viewer exactly, with the same roll and no
+  // tilt, whatever path it took.
+  ScreenPlacement t;
+  t.roll = radians(30);
+  t.face();
+  ScreenGeometry tg = ScreenGeometry::make(t, anchor, 16.f / 9.f, 0);
+  Ray tr = rayAt(2, 1);
+  m.beginMove(t, anchor, tr, tg.hit(tr)->t);
+  bool facing = true;
+  for (int i = 0; i < 600; ++i) {
+    float a = i * 0.05f;
+    m.updateMove(t, anchor, rayAt(2 + 40 * std::sin(a * 0.7f) + std::sin(a * 9) * 0.6f,
+                                  1 + 50 * std::sin(a * 0.3f) + std::cos(a * 11) * 0.6f),
+                 0, 1.0f / 90);
+    Quat want = faceViewer(t.center, radians(30));
+    facing &= near(t.orientation.rotate({0, 0, 1}), want.rotate({0, 0, 1}), 1e-4f) &&
+              near(t.orientation.rotate({1, 0, 0}), want.rotate({1, 0, 0}), 1e-4f);
+  }
+  CHECK(facing && t.roll == radians(30));
+  m.end();
 }
 
 static void testResize() {
@@ -156,15 +189,16 @@ static void testResize() {
   Pose anchor;
   float aspect = 16.f / 9.f;
   ScreenGeometry g = ScreenGeometry::make(p, anchor, aspect, 0);
-  // Aim at the top-right corner.
-  Vec3 corner = g.point(g.width * 0.5f - 0.01f, g.height * 0.5f - 0.01f);
+  // Aim just outside the top-right corner: its resize handle.
+  Vec3 corner = g.point(g.width * 0.5f + 0.01f, g.height * 0.5f + 0.01f);
   Ray r{{0, 0, 0}, normalize(corner)};
-  auto h = g.hit(r);
-  CHECK(h && g.cornerAt(h->local) == 1);
+  auto h = g.hit(r, g.handleReach());
+  CHECK(h && g.handleAt(h->local).corner == 1 && !g.handleAt(h->local).rotate);
   ScreenManipulator m;
   m.beginResize(p, g, 1, h->local);
-  // Drag outward to where the corner would be at 1.5x size.
-  Vec3 target = g.point(g.width * 0.75f - 0.015f, g.height * 0.75f - 0.015f);
+  // Drag outward to where the corner would be at 1.5x size (the press was
+  // 1 cm past the corner, and stays 1 cm past it).
+  Vec3 target = g.point(g.width * 0.75f + 0.01f, g.height * 0.75f + 0.01f);
   m.updateResize(p, g, {{0, 0, 0}, normalize(target)});
   CHECK(near(p.width, 2.8f * 1.5f, 0.02f));
   CHECK(near(p.center, {0, 0, -2.4f}));  // center stays
@@ -176,13 +210,83 @@ static void testResize() {
   CHECK(near(pg.height, 2.8f * 9 / 16) && near(pg.width, pg.height * 888.f / 1920.f));
   ScreenGeometry wide = ScreenGeometry::make(q, anchor, 2.39f, 0);
   CHECK(near(wide.width, 2.8f) && near(wide.height, 2.8f / 2.39f));
-  Vec3 pc = pg.point(pg.width * 0.5f - 0.01f, pg.height * 0.5f - 0.01f);
-  auto ph = pg.hit({{0, 0, 0}, normalize(pc)});
-  CHECK(ph && pg.cornerAt(ph->local) == 1);
+  Vec3 pc = pg.point(pg.width * 0.5f + 0.01f, pg.height * 0.5f + 0.01f);
+  auto ph = pg.hit({{0, 0, 0}, normalize(pc)}, pg.handleReach());
+  CHECK(ph && pg.handleAt(ph->local).corner == 1);
   m.beginResize(q, pg, 1, ph->local);
-  m.updateResize(q, pg, {{0, 0, 0}, normalize(pg.point(pg.width * 0.75f - 0.015f, pg.height * 0.75f - 0.015f))});
+  m.updateResize(q, pg, {{0, 0, 0}, normalize(pg.point(pg.width * 0.75f + 0.01f, pg.height * 0.75f + 0.01f))});
   CHECK(near(q.width, 2.8f * 1.5f, 0.03f));
   m.end();
+}
+
+// The handles lie outside the picture: its corners stay clickable, a
+// resize zone starts at the corner and goes out, and the turn ring lies
+// beyond it.
+static void testHandles() {
+  ScreenPlacement p;
+  Pose anchor;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  float z = g.cornerZone(), hw = g.width * 0.5f, hh = g.height * 0.5f;
+  // Inside the picture, however near the corner: no handle.
+  for (Vec2 l : {Vec2{hw - 0.001f, hh - 0.001f}, Vec2{-hw + 0.01f, -hh + 0.02f}, Vec2{hw - z * 0.5f, hh - z * 0.5f}})
+    CHECK(g.handleAt(l).corner < 0);
+  // Just outside each corner: resize.
+  int want[4] = {0, 1, 2, 3};
+  Vec2 out[4] = {{-hw - 0.01f, hh + 0.01f}, {hw + 0.01f, hh + 0.01f}, {hw + 0.01f, -hh - 0.01f}, {-hw - 0.01f, -hh - 0.01f}};
+  for (int c = 0; c < 4; ++c) {
+    ScreenGeometry::Handle h = g.handleAt(out[c]);
+    CHECK(h.corner == want[c] && !h.rotate);
+  }
+  // Outside an edge close to the corner: resize; far along the edge: none.
+  CHECK(g.handleAt({hw - z * 0.5f, hh + 0.01f}).corner == 1);
+  CHECK(g.handleAt({0, hh + 0.01f}).corner < 0);
+  // Beyond the resize zone: the ring; beyond the ring: nothing.
+  float d = z * 1.5f / std::sqrt(2.f);
+  ScreenGeometry::Handle ring = g.handleAt({hw + d, hh + d});
+  CHECK(ring.corner == 1 && ring.rotate);
+  CHECK(g.handleAt({hw + z * 2.3f, hh}).corner < 0);
+  // A larger zone for a handle already under the ray.
+  CHECK(g.handleAt({hw + z * 2.3f, hh}, 1.25f).corner == 1);
+  CHECK(g.handleReach() >= z * ScreenGeometry::kRotateOut);
+}
+
+// Turning by the ring: the screen follows the ray round its center in
+// 15 degree steps, comes back to level easily, and keeps facing the viewer.
+static void testRotate() {
+  ScreenPlacement p;
+  Pose anchor;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  float z = g.cornerZone(), hw = g.width * 0.5f, hh = g.height * 0.5f;
+  float d = z * 1.5f / std::sqrt(2.f);
+  Vec2 start{hw + d, hh + d};  // top right ring
+  float r0 = std::hypot(start.x, start.y), a0 = std::atan2(start.y, start.x);
+  auto rayTo = [&](float deg) {
+    float a = a0 + radians(deg);
+    return Ray{{0, 0, 0}, normalize(g.point(r0 * std::cos(a), r0 * std::sin(a)))};
+  };
+  ScreenManipulator m;
+  m.beginRotate(p, g, start);
+  CHECK(!m.updateRotate(p, rayTo(4)) && p.roll == 0);  // a small turn stays level
+  CHECK(m.updateRotate(p, rayTo(13)) && near(p.roll, radians(15)));
+  CHECK(!m.updateRotate(p, rayTo(20)) && near(p.roll, radians(15)));
+  CHECK(m.updateRotate(p, rayTo(38)) && near(p.roll, radians(45)));
+  CHECK(near(p.orientation.rotate({0, 0, 1}), normalize(-p.center)));
+  // Back past the start the other way, then home to level.
+  CHECK(m.updateRotate(p, rayTo(-31)) && near(p.roll, radians(-30)));
+  CHECK(m.updateRotate(p, rayTo(-6)) && p.roll == 0);
+  // All the way round counts as a whole turn, not a jump.
+  for (int deg = 0; deg <= 360; deg += 10) m.updateRotate(p, rayTo(float(deg)));
+  CHECK(p.roll == 0);
+  m.end();
+  // A curved screen turns the same way.
+  ScreenPlacement c;
+  c.curved = true;
+  ScreenGeometry cg = ScreenGeometry::make(c, anchor, 16.f / 9.f, 1);
+  ScreenManipulator mc;
+  mc.beginRotate(c, cg, start);
+  float a = a0 + radians(-47);
+  mc.updateRotate(c, {{0, 0, 0}, normalize(cg.point(r0 * std::cos(a), r0 * std::sin(a)))});
+  CHECK(near(c.roll, radians(-45)));
 }
 
 static void testCurvedHit() {
@@ -212,7 +316,11 @@ static void testConfig() {
   std::string dir = (std::filesystem::temp_directory_path() / "matinee-test").string();
   std::filesystem::create_directories(dir);
   std::string path = dir + "/settings.conf";
-  ScreenPlacement p = presetPlacement(Preset::Cinema, true);
+  ScreenPlacement p;
+  p.center = {0.6f, 0.7f, -9.0f};
+  p.curved = true;
+  p.roll = radians(-15);
+  p.face();
   p.width = 11.25f;
   Config c;
   p.save(c);
@@ -223,8 +331,25 @@ static void testConfig() {
   ScreenPlacement q;
   q.load(d);
   CHECK(near(q.center, p.center) && near(q.width, p.width) && q.curved);
-  CHECK(near(q.orientation.rotate({0, 0, 1}), p.orientation.rotate({0, 0, 1})));
+  CHECK(near(q.orientation.rotate({0, 0, 1}), p.orientation.rotate({0, 0, 1})) && near(q.roll, p.roll));
+  CHECK(near(q.orientation.rotate({1, 0, 0}), p.orientation.rotate({1, 0, 0})));
   CHECK(near(d.getFloat("subs.scale"), 1.3f));
+  // Settings from before: a saved orientation with a slight tilt gives way
+  // to one worked out from the center, level, and its keys go.
+  Config old;
+  old.setFloat("screen.x", 0.5f);
+  old.setFloat("screen.y", 0.2f);
+  old.setFloat("screen.z", -2.2f);
+  old.setFloat("screen.width", 2.5f);
+  Quat tilted = faceViewer({0.5f, 0.2f, -2.2f}) * Quat::axisAngle({0, 0, 1}, radians(3));
+  old.setFloat("screen.qx", tilted.x);
+  old.setFloat("screen.qy", tilted.y);
+  old.setFloat("screen.qz", tilted.z);
+  old.setFloat("screen.qw", tilted.w);
+  ScreenPlacement migrated;
+  migrated.load(old);
+  CHECK(migrated.roll == 0 && near(migrated.orientation.rotate({1, 0, 0}).y, 0, 1e-5f) && near(migrated.width, 2.5f));
+  CHECK(!old.has("screen.qx") && !old.has("screen.qw"));
   // Garbage falls back to defaults instead of putting the screen nowhere.
   Config bad;
   bad.set("screen.width", "2");
@@ -1613,21 +1738,19 @@ static void testDirectDownload() {
 // screen out of view.
 static void testPinned() {
   constexpr float dt = 1.0f / 90;
-  auto yawHead = [](float deg) { return Pose{{0, 1.6f, 0}, Quat::axisAngle({0, 1, 0}, radians(deg))}; };
+  auto yawHead = [](float deg, Vec3 at = {0, 1.6f, 0}) { return Pose{at, Quat::axisAngle({0, 1, 0}, radians(deg))}; };
+  auto yawDeg = [](const Pose& p) { return degrees(yawOf(p.forward())); };
   auto angle = [](const Quat& a, const Quat& b) {
     float d = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
     return degrees(2.0f * std::acos(clampf(d, 0, 1)));
   };
-  // Where the screen sits in the head's frame.
-  auto inHead = [](const Pose& head, const Pose& anchor) {
-    return head.inverseTransform(anchor.transform({0, 0, -2.4f}));
-  };
-  auto still = [&](const Pose& a, const Pose& b) {
+  auto same = [&](const Pose& a, const Pose& b) {
     return near(a.position, b.position, 1e-6f) && angle(a.orientation, b.orientation) < 1e-3f;
   };
-  auto pinnedAt = [&](ScreenAnchor& a, const Pose& head) {
-    a.start(head);
-    a.setMode(Placement::Pinned, head);
+  // A follower pinned with the anchor right at the head, facing ahead.
+  auto pinned = [&](PinFollow& f, Pose& anchor, const Pose& head) {
+    anchor = anchorFromHead(head);
+    f.pin(head, anchor);
   };
 
   // Names and the quick bar's steps.
@@ -1640,115 +1763,172 @@ static void testPinned() {
   CHECK(nextPlacement(Placement::Lock, false) == Placement::Pinned);
   CHECK(nextPlacement(Placement::Pinned, false) == Placement::Lock);
 
-  // Inside the limits nothing moves: look 20 degrees aside, 15 up, tilt
-  // the head 20 degrees, lean 0.25 m, each held for 3 s, with tracking
-  // noise on top.
+  // Inside the zone nothing moves: look 20 degrees aside and stay there,
+  // look up and down, tilt the head, lean 0.25 m, each held for 3 s, with
+  // tracking noise on top.
   {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    Pose start = a.anchor();
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    Pose start = anchor;
     uint32_t seed = 7;
     auto noise = [&] {
       seed = seed * 1664525u + 1013904223u;
       return (float(seed >> 8) / float(1 << 24) - 0.5f) * 0.3f;  // +-0.15 degrees
     };
-    Quat tilt = Quat::axisAngle({0, 0, 1}, radians(20));
-    Pose looks[] = {yawHead(20), Pose{{0, 1.6f, 0}, Quat::yawPitch(radians(-10), radians(15))},
-                    Pose{{0, 1.6f, 0}, tilt}, Pose{{0.25f, 1.6f, -0.05f}, Quat{}}};
-    bool ok = true;
+    Pose looks[] = {yawHead(20), yawHead(-22), Pose{{0, 1.6f, 0}, Quat::yawPitch(radians(-10), radians(40))},
+                    Pose{{0, 1.6f, 0}, Quat::axisAngle({0, 0, 1}, radians(35))}, Pose{{0.25f, 1.6f, -0.05f}, Quat{}},
+                    Pose{{0, 1.45f, 0}, Quat{}}};
+    bool still = true;
     for (const Pose& look : looks) {
-      for (int i = 1; i <= 300; ++i) {
-        float t = std::min(1.0f, i / 30.0f);
-        head.position = lerp(start.position, look.position, t);
-        head.orientation = Quat::yawPitch(radians(noise()), radians(noise())) * slerp(Quat{}, look.orientation, t);
-        a.update(head, dt, false);
-        ok &= still(a.anchor(), start);
+      Pose from = head;
+      for (int i = 1; i <= 270; ++i) {
+        float t = std::min(1.0f, i / 45.0f);
+        head.position = lerp(from.position, look.position, t);
+        head.orientation = Quat::yawPitch(radians(noise()), radians(noise())) * slerp(from.orientation, look.orientation, t);
+        f.update(head, anchor, dt, false);
+        still &= same(anchor, start);
       }
     }
-    CHECK(ok);
-    CHECK(a.headPin().glides() == 0);
+    CHECK(still && f.moves() == 0);
   }
 
-  // A 60 degree turn at 120 degrees/s: after a short wait the screen
-  // glides back to its pinned spot, starting gently, without overshoot,
-  // settling within about a second.
+  // A quick glance well past the zone and back (out for half a second,
+  // the head never at rest out there) leaves the screen where it is. So
+  // does a glance that stops for less than the dwell.
   {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    std::vector<float> yaw;  // the screen's yaw, degrees, per frame (index 0 is frame 1)
-    int crossed = -1, started = -1;
-    for (int i = 1; i <= 360; ++i) {
-      head = yawHead(std::min(60.0f, 120.0f * i * dt));
-      a.update(head, dt, false);
-      yaw.push_back(degrees(yawOf(a.anchor().forward())));
-      if (crossed < 0 && 120.0f * i * dt > 30) crossed = i;
-      if (started < 0 && a.headPin().glides() == 1) started = i;
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    Pose start = anchor;
+    for (int i = 1; i <= 45; ++i) f.update(head = yawHead(70 * std::sin(kPi * i / 45.0f)), anchor, dt, false);
+    for (int i = 0; i < 180; ++i) f.update(head = yawHead(0), anchor, dt, false);
+    CHECK(f.moves() == 0 && same(anchor, start));
+    // Turn to 50 degrees in 0.3 s, rest 0.3 s (under the dwell), come back.
+    for (int i = 1; i <= 27; ++i) f.update(head = yawHead(50.0f * i / 27), anchor, dt, false);
+    for (int i = 0; i < 27; ++i) f.update(head, anchor, dt, false);
+    for (int i = 1; i <= 27; ++i) f.update(head = yawHead(50.0f - 50.0f * i / 27), anchor, dt, false);
+    for (int i = 0; i < 180; ++i) f.update(head, anchor, dt, false);
+    CHECK(f.moves() == 0 && same(anchor, start));
+  }
+
+  // A 60 degree turn, then rest: after the dwell the screen comes round
+  // to face the same way as the head, starting and stopping smoothly, no
+  // overshoot, no jump in speed at the end, in about a second. It does
+  // not move while the head is still turning.
+  {
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    std::vector<float> yaw;  // the anchor's yaw per frame
+    int stopped = -1, started = -1, arrived = -1;
+    bool levelAll = true;
+    for (int i = 1; i <= 900; ++i) {
+      float h = std::min(60.0f, 60.0f * i * dt / 0.75f);  // 80 degrees/s for 0.75 s
+      if (stopped < 0 && h >= 60) stopped = i;
+      f.update(head = Pose{{0, 1.6f, 0}, Quat::yawPitch(radians(h), radians(-8)) * Quat::axisAngle({0, 0, 1}, radians(12))},
+               anchor, dt, false);
+      yaw.push_back(yawDeg(anchor));
+      levelAll &= near(anchor.forward().y, 0, 1e-6f) && near(anchor.orientation.rotate({1, 0, 0}).y, 0, 1e-6f);
+      if (started < 0 && f.moves() == 1) started = i;
+      if (started > 0 && arrived < 0 && !f.moving()) arrived = i;
     }
-    CHECK(a.headPin().glides() == 1);
-    CHECK(started > crossed && (started - crossed) * dt < HeadPin::kDwell + 0.03f);
-    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 0.01f));
-    CHECK(!a.headPin().gliding());
-    float most = *std::max_element(yaw.begin(), yaw.end());
-    CHECK(most < 60.2f);  // no overshoot
-    // Speed (degrees/s) and acceleration (degrees/s^2) from the frame
-    // before the glide.
+    CHECK(levelAll);  // the head's pitch and tilt never reach the screen
+    CHECK(f.moves() == 1 && started > stopped && arrived > started);
+    // Rest first: the dwell, plus the moment the head takes to slow down.
+    float wait = (started - stopped) * dt;
+    CHECK(wait >= PinFollow::kDwell - 0.02f && wait < PinFollow::kDwell + 0.25f);
+    for (int i = 0; i < started - 1; ++i) CHECK(yaw[size_t(i)] == 0);
+    CHECK(near(yaw.back(), 60, 1e-3f));
     std::vector<float> v, acc;
     for (size_t i = size_t(started) - 1; i < yaw.size(); ++i) v.push_back((yaw[i] - yaw[i - 1]) / dt);
     for (size_t i = 1; i < v.size(); ++i) acc.push_back((v[i] - v[i - 1]) / dt);
     float peakV = *std::max_element(v.begin(), v.end());
     float peakA = *std::max_element(acc.begin(), acc.end());
-    CHECK(near(yaw[size_t(started) - 2], 0, 1e-4f));  // still until then
-    CHECK(v[0] < 0.01f * peakV);                      // starts slowly
-    // The push builds up over several frames instead of all at once.
-    CHECK(v[0] / dt < 0.05f * peakA && acc[0] < 0.15f * peakA && acc[1] < 0.3f * peakA);
-    CHECK(peakV < 2.2f * 60);  // about twice the average speed of a 1 s glide
-    // Within a degree after 1.2 s.
-    CHECK(std::fabs(yaw[size_t(started) - 1 + size_t(1.2f / dt)] - 60) < 1);
+    CHECK(*std::max_element(yaw.begin(), yaw.end()) <= 60.0f + 1e-3f);  // no overshoot
+    CHECK(*std::min_element(v.begin(), v.end()) >= -1e-3f);            // never backs up
+    CHECK(v[0] < 0.02f * peakV && acc[0] < 0.2f * peakA);              // a soft start
+    // 98% of the way within 0.8 to 1.5 s of the start.
+    size_t s0 = size_t(started) - 1, t98 = s0;
+    while (t98 < yaw.size() && yaw[t98] < 0.98f * 60) ++t98;
+    float t = (t98 - s0) * dt;
+    CHECK(t > 0.8f && t < 1.5f);
+    // A soft stop: the last step of the move is too small to see.
+    size_t last = size_t(arrived) - 1;
+    CHECK(std::fabs(yaw[last] - yaw[last - 1]) < 0.01f && std::fabs(v[last - s0]) < 0.5f);
+    // From then on it stays.
+    for (size_t i = last; i < yaw.size(); ++i) CHECK(yaw[i] == yaw.back());
   }
 
-  // A quick glance past the limit and back (over it for about 0.27 s)
-  // leaves the screen where it is.
+  // A second rest mid-move bends the move toward the new facing without a
+  // jolt: speed and acceleration stay continuous.
   {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    Pose start = a.anchor();
-    for (int i = 1; i <= 9; ++i) a.update(head = yawHead(45.0f * i / 9), dt, false);
-    for (int i = 0; i < 18; ++i) a.update(head, dt, false);
-    for (int i = 1; i <= 9; ++i) a.update(head = yawHead(45.0f - 45.0f * i / 9), dt, false);
-    for (int i = 0; i < 180; ++i) a.update(head, dt, false);
-    CHECK(a.headPin().glides() == 0 && still(a.anchor(), start));
-  }
-
-  // Walking 1 m to the side: the screen comes along and ends at the same
-  // spot in view.
-  {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    for (int i = 1; i <= 90; ++i) {
-      head.position = {i / 90.0f, 1.6f, 0};
-      a.update(head, dt, false);
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    for (int i = 1; i <= 45; ++i) f.update(head = yawHead(40.0f * i / 45), anchor, dt, false);
+    int i = 0;
+    while (f.moves() == 0 && i++ < 200) f.update(head, anchor, dt, false);
+    for (int k = 0; k < 20; ++k) f.update(head, anchor, dt, false);  // under way
+    CHECK(f.moving());
+    std::vector<float> yaw{yawDeg(anchor)};
+    for (int k = 1; k <= 30; ++k) {
+      f.update(head = yawHead(40.0f + 50.0f * k / 30), anchor, dt, false);
+      yaw.push_back(yawDeg(anchor));
     }
-    for (int i = 0; i < 270; ++i) a.update(head, dt, false);
-    CHECK(a.headPin().glides() >= 1);
-    CHECK(near(a.anchor().position, head.position, 0.005f));
-    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 0.01f));
+    for (int k = 0; k < 400; ++k) {
+      f.update(head, anchor, dt, false);
+      yaw.push_back(yawDeg(anchor));
+    }
+    CHECK(f.moves() == 1 && !f.moving() && near(yaw.back(), 90, 1e-3f));
+    float jerkiest = 0, fastest = 0;
+    for (size_t k = 2; k < yaw.size(); ++k) {
+      float v1 = (yaw[k] - yaw[k - 1]) / dt, v0 = (yaw[k - 1] - yaw[k - 2]) / dt;
+      jerkiest = std::max(jerkiest, std::fabs(v1 - v0) / dt);
+      fastest = std::max(fastest, v1);
+    }
+    CHECK(jerkiest < 400 && fastest < 160);  // degrees/s^2 and degrees/s: no kick
+    CHECK(*std::max_element(yaw.begin(), yaw.end()) < 90.5f);
   }
 
-  // Lying on one side: rolling the head 70 degrees brings the screen
-  // round to match.
+  // Walking 1 m to the side and stopping: the screen comes along.
   {
-    ScreenAnchor a;
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    for (int i = 1; i <= 120; ++i) f.update(head = yawHead(0, {i / 120.0f, 1.6f, 0}), anchor, dt, false);
+    for (int i = 0; i < 400; ++i) f.update(head, anchor, dt, false);
+    CHECK(f.moves() == 1 && near(anchor.position, head.position, 0.002f) && near(yawDeg(anchor), 0, 1e-3f));
+  }
+
+  // Home keeps the offset the screen was pinned with: pinned 20 degrees to
+  // the right and half a metre ahead, it stays that way after a turn.
+  {
+    PinFollow f;
     Pose head = yawHead(0);
-    pinnedAt(a, head);
-    for (int i = 1; i <= 90; ++i)
-      a.update(head = Pose{{0, 1.6f, 0}, Quat::axisAngle({0, 0, 1}, radians(70.0f * i / 90))}, dt, false);
-    for (int i = 0; i < 270; ++i) a.update(head, dt, false);
-    CHECK(a.headPin().glides() == 1);
-    CHECK(angle((head.inverse() * a.anchor()).orientation, Quat{}) < 0.3f);
+    Pose anchor{{0, 1.6f, -0.5f}, Quat::axisAngle({0, 1, 0}, radians(-20))};
+    f.pin(head, anchor);
+    for (int i = 1; i <= 90; ++i) f.update(head = yawHead(-90.0f * i / 90), anchor, dt, false);
+    for (int i = 0; i < 500; ++i) f.update(head, anchor, dt, false);
+    CHECK(near(yawDeg(anchor), -110, 0.01f));
+    CHECK(near(head.inverseTransform(anchor.position), {0, 0, -0.5f}, 0.002f));
+  }
+
+  // A grab pins anew where the screen was left: turn 20 degrees, grab and
+  // let go, turn 20 more. From the old home that is 40 degrees, from the
+  // new one only 20, so nothing moves.
+  {
+    PinFollow f;
+    Pose head = yawHead(0), anchor;
+    pinned(f, anchor, head);
+    for (int i = 1; i <= 30; ++i) f.update(head = yawHead(20.0f * i / 30), anchor, dt, false);
+    Pose left = anchor;
+    bool quiet = true;
+    for (int i = 0; i < 30; ++i) quiet &= !f.update(head, anchor, dt, true);
+    f.update(head, anchor, dt, false);
+    for (int i = 1; i <= 30; ++i) f.update(head = yawHead(20.0f + 20.0f * i / 30), anchor, dt, false);
+    for (int i = 0; i < 300; ++i) f.update(head, anchor, dt, false);
+    CHECK(quiet && f.moves() == 0 && same(anchor, left));
   }
 
   // Position lost: the stabiliser holds the head's position, and turning
@@ -1759,38 +1939,18 @@ static void testPinned() {
     TrackedPose tp;
     tp.pose = yawHead(0);
     stab.update(tp, dt);
-    pinnedAt(anchors, stab.head());
-    bool ok = true;
-    for (int i = 1; i <= 360; ++i) {
+    anchors.start(stab.head());
+    anchors.setMode(Placement::Pinned, stab.head());
+    for (int i = 1; i <= 500; ++i) {
       tp.pose = yawHead(-60.0f * std::min(1.0f, i / 90.0f));
       tp.pose.position = {std::sin(i * 0.7f) * 40, 1e6f, -9e5f};  // garbage
       tp.positionValid = tp.positionTracked = false;
       stab.update(tp, dt);
       anchors.update(stab.head(), dt, false);
-      ok &= near(length(inHead(stab.head(), anchors.anchor())), 2.4f, 0.01f);
     }
-    CHECK(ok);
-    CHECK(anchors.headPin().glides() == 1);
-    CHECK(near(inHead(stab.head(), anchors.anchor()), {0, 0, -2.4f}, 0.01f));
+    CHECK(anchors.pinFollow().moves() == 1 && near(yawDeg(anchors.anchor()), -60, 0.01f));
+    CHECK(near(anchors.anchor().position, stab.head().position, 1e-3f));
     CHECK(stab.orientationOnly());
-  }
-
-  // A grab while pinned pins the screen where it was left: turn 28
-  // degrees (inside the limit), grab and let go, turn 12 more. From the
-  // old spot that is 40 degrees, from the new one only 12.
-  {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    for (int i = 1; i <= 30; ++i) a.update(head = yawHead(28.0f * i / 30), dt, false);
-    Pose left = a.anchor();
-    bool ok = true;
-    for (int i = 0; i < 30; ++i) ok &= !a.update(head, dt, false, true);
-    CHECK(ok);
-    a.update(head, dt, false);
-    for (int i = 1; i <= 20; ++i) a.update(head = yawHead(28.0f + 12.0f * i / 20), dt, false);
-    for (int i = 0; i < 180; ++i) a.update(head, dt, false);
-    CHECK(a.headPin().glides() == 0 && still(a.anchor(), left));
   }
 
   // Mode switches.
@@ -1803,8 +1963,8 @@ static void testPinned() {
     CHECK(a.pinned());
     // Turn away: the screen comes along; the room stays.
     for (int i = 1; i <= 90; ++i) a.update(head = yawHead(-i), dt, true);
-    for (int i = 0; i < 270; ++i) a.update(head, dt, true);
-    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 0.01f));
+    for (int i = 0; i < 300; ++i) a.update(head, dt, true);
+    CHECK(near(yawDeg(a.anchor()), -90, 0.01f));
     CHECK(near(a.room().position, room0.position) && angle(a.room().orientation, room0.orientation) < 0.01f);
     // Unpinned: world-placed right where it was, in view.
     Pose before = a.anchor();
@@ -1819,20 +1979,29 @@ static void testPinned() {
     for (int i = 0; i < 300; ++i) a.update(head, dt, true);
     CHECK(angle(a.room().orientation, anchorFromHead(before).orientation) < 0.05f);
 
-    // Recenter ends Pinned and puts the screen in front, world-placed.
+    // Recenter while pinned: still pinned, and the screen comes in front
+    // at once (no dwell), home now straight ahead.
     a.setMode(Placement::Pinned, head);
-    head = yawHead(40);
-    a.recenter(head, Placement::Follow);
-    CHECK(a.mode() == Placement::Follow);
-    for (int i = 0; i < 200; ++i) a.update(head, dt, true);
-    CHECK(near(inHead(head, a.anchor()), {0, 0, -2.4f}, 1e-3f));
-    // A runtime recenter keeps Pinned.
-    a.setMode(Placement::Pinned, head);
-    a.recenter(yawHead(80), Placement::Follow, true);
+    int moves = a.pinFollow().moves();
+    head = yawHead(15);
+    a.recenter(head);
     CHECK(a.pinned());
+    for (int i = 0; i < 300; ++i) a.update(head, dt, true);
+    CHECK(near(yawDeg(a.anchor()), 15, 0.01f) && a.pinFollow().moves() == moves + 1);
+    // Unpinned, a recenter brings the screen in front, world-placed.
+    a.setMode(Placement::Follow, head);
+    head = yawHead(40);
+    a.recenter(head);
+    for (int i = 0; i < 200; ++i) a.update(head, dt, true);
+    CHECK(near(yawDeg(a.anchor()), 40, 0.01f));
+    // A runtime recenter while pinned moves only the room.
+    a.setMode(Placement::Pinned, head);
+    Pose kept = a.anchor();
+    a.recenter(yawHead(80), true);
+    CHECK(a.pinned() && same(a.anchor(), kept) && near(yawDeg(a.room()), 80, 0.01f));
   }
 
-  // Plane mode follow runs only in Follow; Pinned has its own glide.
+  // Plane mode follow runs only in Follow; Pinned has its own.
   for (Placement m : {Placement::Follow, Placement::Lock, Placement::Pinned}) {
     ScreenAnchor a;
     Pose head = yawHead(0);
@@ -1844,39 +2013,7 @@ static void testPinned() {
     float off = std::fabs(degrees(wrapAngle(yawOf(head.forward()) - yawOf(a.anchor().forward()))));
     if (m == Placement::Lock) CHECK(a.follows() == 0 && off > 35);
     if (m == Placement::Follow) CHECK(a.follows() == 1 && off < 1);
-    if (m == Placement::Pinned) CHECK(a.follows() == 0 && a.headPin().glides() == 1 && off < 0.5f);
-  }
-
-  // A preset picked while pinned: pinned again, in front of the head, at
-  // once (no limit to cross first).
-  {
-    ScreenAnchor a;
-    Pose head = yawHead(0);
-    pinnedAt(a, head);
-    for (int i = 1; i <= 60; ++i) a.update(head = yawHead(i * 0.5f), dt, false);
-    Pose look{{0, 1.6f, 0}, Quat::yawPitch(radians(30), radians(25))};
-    a.repin(look);
-    for (int i = 0; i < 200; ++i) a.update(look, dt, false);
-    CHECK(a.pinned() && a.headPin().glides() == 1);
-    CHECK(near(a.anchor().position, anchorFromHead(look).position, 1e-3f));
-    CHECK(angle(a.anchor().orientation, anchorFromHead(look).orientation) < 0.2f);
-  }
-
-  // Bed: the screen overhead, pinned while lying down looking up. Small
-  // turns on the pillow leave it; a 45 degree turn brings it round.
-  {
-    ScreenAnchor a;
-    a.setScreenCenter({0, 2.0f, 0});
-    Pose head{{0, 0.5f, 0}, Quat::axisAngle({1, 0, 0}, radians(90))};  // lying on the back
-    pinnedAt(a, head);
-    Pose start = a.anchor();
-    auto onPillow = [&](float deg) { return Pose{head.position, head.orientation * Quat::axisAngle({0, 1, 0}, radians(deg))}; };
-    for (int i = 0; i < 180; ++i) a.update(onPillow(15), dt, false);
-    CHECK(a.headPin().glides() == 0 && still(a.anchor(), start));
-    for (int i = 0; i < 270; ++i) a.update(onPillow(45), dt, false);
-    CHECK(a.headPin().glides() == 1);
-    Vec3 s = onPillow(45).inverseTransform(a.anchor().transform({0, 2.0f, 0}));
-    CHECK(near(s, head.inverseTransform(start.transform({0, 2.0f, 0})), 0.01f));
+    if (m == Placement::Pinned) CHECK(a.follows() == 0 && a.pinFollow().moves() >= 1 && off < 0.5f);
   }
 }
 
@@ -2762,9 +2899,12 @@ static void testSidePanel() {
     float th = g.width * 0.5f / g.radius;
     CHECK(dot(left - edge, Vec3{std::cos(th), 0, std::sin(th)}) > 0.01f);
   }
-  // Bed: overhead beside the screen, facing down at the viewer.
+  // Overhead (lying back): beside the screen, facing down at the viewer.
   {
-    ScreenPlacement bed = presetPlacement(Preset::Bed, false);
+    ScreenPlacement bed;
+    bed.center = {0, 2.0f, 0};
+    bed.width = 2.6f;
+    bed.face();
     ScreenGeometry g = ScreenGeometry::make(bed, {}, 16.f / 9.f, 0);
     SidePanelFit f = fitSidePanel(g, eye, px, mppAt(2.0f), false, -g.height * 0.5f);
     CHECK(!f.over);
@@ -4546,6 +4686,8 @@ int main() {
   testSidePanel();
   testMove();
   testResize();
+  testHandles();
+  testRotate();
   testCurvedHit();
   testRecenter();
   testConfig();

@@ -1,6 +1,6 @@
 // Player controls (scrub bar, transport, track buttons), the quick bar
-// under the screen (screen placement on one row; environment, peek,
-// brightness and plane mode on the other), the track pickers, the hand dock
+// under the screen (curve, plane mode and placement on one row;
+// environment, brightness and night on the other), the track pickers, the hand dock
 // (Back and Menu for hands without buttons), the tracking badge and a short
 // notice line.
 #pragma once
@@ -26,16 +26,12 @@ struct PlayerActions {
   std::function<void(int64_t)> selectSubtitle;
   std::function<void(double)> subtitleScale;  // delta
   std::function<void(int)> subtitlePosition;  // delta
-  std::function<void(Preset)> preset;
   std::function<void()> toggleCurve;
-  std::function<void()> recenter;
   std::function<void()> playNext;
   std::function<void()> dismissUpNext;
-  std::function<void()> adjust;  // stick changes size and distance until Back
   std::function<void(Environment)> environment;
   std::function<void(int)> brightness;  // steps up or down
   std::function<void()> toggleNight;
-  std::function<void()> togglePeek;
   std::function<void()> togglePlane;
   std::function<void()> togglePlacement;  // Follow, Lock, Pinned
   std::function<void()> back;  // hand dock
@@ -48,11 +44,9 @@ struct ViewState {
   bool passthroughAvailable = false;
   float brightness = 1;
   bool night = false;
-  bool peek = false;
   bool plane = false;
   bool follow = true;
   Placement placement = Placement::Follow;
-  bool adjusting = false;
 };
 
 // Seconds before the end to show Up Next: from a chapter named like the
@@ -78,7 +72,7 @@ class PlayerUI {
   // The accent changed: colors kept outside the draw calls follow.
   void themeChanged();
   // Pulls state from the player into the widgets.
-  void sync(const PlayerState& s, bool curved, int activePreset, const ViewState& v);
+  void sync(const PlayerState& s, bool curved, const ViewState& v);
   void openPicker(Picker p, const PlayerState& s, ui::FocusManager& focus,
                   std::vector<ui::PointerRouter*> routers, FontSystem& fonts);
   void closePicker(ui::FocusManager& focus, std::vector<ui::PointerRouter*> routers);
@@ -93,8 +87,8 @@ class PlayerUI {
   ui::Node* badgeButton() const { return badgeButton_; }
   ui::Box* noticeBox() const { return noticeBox_; }
   void setNotice(const std::string& text);
-  ui::Node* adjustButton() const { return adjust_; }
-  ui::Node* centerButton() const { return center_; }
+  // The first tile, where focus lands when the quick bar opens.
+  ui::Node* quickFirst() const { return curve_; }
   ui::Node* planeButton() const { return plane_; }
   ui::Box* pickerBox() const { return pickerBox_; }
   ui::Node* audioButton() const { return audio_; }
@@ -135,12 +129,8 @@ class PlayerUI {
   ui::Button* audio_ = nullptr;
   ui::Button* subs_ = nullptr;
   ui::Button* comments_ = nullptr;
-  ui::Button* presets_[3] = {};
   ui::Button* curve_ = nullptr;
-  ui::Button* adjust_ = nullptr;
-  ui::Button* center_ = nullptr;
   ui::Button* envs_[3] = {};
-  ui::Button* peek_ = nullptr;
   ui::Button* dimmer_ = nullptr;
   ui::Button* brighter_ = nullptr;
   ui::Button* level_ = nullptr;

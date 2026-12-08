@@ -230,19 +230,15 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     config_.setInt("subs.pos", subPosUser_);
     configDirty_ = true;
   };
-  a.preset = [this](Preset p) { applyPreset(p); };
   a.toggleCurve = [this] { toggleCurve(); };
-  a.recenter = [this] { recenter(); };
   a.playNext = [this] { mainQueue_.post([this] { playNext(); }); };
   a.dismissUpNext = [this] {
     upNextDismissed_ = true;
     showUpNext(false);
   };
-  a.adjust = [this] { toggleAdjust(); };
   a.environment = [this](Environment e) { setEnvironment(e); };
   a.brightness = [this](int d) { stepBrightness(d); };
   a.toggleNight = [this] { setNight(!night_); };
-  a.togglePeek = [this] { togglePeek(); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
   a.togglePlacement = [this] {
     Placement shown = placementMode();
@@ -474,11 +470,8 @@ std::vector<ui::PointerRouter*> App::routers() {
   return r;
 }
 
-void App::applyPreset(Preset p) {
-  placement_ = presetPlacement(p, placement_.curved);
-  activePreset_ = int(p);
-  // Pinned: the preset lands where a recenter would put it, still pinned.
-  anchors_.repin(head_);
+void App::setScreenWidth(float meters) {
+  placement_.width = clampf(meters, ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
   configDirty_ = true;
   touchActivity();
 }
@@ -490,13 +483,7 @@ void App::toggleCurve() {
 }
 
 void App::recenter(bool fromRuntime) {
-  bool wasPinned = anchors_.pinned();
-  anchors_.recenter(head_, followOn_ ? Placement::Follow : Placement::Lock, fromRuntime);
-  if (wasPinned) {
-    LOGI("placement %s (recenter)", placementName(anchors_.mode()));
-    configDirty_ = true;
-    ++prefsVersion_;
-  }
+  anchors_.recenter(head_, fromRuntime);
   touchActivity();
 }
 
@@ -1271,23 +1258,11 @@ void App::setQuickBar(bool show) {
       if (n == &browser_->panel.root && browser_->top()) browser_->top()->savedFocus = f;
     quickH_->focusable = true;
     updateFocusScopes();
-    focus_.setFocus(ui_->centerButton());
+    focus_.setFocus(ui_->quickFirst());
   } else {
-    adjusting_ = false;
     focus_.forgetWithin(&ui_->quickBar.root);
     browser_->restoreFocus();
   }
-}
-
-void App::toggleAdjust() {
-  adjusting_ = !adjusting_;
-  touchActivity();
-}
-
-void App::togglePeek() {
-  if (!passthroughAvailable_) return;
-  peekToggle_ = !peekToggle_;
-  touchActivity();
 }
 
 Vec3 App::tint() const {
@@ -1332,7 +1307,6 @@ void App::setLifecycle(Lifecycle l) {
   if (jfRemote_) jfRemote_->setHidden(l == Lifecycle::Hidden);
   if (airplay_) airplay_->setHidden(l == Lifecycle::Hidden);
   for (auto& p : pointers_) p.router.cancel();
-  peekHeld_ = false;
 }
 
 ResumeState App::suspend() {
@@ -1353,12 +1327,13 @@ ResumeState App::suspend() {
 
 void App::printView() {
   std::printf("VIEW env=%s passthrough=%.2f ambient=%.2f brightness=%.1f night=%d plane=%d follow=%d placement=%s "
-              "follows=%d fallback=%d trusted=%d jumps=%d peek=%d tilt=%d lifecycle=%d paused=%d\n",
+              "follows=%d fallback=%d trusted=%d jumps=%d tilt=%d lifecycle=%d paused=%d roll=%.0f handle=%d%s\n",
               env_ == Environment::Cinema ? "cinema" : env_ == Environment::Passthrough ? "passthrough" : "void",
               passthrough_.value, ambient_.value, brightness_, int(night_), int(planeMode_), int(followOn_),
               placementName(placementMode()), anchors_.follows(),
-              int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(), int(peekToggle_),
-              int(rayTilt_.on()), int(lifecycle_), int(video_->state().paused));
+              int(stab_.fallback()), int(stab_.positionTrusted()), stab_.rejectedJumps(),
+              int(rayTilt_.on()), int(lifecycle_), int(video_->state().paused), degrees(placement_.roll),
+              hover_.corner, hover_.corner >= 0 ? (hover_.rotate ? ":turn" : ":resize") : "");
   std::fflush(stdout);
 }
 
@@ -1403,22 +1378,6 @@ void App::updateTracking(const InputFrame& in, float dt) {
   offset_ = stab_.offset();
   if (stab_.fallback() != fallbackWas)
     LOGI("position tracking %s at %.1f s", stab_.fallback() ? "lost: orientation only" : "back", uptimeMs() / 1000.0);
-}
-
-void App::adjustScreen(Vec2 stick, float dt) {
-  // Up pushes away, down pulls in; right grows, left shrinks. Both scale
-  // exponentially, so it feels the same near and far.
-  if (std::fabs(stick.x) < 0.15f) stick.x = 0;
-  if (std::fabs(stick.y) < 0.15f) stick.y = 0;
-  if (stick.x == 0 && stick.y == 0) return;
-  float d = length(placement_.center);
-  float nd = clampf(d * std::exp(stick.y * dt * 1.2f), ScreenManipulator::kMinDistance, ScreenManipulator::kMaxDistance);
-  placement_.center = normalize(placement_.center) * nd;
-  placement_.width =
-      clampf(placement_.width * std::exp(stick.x * dt * 1.0f), ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
-  activePreset_ = -1;
-  configDirty_ = true;
-  touchActivity();
 }
 
 // ---------------------------------------------------------------- library
@@ -2200,7 +2159,6 @@ void App::update(const InputFrame& in) {
     inx.keys.clear();
     inx.text.clear();
     inx.navStick = {};
-    inx.peek = false;
     for (auto& p : inx.pointers) p.active = false;
   }
   bool tilting = rayTilt_.step(dt);
@@ -2215,10 +2173,6 @@ void App::update(const InputFrame& in) {
     if (p.source != PointerSource::Mouse && p.id >= 0 && p.id < 3)
       p.ray.dir = rayFilters_[p.id].update(p.ray.dir, dt);
   }
-  if (inx.peek != peekHeld_) {
-    peekHeld_ = inx.peek;
-    touchActivity();
-  }
   video_->poll();
   mainQueue_.drain();
   if (textures_) textures_->update(time_);
@@ -2231,18 +2185,16 @@ void App::update(const InputFrame& in) {
     else anchors_.setMode(followOn_ ? Placement::Follow : Placement::Lock, head_);
   }
   {
-    // Plane mode follow: not while grabbing, and never for the Bed preset
-    // (the screen is overhead).
-    int follows = anchors_.follows(), glides = anchors_.headPin().glides();
-    bool followAllowed = planeMode_ && manipPointer_ < 0 && activePreset_ != int(Preset::Bed);
-    anchors_.setScreenCenter(placement_.center);
+    // Plane mode follow: not while grabbing.
+    int follows = anchors_.follows(), moves = anchors_.pinFollow().moves();
+    bool followAllowed = planeMode_ && manipPointer_ < 0;
     moving |= anchors_.update(head_, dt, followAllowed, manipPointer_ >= 0);
     if (anchors_.follows() != follows)
       LOGI("plane mode: screen follows (%.0f degrees)", degrees(anchors_.offCenter()));
-    if (anchors_.headPin().glides() != glides) {
-      const HeadPin& hp = anchors_.headPin();
-      LOGI("pinned: screen glides back (%.0f, %.0f, %.0f degrees, %.2f m)", degrees(hp.yawOff()),
-           degrees(hp.pitchOff()), degrees(hp.rollOff()), hp.posOff());
+    if (anchors_.pinFollow().moves() != moves) {
+      const PinFollow& pf = anchors_.pinFollow();
+      LOGI("pinned: screen comes after the head (%.0f degrees, %.2f m aside, %.2f m up)", degrees(pf.yawOff()),
+           pf.posOff(), pf.heightOff());
     }
   }
 
@@ -2327,12 +2279,10 @@ void App::update(const InputFrame& in) {
     v.passthroughAvailable = passthroughAvailable_;
     v.brightness = brightness_;
     v.night = night_;
-    v.peek = peekToggle_;
     v.plane = planeMode_;
     v.follow = followOn_;
     v.placement = placementMode();
-    v.adjusting = adjusting_;
-    ui_->sync(st, placement_.curved, activePreset_, v);
+    ui_->sync(st, placement_.curved, v);
   }
 #if MATINEE_YOUTUBE
   comments_->update();
@@ -2345,7 +2295,7 @@ void App::update(const InputFrame& in) {
 
   // Pointers
   screenHovered_ = false;
-  hoverCorner_ = -1;
+  hover_ = {};
   for (int i = 0; i < 3; ++i) {
     PointerCtx& ctx = pointers_[i];
     const PointerState* found = nullptr;
@@ -2364,7 +2314,7 @@ void App::update(const InputFrame& in) {
       ctx.selectWas = ctx.grabWas = false;
       ctx.pendingClick = false;
       ctx.browserPress = false;
-      ctx.corner = -1;
+      ctx.handle = {};
       continue;
     }
     handlePointer(*found, ctx, dt);
@@ -2389,11 +2339,6 @@ void App::update(const InputFrame& in) {
   {
     // The stick always moves focus, ray or no ray.
     Vec2 s = inx.navStick;
-    if (adjusting_) {
-      adjustScreen(s, dt);
-      if (s.x != 0 || s.y != 0) moving = true;
-      s = {};
-    }
     int dir = -1;
     if (std::fabs(s.x) > kStickThreshold || std::fabs(s.y) > kStickThreshold)
       dir = std::fabs(s.x) > std::fabs(s.y) ? (s.x > 0 ? int(NavKey::Right) : int(NavKey::Left))
@@ -2411,27 +2356,9 @@ void App::update(const InputFrame& in) {
     if (dir >= 0) moving = true;  // keep frames coming for repeats
   }
   for (NavKey k : keys) {
-    if (k == NavKey::Peek) {
-      togglePeek();
-      continue;
-    }
     if (k == NavKey::RayTilt) {
       setRayTilt(!rayTilt_.on());
       continue;
-    }
-    if (adjusting_) {
-      // Size and distance by steps; any other key ends adjusting.
-      touchActivity();
-      if (k == NavKey::Up || k == NavKey::Down) {
-        adjustScreen({0, k == NavKey::Up ? 1.f : -1.f}, 0.25f);
-        continue;
-      }
-      if (k == NavKey::Left || k == NavKey::Right) {
-        adjustScreen({k == NavKey::Right ? 1.f : -1.f, 0}, 0.25f);
-        continue;
-      }
-      adjusting_ = false;
-      if (k == NavKey::Back || k == NavKey::Accept) continue;
     }
     if (k == NavKey::Up || k == NavKey::Down || k == NavKey::Left || k == NavKey::Right) {
       // Stick after ray: carry on from the item under the ray, if the ray
@@ -2517,7 +2444,7 @@ void App::update(const InputFrame& in) {
   if (textures_ && textures_->busy()) moving |= !mainQueue_.empty();
 
   // Handles: in while a pointer moves on the screen or drags it, out once
-  // it rests. The corner under the ray eases to hot.
+  // it rests. The handle under the ray eases to hot.
   {
     bool want = manipPointer_ >= 0;
     for (auto& p : pointers_) {
@@ -2528,8 +2455,10 @@ void App::update(const InputFrame& in) {
     handleFade_.set(want ? 1.f : 0.f);
     moving |= handleFade_.step(dt);
     for (int c = 0; c < 4; ++c) {
-      cornerHot_[c].set(c == hoverCorner_ ? 1.f : 0.f);
+      cornerHot_[c].set(c == hover_.corner && !hover_.rotate ? 1.f : 0.f);
+      ringHot_[c].set(c == hover_.corner && hover_.rotate ? 1.f : 0.f);
       moving |= cornerHot_[c].step(dt);
+      moving |= ringHot_[c].step(dt);
     }
   }
 
@@ -2538,11 +2467,11 @@ void App::update(const InputFrame& in) {
     if (p.hasHit && time_ - p.lastMove < kCursorIdle + 0.5) moving = true;
 
   // House lights dim while a film plays and come back on pause or in the
-  // browser; passthrough fades in for the Passthrough environment and peeks.
+  // browser; passthrough fades in for the Passthrough environment.
   bool dimmed = mode_ == Mode::Play && st.loaded && !st.paused;
   ambient_.set(dimmed ? 0.1f : 1.0f);
   moving |= ambient_.step(dt);
-  bool pass = passthroughAvailable_ && (env_ == Environment::Passthrough || peekToggle_ || peekHeld_);
+  bool pass = passthroughAvailable_ && env_ == Environment::Passthrough;
   passthrough_.set(pass ? 1.f : 0.f);
   moving |= passthrough_.step(dt);
 
@@ -2561,19 +2490,52 @@ void App::update(const InputFrame& in) {
   lastWorkMs_ = nowMs() - workStart;
 }
 
-int App::cornerFor(PointerCtx& ctx, Vec2 l) const {
-  // Hysteresis: the corner the ray was on stays until the ray leaves a
-  // zone a third larger, so a shaking hand on the edge does not flicker.
-  if (ctx.corner >= 0) {
-    float z = geom_.cornerZone() * 1.33f;
-    float sx = (ctx.corner == 1 || ctx.corner == 2) ? 1.f : -1.f;
-    float sy = (ctx.corner == 0 || ctx.corner == 1) ? 1.f : -1.f;
-    float dx = sx * l.x - (geom_.width * 0.5f - z), dy = sy * l.y - (geom_.height * 0.5f - z);
-    float m = geom_.cornerZone() * 0.5f + (z - geom_.cornerZone());
-    if (dx >= 0 && dy >= 0 && sx * l.x <= geom_.width * 0.5f + m && sy * l.y <= geom_.height * 0.5f + m)
-      return ctx.corner;
+ScreenGeometry::Handle App::handleFor(const PointerCtx& ctx, Vec2 l) const {
+  // Hysteresis: a handle already under the ray keeps a zone a quarter
+  // larger, so a shaking hand on its edge does not flicker.
+  if (ctx.handle.corner >= 0) {
+    ScreenGeometry::Handle h = geom_.handleAt(l, 1.25f);
+    if (h.corner == ctx.handle.corner) {
+      // Between resize and turn, the old one wins near the line.
+      ScreenGeometry::Handle strict = geom_.handleAt(l);
+      if (strict.corner == h.corner && strict.rotate != ctx.handle.rotate) {
+        float z = geom_.cornerZone();
+        float u = std::max(std::fabs(l.x) - geom_.width * 0.5f, 0.f);
+        float v = std::max(std::fabs(l.y) - geom_.height * 0.5f, 0.f);
+        float r = std::hypot(u, v) / z;
+        if (std::fabs(r - ScreenGeometry::kResizeOut) < 0.12f) strict.rotate = ctx.handle.rotate;
+      }
+      return strict.corner >= 0 ? strict : h;
+    }
   }
-  return geom_.cornerAt(l);
+  return geom_.handleAt(l);
+}
+
+void App::tick(const PointerState& p) {
+  if (p.source == PointerSource::Controller) haptics_.push_back({p.id, 0.25f, 0.012f});
+}
+
+void App::beginRotate(const PointerState& p, PointerCtx& ctx, Vec2 local) {
+  manipPointer_ = p.id;
+  manipHandle_ = ctx.handle;
+  rotateTurned_ = false;
+  if (rotateTapPointer_ == p.id && time_ - rotateTapAt_ < 0.45) {
+    // A double press on a ring: level again.
+    rotateTapAt_ = -100;
+    rotateTurned_ = true;  // its release is not the first press of another
+    if (placement_.roll != 0) {
+      placement_.roll = 0;
+      placement_.face();
+      geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
+      shownPlacement_ = placement_;
+      tick(p);
+      configDirty_ = true;
+    }
+    showNotice("Level");
+  }
+  // Hits during the turn use the surface as it is now.
+  auto h = geom_.hit(p.ray, 1e6f);
+  manip_.beginRotate(placement_, geom_, h ? h->local : local);
 }
 
 void App::focusFromHover() {
@@ -2613,9 +2575,16 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   // Once the cursor has faded, nothing shows as hovered.
   bool idle = !p.select && time_ - ctx.lastMove > kCursorIdle + 0.4;
 
-  // An ongoing move or resize owns this pointer until release.
+  // An ongoing move, resize or turn owns this pointer until release.
   if (manipPointer_ == p.id) {
     if (!(p.select || p.grab)) {
+      if (manip_.mode() == ScreenManipulator::Mode::Rotate && !rotateTurned_) {
+        // A press on a ring that did not turn: maybe the first of two.
+        rotateTapAt_ = time_;
+        rotateTapPointer_ = p.id;
+      }
+      if (manip_.mode() == ScreenManipulator::Mode::Rotate)
+        LOGI("screen turned to %.0f degrees", degrees(placement_.roll));
       manip_.end();
       manipPointer_ = -1;
       configDirty_ = true;
@@ -2626,9 +2595,16 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         if (std::fabs(p.stick.x) > 0.2f)
           placement_.width = clampf(placement_.width * std::exp(p.stick.x * dt * 1.0f), ScreenManipulator::kMinWidth,
                                     ScreenManipulator::kMaxWidth);
-      } else
+      } else if (manip_.mode() == ScreenManipulator::Mode::Resize) {
         manip_.updateResize(placement_, geom_, p.ray);
-      activePreset_ = -1;
+      } else if (manip_.updateRotate(placement_, p.ray)) {
+        // A step: a tick in the hand and the angle over the screen.
+        rotateTurned_ = true;
+        tick(p);
+        char deg[32];
+        std::snprintf(deg, sizeof deg, "%d\xC2\xB0", int(std::lround(degrees(placement_.roll))));
+        showNotice(placement_.roll == 0 ? std::string("Level") : std::string(deg));
+      }
       geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
       shownPlacement_ = placement_;
       if (auto h = geom_.hit(p.ray, 1e6f)) {
@@ -2638,7 +2614,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         ctx.hitT = h->t;
       }
       screenHovered_ = true;
-      if (manip_.mode() == ScreenManipulator::Mode::Resize) hoverCorner_ = manip_.corner();
+      if (manip_.mode() != ScreenManipulator::Mode::Move) hover_ = manipHandle_;
       touchActivity();
       return;
     }
@@ -2702,21 +2678,23 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   } else {
     bestT = 1e9f;
   }
+  // The picture, and the handles outside its corners. Inside the picture
+  // the picture always wins, so its corners stay clickable.
   std::optional<SurfaceHit> sh;
-  int corner = -1;
-  float zoneMargin = geom_.cornerZone() * (ctx.corner >= 0 ? 0.83f : 0.5f);
-  if (auto h = geom_.hit(p.ray, zoneMargin); h && h->t < bestT) {
-    corner = cornerFor(ctx, h->local);
+  ScreenGeometry::Handle handle;
+  if (auto h = geom_.hit(p.ray, geom_.handleReach(1.25f)); h && h->t < bestT) {
+    handle = handleFor(ctx, h->local);
     bool inside = std::fabs(h->local.x) <= geom_.width * 0.5f && std::fabs(h->local.y) <= geom_.height * 0.5f;
-    if (corner >= 0 || inside) {
+    if (handle.corner >= 0 || inside) {
       sh = h;
       bestT = h->t;
-      ctx.target = corner >= 0 ? PointerCtx::Target::Corner : PointerCtx::Target::Screen;
+      ctx.target = handle.corner >= 0 ? PointerCtx::Target::Corner : PointerCtx::Target::Screen;
       ctx.panel = nullptr;
       ctx.hitNormal = geom_.normal(h->local.x);
     }
   }
-  ctx.corner = corner;
+  int corner = handle.corner;
+  ctx.handle = handle;
 
   if (ctx.target == PointerCtx::Target::Panel) {
     ui::Node& root = ctx.panel->panel->root;
@@ -2758,9 +2736,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     // A controller trigger pointed at nothing accepts the focused item, so
     // stick and trigger are enough with the ray anywhere.
     if (selPress && p.source == PointerSource::Controller && manipPointer_ < 0) {
-      if (adjusting_)
-        adjusting_ = false;
-      else if (mode_ == Mode::Play)
+      if (mode_ == Mode::Play)
         handleKey(NavKey::Accept);
       else
         handleBrowseKey(NavKey::Accept);
@@ -2772,12 +2748,17 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   ctx.hitPoint = sh->point;
   ctx.hitT = sh->t;
   screenHovered_ = true;
-  if (corner >= 0) hoverCorner_ = corner;
+  if (corner >= 0) hover_ = handle;
 
   if (manipPointer_ < 0) {
     if (corner >= 0 && (selPress || grabPress)) {
-      manip_.beginResize(placement_, geom_, corner, sh->local);
-      manipPointer_ = p.id;
+      if (handle.rotate) {
+        beginRotate(p, ctx, sh->local);
+      } else {
+        manip_.beginResize(placement_, geom_, corner, sh->local);
+        manipPointer_ = p.id;
+        manipHandle_ = handle;
+      }
       ctx.pendingClick = false;
       touchActivity();
       return;
@@ -3177,6 +3158,8 @@ bool App::needsFrames() const { return animating_; }
 void App::buildScene() {
   scene_.layers.clear();
   scene_.overlay.clear();
+  scene_.haptics = std::move(haptics_);
+  haptics_.clear();
   const ui::Theme& th = ui::theme();
 
   Surface* screen = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
@@ -3211,41 +3194,58 @@ void App::buildScene() {
   scene_.screenHalfY = geom_.pose.orientation.rotate({0, geom_.height * 0.5f, 0});
   scene_.screenLight = lightValid_ ? screenLight_.texture() : 0;
 
-  // Corner handles: brackets just outside each corner. They fade in while a
-  // pointer is on the screen and out after it rests; the corner under the
-  // ray eases to the accent colour.
+  // Corner handles: a bracket just outside each corner (resize) and, a
+  // little further out, a dotted quarter ring round the corner (turn).
+  // They fade in while a pointer is on the screen and out after it rests;
+  // the one under the ray eases to the accent colour.
   if (handleFade_.value > 0.001f) {
     float handleAlpha = ui::ease::inOutCubic(handleFade_.value);
     float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
     float thick = dist * 0.0055f;
-    float arm = geom_.cornerZone() * 0.85f;
+    float zone = geom_.cornerZone();
+    float arm = zone * 0.85f;
     float gap = thick * 1.6f;
     bool resizing = manipPointer_ >= 0 && manip_.mode() == ScreenManipulator::Mode::Resize;
+    bool turning = manipPointer_ >= 0 && manip_.mode() == ScreenManipulator::Mode::Rotate;
     for (int c = 0; c < 4; ++c) {
       float sx = (c == 1 || c == 2) ? 1.f : -1.f;
       float sy = (c == 0 || c == 1) ? 1.f : -1.f;
       float x = sx * geom_.width * 0.5f, y = sy * geom_.height * 0.5f;
       float hot = cornerHot_[c].value;
       Color col = mix(Color::hex(0xF4F5F7FF), th.accent, hot);
-      col = col.withAlpha(handleAlpha * lerpf(resizing ? 0.35f : 0.7f, 1.f, hot));
+      col = col.withAlpha(handleAlpha * lerpf(resizing || turning ? 0.35f : 0.7f, 1.f, hot));
       float t = thick * (1 + 0.35f * hot);
       Quat q = geom_.pose.orientation;
       if (!geom_.flat()) q = q * Quat::axisAngle({0, 1, 0}, -x / geom_.radius);
       Vec3 base = geom_.point(x, y) + geom_.normal(x) * (dist * 0.002f);
-      auto add = [&](Vec2 off, Vec2 size) {
+      auto add = [&](Vec2 off, Vec2 size, Color color, OverlayShape::Kind kind, float radius) {
         OverlayShape s;
-        s.kind = OverlayShape::Kind::RoundRect;
+        s.kind = kind;
         s.pose = {base + q.rotate({off.x, off.y, 0}), q};
         s.size = size;
-        s.radius = t * 0.5f;
-        s.color = col;
+        s.radius = radius;
+        s.color = color;
         s.group = c;
         scene_.overlay.push_back(s);
       };
       // Arms grow from the outer corner of the bracket, so a hot (thicker)
       // handle keeps its corner in place.
-      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * (gap - thick * 0.5f + t * 0.5f)}, {arm, t});
-      add({sx * (gap - thick * 0.5f + t * 0.5f), sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm});
+      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * (gap - thick * 0.5f + t * 0.5f)}, {arm, t}, col,
+          OverlayShape::Kind::RoundRect, t * 0.5f);
+      add({sx * (gap - thick * 0.5f + t * 0.5f), sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm}, col,
+          OverlayShape::Kind::RoundRect, t * 0.5f);
+      // The ring: dots on a quarter circle about the corner, in the middle
+      // of the turn zone.
+      float ring = ringHot_[c].value;
+      Color rc = mix(Color::hex(0xF4F5F7FF), th.accent, ring);
+      rc = rc.withAlpha(handleAlpha * lerpf(resizing || turning ? 0.3f : 0.55f, 1.f, ring));
+      float rr = zone * (ScreenGeometry::kResizeOut + ScreenGeometry::kRotateOut) * 0.5f;
+      float dot = thick * (1.3f + 0.5f * ring);
+      constexpr int kDots = 7;
+      for (int k = 0; k < kDots; ++k) {
+        float a = radians(8 + 74.0f * k / (kDots - 1));
+        add({sx * rr * std::cos(a), sy * rr * std::sin(a)}, {dot, dot}, rc, OverlayShape::Kind::Disc, 0);
+      }
     }
   }
 

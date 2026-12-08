@@ -26,44 +26,19 @@ bool chase(Pose& p, const Pose& to, float k) {
   return true;
 }
 
-// Rotation as axis times angle (radians), the short way round.
-Vec3 rotationVector(Quat q) {
-  q = q.normalized();
-  if (q.w < 0) q = {-q.x, -q.y, -q.z, -q.w};
-  Vec3 v{q.x, q.y, q.z};
-  float s = length(v);
-  if (s < 1e-7f) return v * 2.0f;
-  return v * (2.0f * std::atan2(s, q.w) / s);
-}
-
-Quat fromRotationVector(Vec3 v) {
-  float a = length(v);
-  if (a < 1e-7f) return Quat{v.x * 0.5f, v.y * 0.5f, v.z * 0.5f, 1}.normalized();
-  return Quat::axisAngle(v, a);
-}
-
-// One step of a critically damped spring pulling `p` toward `goal`, with
-// the exact solution so a long frame cannot make it overshoot. `vel` is
-// in m/s, `spin` a rotation vector in rad/s.
-void springStep(Pose& p, Vec3& vel, Vec3& spin, const Pose& goal, float omega, float dt) {
+// One step of a critically damped spring pulling `x` toward `goal`, with
+// the exact solution, so a long frame cannot make it overshoot. Works on
+// floats and Vec3.
+template <class T>
+void springStep(T& x, T& vel, const T& goal, float omega, float dt) {
   float ex = std::exp(-omega * dt);
-  auto step = [&](Vec3 e0, Vec3& v) {
-    Vec3 b = v + e0 * omega;
-    v = (v - b * (omega * dt)) * ex;
-    return (e0 + b * dt) * ex;
-  };
-  p.position = goal.position + step(p.position - goal.position, vel);
-  Vec3 e = step(rotationVector(p.orientation * goal.orientation.conjugate()), spin);
-  p.orientation = (fromRotationVector(e) * goal.orientation).normalized();
+  T e0 = x - goal;
+  T b = vel + e0 * omega;
+  vel = (vel - b * (omega * dt)) * ex;
+  x = goal + (e0 + b * dt) * ex;
 }
 
-// The shortest rotation taking direction `a` onto `b` (both unit length).
-Quat fromTo(Vec3 a, Vec3 b) {
-  Vec3 axis = cross(a, b);
-  float s = length(axis), c = dot(a, b);
-  if (s < 1e-6f) return {};  // the same way (or exactly opposite: leave it)
-  return Quat::axisAngle(axis, std::atan2(s, c));
-}
+Vec3 rotateY(float yaw, Vec3 v) { return Quat::axisAngle({0, 1, 0}, yaw).rotate(v); }
 
 }  // namespace
 
@@ -91,88 +66,109 @@ Placement nextPlacement(Placement current, bool plane) {
   return Placement::Lock;
 }
 
-// ---------------------------------------------------------------- HeadPin
+// ---------------------------------------------------------------- PinFollow
 
-void HeadPin::pin(const Pose& head, const Pose& anchor) {
-  rel_ = head.inverse() * anchor;
-  gliding_ = glideNow_ = false;
-  vel_ = spin_ = {};
-  over_ = 0;
+void PinFollow::pin(const Pose& head, const Pose& anchor) {
+  Pose level = anchorFromHead(head);
+  float hy = yawOf(level.forward());
+  float ay = yawOf(anchor.forward());
+  homeYaw_ = wrapAngle(ay - hy);
+  homePos_ = rotateY(-hy, anchor.position - head.position);
+  startFrom(anchor);
+  moving_ = now_ = false;
+  rest_ = 0;
 }
 
-void HeadPin::moveTo(const Pose& head, const Pose& target) {
-  rel_ = head.inverse() * target;
-  glideNow_ = true;
+void PinFollow::recenter(const Pose& head) {
+  homeYaw_ = 0;
+  homePos_ = {};
+  now_ = true;
 }
 
-void HeadPin::measure(const Pose& head, const Pose& anchor, Vec3 screen) {
-  Pose cur = head.inverse() * anchor;
-  Vec3 c = length(screen) > 0.05f ? screen : Vec3{0, 0, -1};
-  // The screen's center seen from the eye, now and at the pinned spot.
-  Vec3 pc = cur.transform(c), pp = rel_.transform(c);
-  auto yaw = [](Vec3 p) { return std::atan2(p.x, -p.z); };
-  auto pitch = [](Vec3 p) { return std::atan2(p.y, std::hypot(p.x, p.z)); };
-  yawOff_ = wrapAngle(yaw(pc) - yaw(pp));
-  pitchOff_ = pitch(pc) - pitch(pp);
-  // Roll about the line of sight: turn the current direction onto the
-  // pinned one, then compare a sideways axis of the anchor.
-  Vec3 dc = normalize(pc), dp = normalize(pp);
-  Vec3 rc = fromTo(dc, dp).rotate(cur.orientation.rotate({1, 0, 0}));
-  Vec3 rp = rel_.orientation.rotate({1, 0, 0});
-  rc = rc - dp * dot(rc, dp);
-  rp = rp - dp * dot(rp, dp);
-  rollOff_ = length(rc) > 0.1f && length(rp) > 0.1f ? std::atan2(dot(cross(rp, rc), dp), dot(rp, rc)) : 0;
-  posOff_ = length(anchor.position - (head * rel_).position);
+void PinFollow::startFrom(const Pose& anchor) {
+  yaw_ = leadYaw_ = yawOf(anchor.forward());
+  pos_ = leadPos_ = anchor.position;
+  yawVel_ = leadYawVel_ = 0;
+  vel_ = leadVel_ = {};
 }
 
-void HeadPin::startGlide(const Pose& anchor) {
-  gliding_ = true;
-  glideNow_ = false;
-  lead_ = anchor;
-  vel_ = spin_ = leadVel_ = leadSpin_ = {};
-  over_ = 0;
-  ++glides_;
-}
-
-bool HeadPin::update(const Pose& head, Pose& anchor, Vec3 screen, float dt, bool held) {
-  if (!(dt > 0) || !finite(head)) return gliding_;
+bool PinFollow::update(const Pose& head, Pose& anchor, float dt, bool held) {
+  if (!(dt > 0) || !finite(head)) return moving_;
   dt = std::min(dt, 0.1f);
+  // The head's facing as a level pose (anchorFromHead copes with looking
+  // straight up or down), and how fast it turns and moves.
+  float hy = yawOf(anchorFromHead(head).forward());
+  Vec3 hp = head.position;
+  if (!seen_) {
+    seen_ = true;
+    headYaw_ = hy;
+    headPos_ = hp;
+  }
+  float k = 1.0f - std::exp(-dt / 0.1f);
+  turnRate_ += (std::fabs(wrapAngle(hy - headYaw_)) / dt - turnRate_) * k;
+  moveRate_ += (length(hp - headPos_) / dt - moveRate_) * k;
+  headYaw_ = hy;
+  headPos_ = hp;
+
   if (held) {
     held_ = true;
-    gliding_ = false;
-    vel_ = spin_ = {};
-    over_ = 0;
+    moving_ = now_ = false;
+    rest_ = 0;
     return false;
   }
   if (held_) {
-    // Let go: the screen's new spot is the pinned one.
+    // Let go: the screen's new spot is home.
     held_ = false;
     pin(head, anchor);
     return false;
   }
+  if (!moving_) startFrom(anchor);  // the caller's anchor is the truth at rest
 
-  Pose target = head * rel_;
-  measure(head, anchor, screen);
-  if (!gliding_) {
-    bool out = std::fabs(yawOff_) > kYawLimit || std::fabs(pitchOff_) > kPitchLimit ||
-               std::fabs(rollOff_) > kRollLimit || posOff_ > kPosLimit;
-    over_ = out ? over_ + dt : 0;
-    // Still counting: keep frames coming so the dwell can end.
-    if (!glideNow_ && over_ < kDwell) return over_ > 0;
-    startGlide(anchor);
+  // Home as seen from the head now.
+  float goalYaw = hy + homeYaw_;
+  Vec3 goalPos = hp + rotateY(hy, homePos_);
+  // Measured from where the anchor is, or during a move from its target.
+  float refYaw = moving_ ? targetYaw_ : yaw_;
+  Vec3 refPos = moving_ ? targetPos_ : pos_;
+  Vec3 d = goalPos - refPos;
+  yawOff_ = wrapAngle(goalYaw - refYaw);
+  posOff_ = std::hypot(d.x, d.z);
+  heightOff_ = d.y;
+  float zone = moving_ ? kRetargetZone : kZone;
+  float posZone = moving_ ? kPosZone * 0.5f : kPosZone, heightZone = moving_ ? kHeightZone * 0.5f : kHeightZone;
+  bool out = std::fabs(yawOff_) > zone || posOff_ > posZone || std::fabs(heightOff_) > heightZone;
+  bool resting = turnRate_ < kRestTurn && moveRate_ < kRestMove;
+  rest_ = out && resting ? rest_ + dt : 0;
+  if (rest_ >= kDwell || now_) {
+    // A new target: home as seen from the head now. The springs keep
+    // their state, so a move under way bends toward it smoothly.
+    targetYaw_ = yaw_ + wrapAngle(goalYaw - yaw_);
+    if (moving_) leadYaw_ = yaw_ + wrapAngle(leadYaw_ - yaw_);
+    targetPos_ = goalPos;
+    if (!moving_) {
+      moving_ = true;
+      ++moves_;
+    }
+    rest_ = 0;
+    now_ = false;
   }
+  if (!moving_) return rest_ > 0;  // still counting: keep frames coming
 
-  // The lead follows the pinned spot, and the anchor follows the lead.
-  springStep(lead_, leadVel_, leadSpin_, target, kOmega, dt);
-  springStep(anchor, vel_, spin_, lead_, kOmega, dt);
-
-  if (length(anchor.position - target.position) < kSettlePos &&
-      angleBetween(anchor.orientation, target.orientation) < kSettleAngle && length(vel_) < kSettleSpeed &&
-      length(spin_) < kSettleTurn) {
-    // There: world-fixed again until the next time it is too far off.
-    gliding_ = false;
-    vel_ = spin_ = leadVel_ = leadSpin_ = {};
+  // The lead follows the target, and the anchor follows the lead.
+  springStep(leadYaw_, leadYawVel_, targetYaw_, kOmega, dt);
+  springStep(leadPos_, leadVel_, targetPos_, kOmega, dt);
+  springStep(yaw_, yawVel_, leadYaw_, kOmega, dt);
+  springStep(pos_, vel_, leadPos_, kOmega, dt);
+  if (std::fabs(yaw_ - targetYaw_) < kSettleAngle && std::fabs(leadYaw_ - targetYaw_) < kSettleAngle &&
+      std::fabs(yawVel_) < kSettleTurn && std::fabs(leadYawVel_) < kSettleTurn &&
+      length(pos_ - targetPos_) < kSettlePos && length(leadPos_ - targetPos_) < kSettlePos &&
+      length(vel_) < kSettleSpeed && length(leadVel_) < kSettleSpeed) {
+    // There: world-fixed again until the head settles away from home.
+    yaw_ = targetYaw_;
+    pos_ = targetPos_;
+    moving_ = false;
   }
+  anchor = Pose{pos_, Quat::axisAngle({0, 1, 0}, wrapAngle(yaw_))};
   return true;
 }
 
@@ -187,7 +183,7 @@ bool ScreenAnchor::update(const Pose& head, float dt, bool followAllowed, bool h
   if (!valid_) start(head);
   bool moving = false;
 
-  if (mode_ == Placement::Pinned) return pin_.update(head, anchor_, screen_, dt, held);
+  if (mode_ == Placement::Pinned) return pin_.update(head, anchor_, dt, held);
 
   // Plane mode: bring the screen back after the vehicle turns.
   if (mode_ == Placement::Follow && followAllowed && std::fabs(head.forward().y) < 0.8f &&
@@ -241,25 +237,19 @@ void ScreenAnchor::setMode(Placement m, const Pose& head) {
   mode_ = m;
 }
 
-void ScreenAnchor::recenter(const Pose& head, Placement unpinTo, bool keepPinned) {
+void ScreenAnchor::recenter(const Pose& head, bool roomOnly) {
   if (!valid_) start(head);
-  if (mode_ == Placement::Pinned && keepPinned) {
-    room_ = anchorFromHead(head);
-    return;
-  }
   if (mode_ == Placement::Pinned) {
-    mode_ = unpinTo == Placement::Pinned ? Placement::Follow : unpinTo;
-    roomEase_ = true;
+    if (roomOnly)
+      room_ = anchorFromHead(head);
+    else
+      pin_.recenter(head);
+    return;
   }
   target_ = anchorFromHead(head);
   tau_ = 0.12f;
   glideT_ = -1;
   follow_.reset();
-}
-
-void ScreenAnchor::repin(const Pose& head) {
-  if (mode_ != Placement::Pinned) return;
-  pin_.moveTo(head, anchorFromHead(head));
 }
 
 }  // namespace mt

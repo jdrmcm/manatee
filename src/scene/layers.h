@@ -69,9 +69,17 @@ struct OverlayShape {
 
 enum class Environment { Void, Cinema, Passthrough };
 
+// A short buzz on a controller: the pointer's id (0 left, 1 right).
+struct HapticPulse {
+  int pointer = -1;
+  float amplitude = 0.3f;  // 0..1
+  float seconds = 0.01f;
+};
+
 struct SceneFrame {
   std::vector<Layer> layers;          // back to front
   std::vector<OverlayShape> overlay;  // drawn over all layers
+  std::vector<HapticPulse> haptics;   // to play now, where the device can
   Environment environment = Environment::Void;
   float ambient = 1;                  // house lights, 0..1
   float passthrough = 0;              // 0 the environment .. 1 the real world

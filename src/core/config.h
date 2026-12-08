@@ -21,6 +21,7 @@ class Config {
   void setFloat(const std::string& key, float value);
   void setInt(const std::string& key, int value) { values_[key] = std::to_string(value); }
   void setBool(const std::string& key, bool value) { values_[key] = value ? "true" : "false"; }
+  void remove(const std::string& key) { values_.erase(key); }
 
   const std::map<std::string, std::string>& values() const { return values_; }
 

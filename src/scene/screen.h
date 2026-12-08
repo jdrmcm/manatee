@@ -1,7 +1,13 @@
-// The video screen: where it sits, its size and curve, and the math for
-// grabbing, resizing, pushing and pulling it. Placement is stored relative
-// to the anchor (the head pose at the last recenter), so a recenter brings
-// the screen back in front without changing its distance or size.
+// The video screen: where it sits, its size, curve and roll, and the math
+// for grabbing, resizing, turning, pushing and pulling it. Placement is
+// stored relative to the anchor (a level pose: the head's position and
+// yaw), so a recenter brings the screen back in front without changing its
+// distance or size.
+//
+// The screen always faces the viewer and stays level: its orientation is
+// worked out from its center and its roll every time (faceViewer), never
+// carried over from the hand, so no tilt can creep in. Roll only changes
+// through the turn handles, in 15 degree steps.
 #pragma once
 
 #include <optional>
@@ -11,19 +17,27 @@
 
 namespace mt {
 
-enum class Preset { Seat, Cinema, Bed };
-
 struct ScreenPlacement {
   Vec3 center{0, 0, -2.4f};  // anchor space, meters
-  Quat orientation;          // screen faces local +Z, toward the viewer
+  Quat orientation;          // faceViewer(center, roll); faces local +Z, toward the viewer
   float width = 2.8f;
   bool curved = false;
+  float roll = 0;            // radians, about the line of sight, counter-clockwise as seen
 
+  // Orientation from the center and roll.
+  void face();
+  // Settings keys screen.x, .y, .z, .width, .curved, .roll. Loading drops
+  // the orientation older versions saved (screen.qx to .qw): it could
+  // hold a slight tilt.
   void save(Config& c) const;
-  void load(const Config& c);
+  void load(Config& c);
 };
 
-ScreenPlacement presetPlacement(Preset p, bool curved);
+// Roll in steps of this, with 0 easy to find (kRollZero each side of it).
+constexpr float kRollStep = radians(15);
+constexpr float kRollZero = radians(10);
+// The roll a turn of `raw` radians snaps to, in -pi..pi.
+float snapRoll(float raw);
 
 // Anchor from a head pose: head position, yaw only. When the head looks
 // steeply up (lying down), the crown direction decides the yaw instead.
@@ -55,13 +69,26 @@ struct ScreenGeometry {
   std::optional<SurfaceHit> hit(const Ray& ray, float margin = 0) const;
   // Size of the corner grab zones, meters.
   float cornerZone() const;
-  // Corner index 0..3 (TL, TR, BR, BL) if `local` is in a corner zone, else -1.
-  int cornerAt(Vec2 local) const;
+  // The handles at each corner lie outside the picture, so the picture's
+  // own corners stay clickable: a resize zone from the corner outward
+  // (and a little way along both edges, outside), and beyond it a ring for
+  // turning the screen. `grow` > 1 widens both (a corner already under the
+  // ray keeps it a little longer). Inside the picture there is never a
+  // handle.
+  struct Handle {
+    int corner = -1;  // 0..3 (TL, TR, BR, BL), -1 for none
+    bool rotate = false;
+  };
+  Handle handleAt(Vec2 local, float grow = 1) const;
+  // How far past the edges the handles reach, meters (a hit margin).
+  float handleReach(float grow = 1) const;
+  // Where the zones end, in cornerZone() units from the corner.
+  static constexpr float kResizeOut = 0.9f, kRotateOut = 2.1f, kAlongEdge = 1.0f;
 };
 
 class ScreenManipulator {
  public:
-  enum class Mode { None, Move, Resize };
+  enum class Mode { None, Move, Resize, Rotate };
   Mode mode() const { return mode_; }
   int corner() const { return corner_; }
 
@@ -73,6 +100,11 @@ class ScreenManipulator {
                   float notches = 0);
   void beginResize(const ScreenPlacement& p, const ScreenGeometry& g, int corner, Vec2 hitLocal);
   void updateResize(ScreenPlacement& p, const ScreenGeometry& g, const Ray& ray);
+  // Turning by a ring beyond a corner: the screen turns in its own plane
+  // as the ray goes round its center, in kRollStep steps. Returns true when
+  // the roll moved to another step.
+  void beginRotate(const ScreenPlacement& p, const ScreenGeometry& g, Vec2 hitLocal);
+  bool updateRotate(ScreenPlacement& p, const Ray& ray);
   void end() { mode_ = Mode::None; }
 
   static constexpr float kMinDistance = 0.5f, kMaxDistance = 30.0f;
@@ -89,9 +121,13 @@ class ScreenManipulator {
   Vec2 grabDelta_, half0_;
   float width0_ = 0;  // the placement width at the press
   ScreenGeometry geom0_;
+  // Rotate: the roll at the press, the ray's angle round the center then
+  // and last frame, and how far it has gone round (radians, unwrapped).
+  float roll0_ = 0, lastAngle_ = 0, turned_ = 0;
 };
 
-// Rotation that makes a screen at `center` face the anchor origin.
-Quat faceViewer(Vec3 center, Quat current);
+// Rotation that makes a screen at `center` face the anchor origin exactly
+// (yaw and pitch toward it), level, then turned by `roll` in its own plane.
+Quat faceViewer(Vec3 center, float roll = 0);
 
 }  // namespace mt

@@ -11,11 +11,11 @@
 namespace mt::ui {
 
 enum class Icon {
-  None, Play, Pause, SkipBack, SkipForward, Audio, Subtitles, Seat, Cinema, Bed,
-  Curved, Flat, Recenter, Check, Minus, Plus, Up, Down, Back, Move,
+  None, Play, Pause, SkipBack, SkipForward, Audio, Subtitles,
+  Curved, Flat, Check, Minus, Plus, Up, Down, Back, Move,
   Search, Home, Grid, Erase, Space, Restart, Star, Sort, Filter, Close, Next, Right,
   Download, Trash, Card, Plane, Warning, Clock,
-  Void, Theater, Window, Eye, Sun, Moon, Adjust, Follow, Lock, Menu, Globe, Pin, Gear, Comment, Heart, Like
+  Void, Theater, Window, Sun, Moon, Follow, Lock, Menu, Globe, Pin, Gear, Comment, Heart, Like
 };
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);

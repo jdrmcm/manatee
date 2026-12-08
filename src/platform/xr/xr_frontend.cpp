@@ -308,13 +308,11 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   XrActionSet actionSet_ = XR_NULL_HANDLE;
   XrAction aim_ = XR_NULL_HANDLE, select_ = XR_NULL_HANDLE, grab_ = XR_NULL_HANDLE, stick_ = XR_NULL_HANDLE;
   XrAction accept_ = XR_NULL_HANDLE, back_ = XR_NULL_HANDLE, menu_ = XR_NULL_HANDLE;
-  XrAction stickClick_ = XR_NULL_HANDLE, peek_ = XR_NULL_HANDLE, tilt_ = XR_NULL_HANDLE;
-  // Stick click: a tap plays or pauses, a hold recenters. Menu: a tap opens
-  // the controls, a hold peeks at the real world until released.
+  XrAction stickClick_ = XR_NULL_HANDLE, tilt_ = XR_NULL_HANDLE, haptic_ = XR_NULL_HANDLE;
+  // Stick click: a tap plays or pauses, a hold recenters. Menu opens the
+  // controls when pressed.
   TapHold stickTap_[2] = {TapHold(0.6), TapHold(0.6)};
-  TapHold menuTap_{0.4};
-  bool peekWas_ = false, menuWas_ = false;
-  double peekSince_ = 0, menuSince_ = 0;
+  bool menuWas_ = false;
   XrPath hands_[2] = {XR_NULL_PATH, XR_NULL_PATH};
   XrSpace aimSpace_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
   bool handIsTracked_[2] = {false, false};
@@ -508,8 +506,8 @@ bool XrFrontend::createActions() {
             make(back_, "back", "Back", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
             make(menu_, "menu", "Controls", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
             make(stickClick_, "stick_click", "Play or pause, hold to recenter", XR_ACTION_TYPE_BOOLEAN_INPUT, true) &&
-            make(peek_, "peek", "Peek at the room", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
-            make(tilt_, "ray_tilt", "Tilt the ray up or back", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+            make(tilt_, "ray_tilt", "Tilt the ray up or back", XR_ACTION_TYPE_BOOLEAN_INPUT, false) &&
+            make(haptic_, "haptic", "Ticks", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
   if (!ok) {
     LOGE("xrCreateAction failed");
     return false;
@@ -540,10 +538,11 @@ bool XrFrontend::createActions() {
   };
 
   // Either hand alone is enough: trigger, squeeze, stick (click: tap plays
-  // or pauses, hold recenters), Back and Menu (hold: peek).
+  // or pauses, hold recenters), Back and Menu. Ticks go to the hand's
+  // haptic output.
   // The Frame's two hands mirror each other: the left d-pad sits where the
   // right face buttons do, the view button where the menu button does.
-  // X and d-pad right are free.
+  // X, d-pad right, menu and view are free.
   if (hasFrameController_) {
     std::vector<std::pair<XrAction, const char*>> b;
     both(b, aim_, "/user/hand/left/input/aim/pose", "/user/hand/right/input/aim/pose");
@@ -557,16 +556,20 @@ bool XrFrontend::createActions() {
     b.push_back({back_, "/user/hand/left/input/dpad_left/click"});
     b.push_back({menu_, "/user/hand/right/input/y/click"});
     b.push_back({menu_, "/user/hand/left/input/dpad_up/click"});
-    b.push_back({peek_, "/user/hand/right/input/menu/click"});
-    b.push_back({peek_, "/user/hand/left/input/view/click"});
     b.push_back({tilt_, "/user/hand/right/input/bumper/click"});
     b.push_back({tilt_, "/user/hand/left/input/bumper/click"});
+    both(b, haptic_, "/user/hand/left/output/haptic", "/user/hand/right/output/haptic");
     // Valve's input page leaves Y out of the right hand; SteamVR's profile
     // has it. A runtime that refuses one path refuses the whole profile, so
-    // try again without Y (Menu then stays on the left d-pad).
-    if (!suggest("/interaction_profiles/valve/frame_controller_valve", b)) {
+    // try again without Y (Menu then stays on the left d-pad), then without
+    // the haptic outputs too.
+    const char* frame = "/interaction_profiles/valve/frame_controller_valve";
+    if (!suggest(frame, b)) {
       std::erase_if(b, [](auto& e) { return std::strcmp(e.second, "/user/hand/right/input/y/click") == 0; });
-      suggest("/interaction_profiles/valve/frame_controller_valve", b);
+      if (!suggest(frame, b)) {
+        std::erase_if(b, [](auto& e) { return std::strstr(e.second, "/output/haptic") != nullptr; });
+        suggest(frame, b);
+      }
     }
   }
   {
@@ -580,6 +583,7 @@ bool XrFrontend::createActions() {
     b.push_back({back_, "/user/hand/right/input/b/click"});
     b.push_back({menu_, "/user/hand/left/input/b/click"});
     b.push_back({back_, "/user/hand/left/input/a/click"});
+    both(b, haptic_, "/user/hand/left/output/haptic", "/user/hand/right/output/haptic");
     suggest("/interaction_profiles/valve/index_controller", b);
   }
   {
@@ -593,7 +597,7 @@ bool XrFrontend::createActions() {
     b.push_back({back_, "/user/hand/right/input/b/click"});
     b.push_back({back_, "/user/hand/left/input/y/click"});
     b.push_back({menu_, "/user/hand/left/input/menu/click"});
-    b.push_back({peek_, "/user/hand/left/input/x/click"});
+    both(b, haptic_, "/user/hand/left/output/haptic", "/user/hand/right/output/haptic");
     suggest("/interaction_profiles/oculus/touch_controller", b);
   }
   {
@@ -915,19 +919,10 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
     if (e == TapHold::Event::Tap) in.keys.push_back(NavKey::PlayPause);
     if (e == TapHold::Event::Hold) in.keys.push_back(NavKey::Recenter);
   }
-  // Menu: tap for the controls, hold to peek until released.
+  // Menu: the controls, on the press.
   bool menuDown = getBool(menu_);
-  TapHold::Event me = menuTap_.update(menuDown, now);
-  if (me == TapHold::Event::Tap) in.keys.push_back(NavKey::Menu);
-  bool menuPeek = menuDown && now - menuSince_ >= 0.4;
-  if (menuDown && !menuWas_) menuSince_ = now;
+  if (menuDown && !menuWas_) in.keys.push_back(NavKey::Menu);
   menuWas_ = menuDown;
-  // Peek button: down shows the room at once; a short press toggles.
-  bool peekDown = getBool(peek_);
-  if (peekDown && !peekWas_) peekSince_ = now;
-  if (!peekDown && peekWas_ && now - peekSince_ < 0.35) in.keys.push_back(NavKey::Peek);
-  peekWas_ = peekDown;
-  in.peek = peekDown || menuPeek;
   for (NavKey k : scriptKeys_) in.keys.push_back(k);
   scriptKeys_.clear();
   return in;
@@ -994,6 +989,18 @@ bool XrFrontend::frame() {
   std::vector<XrCompositionLayerQuad> quads, overlayQuads;
   std::vector<XrCompositionLayerCylinderKHR> cyls;
   const SceneFrame& scene = app_->scene();
+  // Ticks from the app (turning the screen), on the hand that asked.
+  for (const HapticPulse& h : scene.haptics) {
+    if (h.pointer < 0 || h.pointer > 1 || !haptic_) continue;
+    XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
+    v.duration = XrDuration(h.seconds * 1e9);
+    v.frequency = XR_FREQUENCY_UNSPECIFIED;
+    v.amplitude = h.amplitude;
+    XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
+    hi.action = haptic_;
+    hi.subactionPath = hands_[h.pointer];
+    xrApplyHapticFeedback(session_, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
+  }
   quads.reserve(scene.layers.size());
   cyls.reserve(scene.layers.size());
 

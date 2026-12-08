@@ -100,10 +100,6 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
   void scriptQuit() override { app_->requestQuit(); }
   void scriptFault(const std::vector<std::string>& a) override;
   void scriptSession(const std::string& state) override;
-  void scriptPeek(bool down) override {
-    peekDown_ = down;
-    inputChanged_ = true;
-  }
   void scriptPointerSource(PointerSource s) override {
     pointerSource_ = s;
     inputChanged_ = true;
@@ -135,8 +131,6 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
   bool pendingLoss_ = false;
   PointerSource pointerSource_ = PointerSource::Mouse;
   Vec2 pointerStick_;
-  bool peekDown_ = false;
-  double peekSince_ = 0;
   bool startApp(const ResumeState& resume);
   double lastNow_ = 0;
   void loseSession();
@@ -290,16 +284,6 @@ void DesktopFrontend::handleEvent(const SDL_Event& e) {
         inputChanged_ = userActive_ = true;
         break;
       }
-      if (k == SDLK_P && !e.key.repeat) {
-        // Held: peek while down. A short press toggles.
-        if (down) {
-          peekDown_ = true;
-          peekSince_ = SDL_GetTicks() / 1000.0;
-        } else {
-          peekDown_ = false;
-          if (SDL_GetTicks() / 1000.0 - peekSince_ < 0.35) keys_.push_back(NavKey::Peek);
-        }
-      }
       if (k == SDLK_G) keyGrab_ = down;
       if (k == SDLK_W) keyPush_ = down;
       if (k == SDLK_S) keyPull_ = down;
@@ -378,7 +362,6 @@ InputFrame DesktopFrontend::buildInput(double now, float dt) {
   in.headPositionValid = simOut_.reported.positionValid;
   in.headOrientationTracked = simOut_.reported.orientationTracked;
   in.headPositionTracked = simOut_.reported.positionTracked;
-  in.peek = peekDown_;
   in.keys = std::move(keys_);
   keys_.clear();
   in.navStick = navStick_;
