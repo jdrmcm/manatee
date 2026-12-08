@@ -55,6 +55,7 @@ add_library(matinee_media STATIC
   src/net/websocket.cpp
   src/media/model.cpp
   src/media/tracks.cpp
+  src/media/item_facts.cpp
   src/media/jellyfin_api.cpp
   src/media/cache_store.cpp
   src/media/session.cpp

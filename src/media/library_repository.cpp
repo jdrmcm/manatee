@@ -1157,6 +1157,94 @@ void LibraryRepository::setDownloadVolume(const std::string& id) {
   }
 }
 
+// ---------------------------------------------------------------- detail pages
+
+void LibraryRepository::similar(const Item& item, Callback<std::vector<Item>> cb) {
+  if (offline_ || !online_ || isRequestItem(item)) return fail(cb, "not available");
+  online_->similar(item, guard<std::vector<Item>>(cb, [this](std::vector<Item>& v) {
+    for (auto& it : v) overlay(it);
+  }));
+}
+
+void LibraryRepository::extras(const Item& item, Callback<std::vector<Item>> cb) {
+  if (offline_ || !online_ || isRequestItem(item)) return fail(cb, "not available");
+  online_->extras(item, guard<std::vector<Item>>(cb));
+}
+
+void LibraryRepository::collection(const Item& item, Callback<Row> cb) {
+  if (offline_ || !online_ || isRequestItem(item)) return fail(cb, "not available");
+  online_->collection(item, guard<Row>(cb, [this](Row& r) {
+    for (auto& it : r.items) overlay(it);
+  }));
+}
+
+void LibraryRepository::person(const Person& p, Callback<Item> cb) {
+  bool seerrPerson = p.id.rfind("tmdbp:", 0) == 0;
+  if (seerrPerson && canRequest()) return seerr_->person(p.id.substr(6), guard<Item>(cb));
+  if (!seerrPerson && !offline_ && online_) return online_->person(p, guard<Item>(cb));
+  // Offline or without Seerr: what was stored when the page was last seen,
+  // else the name and picture the cast list has.
+  Result<Item> r;
+  r.ok = true;
+  r.cached = true;
+  std::string s;
+  std::string key = seerrPerson ? "seerr/person/" + p.id.substr(6) : "person/" + p.id;
+  if (!(store_ && store_->get(key, s) && deserialize(s, r.value))) {
+    r.value.id = p.id;
+    r.value.kind = ItemKind::Person;
+    r.value.name = p.name;
+    r.value.primary = p.image;
+  }
+  std::weak_ptr<bool> alive = alive_;
+  main_->post([alive, cb, r] {
+    if (auto a = alive.lock(); a && *a) cb(r);
+  });
+}
+
+void LibraryRepository::personItems(const Item& person, Callback<std::vector<Item>> cb) {
+  if (!offline_ && online_)
+    return online_->personItems(person, guard<std::vector<Item>>(cb, [this](std::vector<Item>& v) {
+      for (auto& it : v) overlay(it);
+    }));
+  // Offline: the downloaded films and episodes they are in.
+  Result<std::vector<Item>> r;
+  r.ok = true;
+  for (auto& e : downloads_->entries()) {
+    if (isWebId(e.item.id)) continue;
+    for (auto& p : e.item.people)
+      if (p.id == person.id || p.name == person.name) {
+        Item it = e.item;
+        it.details.credit = p.type == "Actor" || p.type == "GuestStar" ? p.role : p.type;
+        it.people.clear();
+        states_->apply(it, false);
+        r.value.push_back(std::move(it));
+        break;
+      }
+  }
+  std::stable_sort(r.value.begin(), r.value.end(), [](const Item& a, const Item& b) { return a.year > b.year; });
+  std::weak_ptr<bool> alive = alive_;
+  main_->post([alive, cb, r] {
+    if (auto a = alive.lock(); a && *a) cb(r);
+  });
+}
+
+void LibraryRepository::ratings(const Item& item, Callback<Ratings> cb) {
+  if (!canRequest() || item.tmdbId.empty() || (item.kind != ItemKind::Movie && item.kind != ItemKind::Series))
+    return fail(cb, "Seerr not available");
+  seerr_->ratings(item.kind, item.tmdbId, guard<Ratings>(cb));
+}
+
+void LibraryRepository::recommended(const Item& item, Callback<std::vector<Item>> cb) {
+  if (!canRequest() || item.tmdbId.empty() || (item.kind != ItemKind::Movie && item.kind != ItemKind::Series))
+    return fail(cb, "Seerr not available");
+  seerr_->recommended(item.kind, item.tmdbId, guard<std::vector<Item>>(cb));
+}
+
+void LibraryRepository::personCredits(const Item& person, Callback<std::vector<Item>> cb) {
+  if (!canRequest() || person.tmdbId.empty()) return fail(cb, "Seerr not available");
+  seerr_->credits(person.tmdbId, guard<std::vector<Item>>(cb));
+}
+
 // ---------------------------------------------------------------- requests
 
 void LibraryRepository::setSeerr(const SeerrSession* s) {

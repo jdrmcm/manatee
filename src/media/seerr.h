@@ -107,6 +107,13 @@ class SeerrRepository {
   void item(ItemKind kind, const std::string& tmdbId, Callback<Item> cb);
   void seasons(const std::string& tmdbId, Callback<std::vector<Item>> cb);
   void episodes(const std::string& tmdbId, int season, Callback<std::vector<Item>> cb);
+  // Rotten Tomatoes and IMDb ratings of a movie or show.
+  void ratings(ItemKind kind, const std::string& tmdbId, Callback<Ratings> cb);
+  // Titles TMDB recommends after this one.
+  void recommended(ItemKind kind, const std::string& tmdbId, Callback<std::vector<Item>> cb);
+  // A person by TMDB id, and their films and shows.
+  void person(const std::string& tmdbId, Callback<Item> cb);
+  void credits(const std::string& tmdbId, Callback<std::vector<Item>> cb);
   // The user's requests, newest first, with titles and artwork.
   void requests(Callback<std::vector<Item>> cb);
   void access(Callback<RequestAccess> cb);

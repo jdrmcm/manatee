@@ -21,6 +21,14 @@ a show with two seasons of two episodes (all playing FILE), and with
 artwork, an external subtitle, and user data that playback reports and
 POST /UserItems/{id}/UserData change (logged as USERDATA lines).
 
+The library also has a richer corner for detail and person pages: the
+Lantern Keeper films (a box set, with TMDB ids the fake Seerr knows), four
+more films and two more shows to be similar to, people with photos,
+biographies and birth dates, crew, studios, tags, critic ratings, chapters
+with pictures, a local trailer and special features (all playing FILE),
+and posters, backdrops and logos drawn by ffmpeg. Embers carries the
+stream list of a 4K Dolby Vision file with Atmos sound.
+
 With --anime (and --library) it also serves an Anime library: one show of
 three episodes playing a copy of FILE remuxed with English (default),
 Japanese and Japanese commentary audio and English signs (forced,
@@ -102,7 +110,8 @@ lock = threading.Lock()
 userdata = {}  # item id -> {"Played", "PlaybackPositionTicks", "LastPlayedDate"}
 items = {}     # item id -> item (library mode)
 files = {}     # item id -> path served as the stream
-images = {}    # (id, type) -> png bytes
+images = {}    # (id, type, index) -> (bytes, content type)
+art = {}       # item id -> what its artwork looks like (detail corner)
 sockets = []   # open websockets: (lock, socket file)
 sessions = {}  # device id -> what the session list shows
 
@@ -287,6 +296,7 @@ def build_library():
                           "ParentLogoImageTag": "l1", "ParentThumbItemId": ANIME_ID, "ParentThumbImageTag": "t1",
                           "MediaSources": source(eid, clip, True)}
             files[eid] = clip
+    build_detail_corner(ticks)
     if args.seed:
         def seed(item_id, played, pos):
             userdata[item_id] = {"Played": played, "PlaybackPositionTicks": int(pos * 1e7),
@@ -295,6 +305,302 @@ def build_library():
         if args.anime:
             seed("00000000000000000000000000a00101", True, 0)
             seed("00000000000000000000000000a00102", False, 30)
+
+
+# ---------------------------------------------------------------- detail corner
+# People, the Lantern Keeper box set, similar films and shows, extras and
+# chapters. Person ids end in a01..a12; TMDB ids match tools/fake_seerr.py
+# (700000 + the index in its PEOPLE list).
+
+PEOPLE = [
+    # name, seerr index, born, place, died, biography
+    ("Pat Example", 0, "1985-04-02", "Leeds, England", None,
+     "Pat Example started out reading the weather on local radio and has played the lead in every test clip "
+     "since 2019."),
+    ("Ana Ruiz", 4, "1974-05-12", "Valencia, Spain", None,
+     "Ana Ruiz grew up above her family's bakery in Valencia and began acting in street theatre at sixteen. "
+     "A decade on the Madrid stage led to her first film, Harbor Glass, which won her the Goya for best new "
+     "actress. She has since worked in four languages, and is known for long takes, few words and parts "
+     "written for her by Kit Moreau, with whom she has made five films."),
+    ("Robin Vale", 1, "1988-11-02", "Whitby, England", None,
+     "Robin Vale trained at the Bristol Old Vic and spent six years in repertory theatre before television. "
+     "He divides his time between the sea and the stage, and still teaches a summer class in his home town."),
+    ("Sam Okafor", 2, "1981-02-19", "Lagos, Nigeria", None,
+     "Sam Okafor moved to London at twelve, studied law, and left a career at the bar for the Royal Court. "
+     "He is a founding member of the Harbour Players and writes plays under another name."),
+    ("Lee Marsh", 3, "1950-07-30", "Halifax, Nova Scotia, Canada", "2023-01-14",
+     "Lee Marsh worked as a fisherman and ferry mate before a director heard him tell a story in a bar and "
+     "cast him on the spot. Over forty years he played sailors, judges and grandfathers in more than sixty "
+     "films. He died at home in Halifax, weeks after finishing his last part."),
+    ("Ivy Chen", 10, "1993-09-08", "Taipei, Taiwan", None,
+     "Ivy Chen was a competitive swimmer before an injury turned her to acting. She speaks Mandarin, "
+     "English and French, and does her own stunts on water."),
+    ("Tom Brandt", 11, "1966-03-21", "Hamburg, Germany", None,
+     "Tom Brandt has played more ship's captains than anyone else working today, by his own count."),
+    ("Mika Sato", 7, "1990-01-25", "Sapporo, Japan", None,
+     "Mika Sato began in voice work for animation and moved to live action with Quiet Engines."),
+    ("Kit Moreau", 5, "1979-12-01", "Lyon, France", None,
+     "Kit Moreau shot music videos in Lyon before writing and directing her first feature, Harbor Glass. "
+     "Her films are set by the sea, cast largely from the same company of actors, and lit by practical "
+     "light only: lamps, fires and the moon."),
+    ("Jo Lindqvist", 6, "1984-06-17", "Gothenburg, Sweden", None,
+     "Jo Lindqvist wrote radio plays and two novels before screenwriting. She has co-written every Lantern "
+     "Keeper film."),
+    ("Noor Haddad", 9, "1972-04-04", "Beirut, Lebanon", None,
+     "Noor Haddad runs North Pier Pictures, which she founded in 2008 to make films outside the big cities."),
+    ("Dev Anand", 8, "1969-08-15", "Pune, India", None,
+     "Dev Anand produced documentaries for twenty years before his first feature."),
+]
+
+
+def person_id(name):
+    for n, p in enumerate(PEOPLE):
+        if p[0] == name:
+            return "00000000000000000000000000000a%02d" % (n + 1)
+    raise KeyError(name)
+
+
+def credit(name, kind, role=""):
+    pid = person_id(name)
+    return {"Id": pid, "Name": name, "Role": role, "Type": kind, "PrimaryImageTag": "pp" + pid[-2:]}
+
+
+def person_item(n, p):
+    name, idx, born, place, died, bio = p
+    pid = "00000000000000000000000000000a%02d" % (n + 1)
+    it = {"Id": pid, "Type": "Person", "Name": name, "Overview": bio, "PremiereDate": born + "T00:00:00.0000000Z",
+          "ProductionLocations": [place], "ImageTags": {"Primary": "pp" + pid[-2:]},
+          "ProviderIds": {"Tmdb": str(700000 + idx), "Imdb": "nm%07d" % (700000 + idx)}}
+    if died:
+        it["EndDate"] = died + "T00:00:00.0000000Z"
+    return it
+
+
+LANTERN = ["000000000000000000000000000c0001", "000000000000000000000000000c0002", "000000000000000000000000000c0003"]
+EMBERS = LANTERN[1]
+BOXSET_ID = "0000000000000000000000000000b0c5"
+BOXSET = {"Id": BOXSET_ID, "Type": "BoxSet", "Name": "The Lantern Keeper Collection",
+          "ProviderIds": {"Tmdb": "990001"}, "ImageTags": {"Primary": "bx"}}
+EXTRAS = {}  # item id -> (trailers, special features)
+NIGHT_FERRY = "00000000000000000000000000005e0c"
+GLASSHOUSE = "00000000000000000000000000005e0d"
+
+LANTERN_CAST = [("Ana Ruiz", "Mara Quill"), ("Robin Vale", "Tobias Wren"), ("Sam Okafor", "Harbourmaster Eze"),
+                ("Ivy Chen", "Lin"), ("Tom Brandt", "Captain Haldor"), ("Lee Marsh", "Old Quill"),
+                ("Mika Sato", "Ferry Pilot")]
+LANTERN_CREW = [("Kit Moreau", "Director"), ("Jo Lindqvist", "Writer"), ("Kit Moreau", "Writer"),
+                ("Noor Haddad", "Producer"), ("Dev Anand", "Producer")]
+
+
+def ffmpeg_image(src, vf=None, alpha=False):
+    cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", src]
+    if vf:
+        cmd += ["-vf", vf]
+    cmd += ["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png" if alpha else "mjpeg", "-q:v", "3", "-"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = b""
+    return (out, "image/png" if alpha else "image/jpeg") if out else None
+
+
+def drawn_art(item_id, kind, index):
+    """Posters, backdrops, logos and chapter pictures for the detail corner,
+    drawn by ffmpeg. None when the item has no such look (or ffmpeg fails)."""
+    a = art.get(item_id)
+    if not a:
+        return None
+    c = a["colors"]
+    if kind == "Backdrop":
+        return ffmpeg_image("gradients=s=1280x720:c0=%s:c1=%s:c2=%s:c3=0x07090c:nb_colors=4:x0=980:y0=220:"
+                            "x1=80:y1=700:type=radial:seed=%d" % (c[0], c[1], c[2], a["seed"]),
+                            "noise=alls=5:allf=t,gblur=sigma=2")
+    if kind in ("Primary", "Thumb"):
+        wide = kind == "Thumb" or a.get("wide")
+        w, h = (640, 360) if wide else (400, 600)
+        text = a["title"].upper().replace("'", "").replace(":", "")
+        size = 54 if len(text) < 12 else 40 if len(text) < 18 else 32
+        return ffmpeg_image("gradients=s=%dx%d:c0=%s:c1=%s:c2=%s:nb_colors=3:x0=%d:y0=0:x1=%d:y1=%d:seed=%d"
+                            % (w, h, c[2], c[1], c[0], w // 3, w, h, a["seed"]),
+                            "drawtext=text='%s':fontcolor=0xF6EEDC:fontsize=%d:x=(w-text_w)/2:y=h-%d:font=serif"
+                            % (text, size, 90 if wide else 120))
+    if kind == "Logo" and a.get("logo"):
+        top, bottom = a["logo"]
+        vf = ("drawtext=text='%s':fontcolor=0xF3E6C8:fontsize=74:x=(w-text_w)/2:y=24:font=serif" % top)
+        if bottom:
+            vf += ",drawtext=text='%s':fontcolor=0xE8A25A:fontsize=96:x=(w-text_w)/2:y=118:font=serif" % bottom
+        return ffmpeg_image("color=c=black@0.0:s=900x240,format=rgba", vf, alpha=True)
+    if kind == "Chapter":
+        hues = ["0x1d3557", "0x6d2e46", "0x264653", "0x7f5539", "0x3d405b", "0x2a9d8f", "0x9c6644", "0x14213d"]
+        return ffmpeg_image("gradients=s=480x270:c0=%s:c1=%s:nb_colors=2:x0=0:y0=0:x1=480:y1=270:seed=%d"
+                            % (hues[index % len(hues)], c[2], index), "noise=alls=4:allf=t")
+    return None
+
+
+def film(fid, name, year, tmdb, genres, minutes, rating, critic, community, overview, cast, crew, colors,
+         seed, logo=None, tagline=None, studios=(), tags=(), collection=None, source_list=None):
+    it = {"Id": fid, "Type": "Movie", "Name": name, "ProductionYear": year,
+          "PremiereDate": "%d-03-05T00:00:00.0000000Z" % year, "RunTimeTicks": minutes * 60 * 10**7,
+          "Overview": overview, "Genres": genres, "OfficialRating": rating, "CommunityRating": community,
+          "CriticRating": critic, "ProviderIds": {"Tmdb": str(tmdb), "Imdb": "tt%07d" % tmdb},
+          "Studios": [{"Name": n, "Id": "st%d" % i} for i, n in enumerate(studios)], "Tags": list(tags),
+          "People": [credit(n, "Actor", r) for n, r in cast] + [credit(n, k) for n, k in crew],
+          "ImageTags": {"Primary": "p" + fid[-2:], "Thumb": "t" + fid[-2:]}, "BackdropImageTags": ["b" + fid[-2:]],
+          "LocalTrailerCount": 0, "SpecialFeatureCount": 0,
+          "MediaSources": source_list or source(fid, args.media, True)}
+    if logo:
+        it["ImageTags"]["Logo"] = "l" + fid[-2:]
+    if tagline:
+        it["Taglines"] = [tagline]
+    if collection:
+        it["ProviderIds"]["TmdbCollection"] = collection
+    items[fid] = it
+    files[fid] = args.media
+    art[fid] = {"colors": colors, "seed": seed, "title": name, "logo": logo}
+    return it
+
+
+def embers_streams():
+    """A 4K Dolby Vision file with Atmos, as Jellyfin would list it. The
+    stream plays FILE all the same."""
+    return [{"Id": EMBERS, "Container": "mkv", "Size": 61 * 2**30, "SupportsDirectPlay": True, "MediaStreams": [
+        {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 1608, "BitDepth": 10,
+         "VideoRange": "HDR", "VideoRangeType": "DOVIWithHDR10", "IsDefault": True},
+        {"Index": 1, "Type": "Audio", "Codec": "truehd", "Profile": "Dolby TrueHD + Dolby Atmos", "Channels": 8,
+         "ChannelLayout": "7.1", "Language": "eng", "Title": "English Atmos", "IsDefault": True},
+        {"Index": 2, "Type": "Audio", "Codec": "ac3", "Channels": 6, "ChannelLayout": "5.1", "Language": "fre",
+         "Title": "French"},
+        {"Index": 3, "Type": "Audio", "Codec": "ac3", "Channels": 6, "ChannelLayout": "5.1", "Language": "spa",
+         "Title": "Spanish"},
+        {"Index": 4, "Type": "Audio", "Codec": "aac", "Channels": 2, "Language": "eng", "Title": "Commentary"},
+        {"Index": 5, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "Title": "English SDH"},
+        {"Index": 6, "Type": "Subtitle", "Codec": "subrip", "Language": "fre", "Title": "French"},
+        {"Index": 7, "Type": "Subtitle", "Codec": "subrip", "Language": "spa", "Title": "Spanish"},
+        {"Index": 8, "Type": "Subtitle", "Codec": "subrip", "Language": "ger", "Title": "German"},
+        {"Index": 9, "Type": "Subtitle", "Codec": "subrip", "Language": "jpn", "Title": "Japanese"}]}]
+
+
+def extra(eid, name, kind, ticks, colors, n):
+    items[eid] = {"Id": eid, "Type": "Trailer" if kind == "Trailer" else "Video", "Name": name, "ExtraType": kind,
+                  "RunTimeTicks": ticks, "ImageTags": {"Primary": "x%d" % n}, "MediaSources": source(eid, args.media)}
+    files[eid] = args.media
+    art[eid] = {"colors": colors, "seed": 40 + n, "title": name, "wide": True}
+    return eid
+
+
+def build_detail_corner(ticks):
+    for n, p in enumerate(PEOPLE):
+        it = person_item(n, p)
+        items[it["Id"]] = it
+    warm = ("0x0d1b2a", "0x1f3b57", "0xe8a25a")
+    film(LANTERN[0], "The Lantern Keeper", 2019, 930001, ["Drama", "Mystery"], 118, "PG-13", 88, 7.6,
+         "On an island cut off by winter storms, a young keeper takes over the lighthouse her grandfather ran "
+         "for fifty years, and finds his log full of ships that never came in.",
+         LANTERN_CAST[:5] + [LANTERN_CAST[5]], LANTERN_CREW, ("0x101820", "0x264653", "0xd9a05b"), 1,
+         logo=("THE LANTERN KEEPER", ""), tagline="Someone has to keep the light.",
+         studios=("North Pier Pictures", "Lamp House"), tags=("lighthouse", "island", "storm"), collection="990001")
+    film(EMBERS, "The Lantern Keeper: Embers", 2021, 930002, ["Drama", "Adventure", "Mystery"], 132, "PG-13", 91,
+         7.8, "Two years after the night of the storm bell, Mara Quill has kept the light alone. When a ferry goes "
+         "missing in clear weather and the old log starts filling itself in, she must cross to the mainland, face "
+         "the harbourmaster who wants the lighthouse shut, and learn what her grandfather was really keeping.",
+         LANTERN_CAST, LANTERN_CREW, warm, 2, logo=("THE LANTERN KEEPER", "EMBERS"),
+         tagline="The light never goes out.", studios=("North Pier Pictures", "Lamp House", "Kestrel Films"),
+         tags=("lighthouse", "sequel", "ferry", "storm", "family secret"), collection="990001",
+         source_list=embers_streams())
+    film(LANTERN[2], "The Lantern Keeper: Dawn", 2024, 930003, ["Drama", "Adventure"], 125, "PG-13", 84, 7.4,
+         "The last crossing of the season, the last keeper on the island, and the first dawn without the light.",
+         LANTERN_CAST[:4] + [("Tom Brandt", "Admiral Haldor")], LANTERN_CREW, ("0x1b1b2f", "0x3d405b", "0xf2cc8f"), 3,
+         logo=("THE LANTERN KEEPER", "DAWN"), studios=("North Pier Pictures",), collection="990001")
+    film("000000000000000000000000000c0004", "Harbor Glass", 2012, 930004, ["Drama", "Romance"], 104, "R", 79, 7.1,
+         "A glassblower and a ferry captain share one summer in a harbour town that is about to be flooded.",
+         [("Ana Ruiz", "Inés"), ("Sam Okafor", "Captain Ade")], [("Kit Moreau", "Director"), ("Kit Moreau", "Writer")],
+         ("0x0b2027", "0x40798c", "0x70a9a1"), 4, studios=("North Pier Pictures",))
+    film("000000000000000000000000000c0005", "Quiet Engines", 2017, 930005, ["Science Fiction", "Mystery"], 111,
+         "PG-13", 72, 6.9, "An engineer on a cargo ship hears the engines stop, though the ship keeps moving.",
+         [("Mika Sato", "Aiko"), ("Robin Vale", "Chief Engineer"), ("Lee Marsh", "The Captain")],
+         [("Dev Anand", "Producer")], ("0x111111", "0x2b2d42", "0x8d99ae"), 5)
+    film("000000000000000000000000000c0006", "Saltwater Hymn", 2015, 930006, ["Drama", "Music"], 98, "PG", 81, 7.3,
+         "A church choir in a fishing village sings for the boats that are late, and one night a boat sings back.",
+         [("Ana Ruiz", "Sister Clara"), ("Lee Marsh", "Father Ronan")], [("Kit Moreau", "Director")],
+         ("0x1d2d44", "0x3e5c76", "0xf0ebd8"), 6)
+    film("000000000000000000000000000c0007", "Field of Kites", 2022, 930007, ["Adventure", "Family"], 95, "PG", 93,
+         7.9, "Two sisters fly kites on the cliffs every day for a year, waiting for their father's ship.",
+         [("Ivy Chen", "June"), ("Tom Brandt", "Father")], [("Jo Lindqvist", "Writer")],
+         ("0x283618", "0x606c38", "0xdda15e"), 7)
+    # Embers: a trailer, two special features, chapters, a resume point.
+    e = items[EMBERS]
+    e["LocalTrailerCount"], e["SpecialFeatureCount"] = 1, 2
+    EXTRAS[EMBERS] = ([extra("000000000000000000000000000c1001", "Official Trailer", "Trailer", ticks, warm, 1)],
+                      [extra("000000000000000000000000000c1002", "Lighting the Lantern", "BehindTheScenes", ticks,
+                             ("0x22223b", "0x4a4e69", "0xc9ada7"), 2),
+                       extra("000000000000000000000000000c1003", "The Lost Ferry Scene", "DeletedScene", ticks,
+                             ("0x2b2118", "0x6f4e37", "0xe0a458"), 3)])
+    names = ["Opening", "The Harbour at Night", "Mara Returns", "The Storm Bell", "Below the Light",
+             "The Keeper's Log", "Embers", "Dawn Crossing", "End Credits"]
+    e["Chapters"] = [{"StartPositionTicks": int(i * 14.5 * 60 * 10**7), "Name": nm, "ImageTag": "ch%d" % i}
+                     for i, nm in enumerate(names)]
+    # More shows to be similar to Test Show.
+    for sid, name, year, status, cast, colors, seed in (
+            (NIGHT_FERRY, "Night Ferry", 2021, "Ended", [("Robin Vale", "Ferryman"), ("Ivy Chen", "Detective Lin")],
+             ("0x0d1321", "0x1d2d44", "0x748cab"), 8),
+            (GLASSHOUSE, "Glasshouse", 2025, "Continuing", [("Ana Ruiz", "Dr. Vera Sol"), ("Sam Okafor", "Bram")],
+             ("0x081c15", "0x2d6a4f", "0x95d5b2"), 9)):
+        season = sid[:-4] + "52" + sid[-2:]
+        items[sid] = {"Id": sid, "Type": "Series", "Name": name, "ProductionYear": year, "Status": status,
+                      "Overview": "A show to be like another.", "Genres": ["Drama"], "ChildCount": 1,
+                      "RecursiveItemCount": 1, "OfficialRating": "TV-14", "CommunityRating": 7.4,
+                      "People": [credit(n, "Actor", r) for n, r in cast],
+                      "ImageTags": {"Primary": "p" + sid[-2:], "Thumb": "t" + sid[-2:]},
+                      "BackdropImageTags": ["b" + sid[-2:]]}
+        art[sid] = {"colors": colors, "seed": seed, "title": name}
+        items[season] = {"Id": season, "Type": "Season", "Name": "Season 1", "IndexNumber": 1, "SeriesId": sid,
+                         "SeriesName": name, "ChildCount": 1, "ImageTags": {"Primary": "p" + sid[-2:]}}
+        eid = sid[:-4] + "e1" + sid[-2:]
+        items[eid] = {"Id": eid, "Type": "Episode", "Name": "Pilot", "IndexNumber": 1, "ParentIndexNumber": 1,
+                      "SeriesId": sid, "SeriesName": name, "SeasonId": season, "SeasonName": "Season 1",
+                      "RunTimeTicks": ticks, "Overview": "The first one.", "ImageTags": {"Primary": "e" + sid[-2:]},
+                      "PremiereDate": "%d-01-10T00:00:00.0000000Z" % year, "MediaSources": source(eid, args.media)}
+        files[eid] = args.media
+        art[eid] = {"colors": colors, "seed": seed + 20, "title": "Pilot", "wide": True}
+    # Test Show: a network, cast and crew, chapters on its episodes.
+    show = items[SHOW_ID]
+    show.update({"Studios": [{"Name": "Fake Network", "Id": "fn"}], "RecursiveItemCount": 4, "OfficialRating": "TV-14",
+                 "CommunityRating": 8.1, "CriticRating": 94, "Genres": ["Comedy", "Drama"],
+                 "Tags": ["seaside", "family", "workplace"],
+                 "Overview": "A ferry crew, a harbour cafe and the town between them, made entirely of the test "
+                             "clip. Everyone knows everyone, and nobody leaves on time.",
+                 "ProviderIds": {"Tmdb": "900002", "Tvdb": "800002", "Imdb": "tt0900002"},
+                 "People": [credit("Pat Example", "Actor", "Captain Example"), credit("Robin Vale", "Actor", "Gus"),
+                            credit("Ivy Chen", "Actor", "Wen"), credit("Sam Okafor", "Actor", "Mr. Adeyemi"),
+                            credit("Jo Lindqvist", "Writer"), credit("Kit Moreau", "Director")]})
+    duration = ticks / 10**7
+    for i in items.values():
+        if i["Type"] == "Episode" and i.get("SeriesId") == SHOW_ID:
+            i["People"] = [credit("Pat Example", "Actor", "Captain Example"), credit("Robin Vale", "Actor", "Gus"),
+                           credit("Lee Marsh", "GuestStar", "The Inspector"), credit("Kit Moreau", "Director"),
+                           credit("Jo Lindqvist", "Writer")]
+            i["Chapters"] = [{"StartPositionTicks": int(duration * k / 4 * 10**7), "Name": nm, "ImageTag": "ec%d" % k}
+                             for k, nm in enumerate(["Cold Open", "Titles", "The Plan", "Credits"])]
+            art[i["Id"]] = {"colors": ("0x14213d", "0x264653", "0x2a9d8f"), "seed": 30 + i["IndexNumber"],
+                            "title": i["Name"], "wide": True}
+    if args.seed:
+        userdata[EMBERS] = {"Played": False, "PlaybackPositionTicks": 52 * 60 * 10**7, "LastPlayedDate": now_iso()}
+
+
+def similar_to(item):
+    """Items of the same type sharing a genre, most shared first."""
+    kind = item["Type"]
+    genres = set(item.get("Genres", []))
+    pool = [i for i in items.values() if i["Type"] == kind and i["Id"] not in (item["Id"], MOVIE_ID, BIG_ID)
+            and i["Id"] not in (ANIME_ID,)]
+    pool.sort(key=lambda i: (-len(genres & set(i.get("Genres", []))), -i.get("ProductionYear", 0)))
+    return pool[:12]
+
+
+def with_person(person_id_):
+    hits = [i for i in items.values() if i["Type"] in ("Movie", "Series")
+            and any(p["Id"] == person_id_ for p in i.get("People", []))]
+    return sorted(hits, key=lambda i: -i.get("ProductionYear", 0))
 
 
 def with_user(item):
@@ -512,6 +818,24 @@ class Handler(BaseHTTPRequestHandler):
             it = items[m.group(1)]
             chain = [items[it["SeriesId"]]] if it.get("SeriesId") in items else []
             return self.reply(200, chain + [library_of(it), {"Id": "root", "Type": "UserRootFolder"}])
+        m = re.match(r"/Items/(\w+)/Similar$", path)
+        if m and m.group(1) in items:
+            return self.reply(200, listing(similar_to(items[m.group(1)])))
+        m = re.match(r"/Items/(\w+)/(LocalTrailers|SpecialFeatures)$", path)
+        if m:
+            trailers, features = EXTRAS.get(m.group(1), ([], []))
+            ids = trailers if m.group(2) == "LocalTrailers" else features
+            return self.reply(200, [with_user(items[i]) for i in ids])
+        if path == "/Persons":
+            term = urllib.parse.unquote(q.get("searchTerm", "")).lower()
+            return self.reply(200, listing([i for i in items.values() if i["Type"] == "Person"
+                                            and term in i["Name"].lower()]))
+        if path == "/Items" and q.get("includeItemTypes") == "BoxSet":
+            return self.reply(200, listing([BOXSET]))
+        if path == "/Items" and q.get("parentId") == BOXSET_ID:
+            return self.reply(200, listing(sorted([items[i] for i in LANTERN], key=lambda i: i["ProductionYear"])))
+        if path == "/Items" and "personIds" in q:
+            return self.reply(200, listing(with_person(q["personIds"])))
         if path == "/Items":
             if "searchTerm" in q:
                 term = urllib.parse.unquote(q["searchTerm"]).lower()
@@ -529,24 +853,28 @@ class Handler(BaseHTTPRequestHandler):
                     i["MediaStreams"] = i["MediaSources"][0]["MediaStreams"]
                 return self.reply(200, out)
             if q.get("parentId") == SHOWS["Id"]:
-                return self.reply(200, listing([items[SHOW_ID]]))
+                return self.reply(200, listing([i for i in items.values() if i["Type"] == "Series"
+                                                and i["Id"] != ANIME_ID]))
             if q.get("parentId") == ANIME["Id"]:
                 return self.reply(200, listing([items[ANIME_ID]]))
             return self.reply(200, listing([i for i in items.values() if i["Type"] == "Movie"]))
         m = re.match(r"/Items/(\w+)$", path)
         if m and m.group(1) in items:
             return self.reply(200, with_user(items[m.group(1)]))
-        m = re.match(r"/Items/(\w+)/Images/(\w+)/\d+", path)
+        m = re.match(r"/Items/(\w+)/Images/(\w+)/(\d+)", path)
         if m:
-            kind = m.group(2)
-            size = {"Primary": (300, 450), "Backdrop": (640, 360), "Thumb": (480, 270), "Logo": (400, 120)}
+            kind, index = m.group(2), int(m.group(3))
+            size = {"Primary": (300, 450), "Backdrop": (640, 360), "Thumb": (480, 270), "Logo": (400, 120),
+                    "Chapter": (480, 270)}
             w, h = size.get(kind, (300, 300))
-            key = (m.group(1), kind)
+            key = (m.group(1), kind, index)
             if key not in images:
-                seed = int(m.group(1)[-4:], 16)
+                images[key] = drawn_art(m.group(1), kind, index)
+            if not images[key]:
+                seed = int(m.group(1)[-4:], 16) + index * 7919
                 top = ((seed * 37) % 200 + 30, (seed * 61) % 160 + 40, (seed * 17) % 200 + 40)
-                images[key] = png(w, h, top, (12, 14, 20))
-            return self.reply(200, raw=images[key], ctype="image/png")
+                images[key] = (png(w, h, top, (12, 14, 20)), "image/png")
+            return self.reply(200, raw=images[key][0], ctype=images[key][1])
         m = re.match(r"/Shows/(\w+)/Seasons", path)
         if m:
             return self.reply(200, listing([i for i in items.values()

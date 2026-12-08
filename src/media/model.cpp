@@ -13,11 +13,19 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ImageRef, itemId, kind, tag, ind
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(UserState, played, position, playedPercent, unplayedCount, favorite)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Person, id, name, role, type, image)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaStream, index, type, codec, language, title, videoRange,
-                                                external, isDefault, forced, width, height, channels, bitDepth)
+                                                external, isDefault, forced, width, height, channels, bitDepth,
+                                                videoRangeType, profile, channelLayout)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaSource, id, container, size, bitrate, directPlay, streams)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrickplayInfo, mediaSourceId, width, height, tileColumns, tileRows,
                                                 count, interval)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SeasonState, number, name, episodes, status)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Chapter, start, name, image)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ReleaseDate, kind, date)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Details, studios, tags, chapters, imdbId, collectionTmdbId, birthPlace,
+                                                department, episodeCount, trailerCount, extraCount, extraType, credit,
+                                                budget, revenue, originalLanguage, releases, nextAirDate, nextSeason,
+                                                nextEpisode)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Ratings, critics, audience, criticsFresh, audienceUpright, imdb)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RequestInfo, status, progress, libraryId, seasons, requested, stale)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Item, id, kind, name, overview, tagline, officialRating,
                                                 communityRating, criticRating, year, premiereDate, endDate, status,
@@ -25,7 +33,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Item, id, kind, name, overview, 
                                                 index, parentIndex, primary, backdrop, thumb, logo, seriesPrimary,
                                                 primaryAspect, user, childCount, collectionType, sources, trickplay,
                                                 tmdbId, tvdbId, request, originalTitle, libraryId, webUrl,
-                                                channel, channelId, channelThumb, views, published)
+                                                channel, channelId, channelThumb, views, published, details)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Row, id, title, kind, libraryId, items)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Home, featured, rows, libraries)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ItemPage, items, start, total)
@@ -138,6 +146,8 @@ std::string serialize(const std::vector<Item>& v) { return ser(v); }
 std::string serialize(const std::vector<std::string>& v) { return ser(v); }
 std::string serialize(const std::vector<Row>& v) { return ser(v); }
 std::string serialize(const LibraryLanguages& v) { return ser(v); }
+std::string serialize(const Row& v) { return ser(v); }
+std::string serialize(const Ratings& v) { return ser(v); }
 bool deserialize(const std::string& s, Home& v) { return deser(s, v); }
 bool deserialize(const std::string& s, Item& v) { return deser(s, v); }
 bool deserialize(const std::string& s, ItemPage& v) { return deser(s, v); }
@@ -145,5 +155,7 @@ bool deserialize(const std::string& s, std::vector<Item>& v) { return deser(s, v
 bool deserialize(const std::string& s, std::vector<std::string>& v) { return deser(s, v); }
 bool deserialize(const std::string& s, std::vector<Row>& v) { return deser(s, v); }
 bool deserialize(const std::string& s, LibraryLanguages& v) { return deser(s, v); }
+bool deserialize(const std::string& s, Row& v) { return deser(s, v); }
+bool deserialize(const std::string& s, Ratings& v) { return deser(s, v); }
 
 }  // namespace mt::media

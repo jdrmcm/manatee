@@ -12,8 +12,9 @@ namespace mt::media {
 
 // Video: a web video (YouTube, a page yt-dlp reads, a media file address).
 // Channel: a YouTube channel.
-enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video, Channel, Playlist };
-enum class ImageKind { Primary, Backdrop, Thumb, Logo };
+// Person: someone in the cast or crew (their own page).
+enum class ItemKind { Other, Movie, Series, Season, Episode, Library, Video, Channel, Playlist, Person };
+enum class ImageKind { Primary, Backdrop, Thumb, Logo, Chapter };
 
 // An image in repository terms. The repository turns it into something
 // the image loader can fetch.
@@ -21,7 +22,7 @@ struct ImageRef {
   std::string itemId;
   ImageKind kind = ImageKind::Primary;
   std::string tag;  // changes when the artwork changes
-  int index = 0;    // backdrop number
+  int index = 0;    // backdrop or chapter number
   bool valid() const { return !itemId.empty() && !tag.empty(); }
 };
 
@@ -43,6 +44,10 @@ struct MediaStream {
   int index = -1;
   std::string type;  // Video, Audio, Subtitle
   std::string codec, language, title, videoRange;
+  // Video: "HDR10", "HDR10Plus", "DOVI", "DOVIWithHDR10", "HLG", "SDR".
+  // Audio: the codec's profile ("Dolby TrueHD + Dolby Atmos", "DTS-HD MA")
+  // and the layout ("5.1", "7.1").
+  std::string videoRangeType, profile, channelLayout;
   bool external = false, isDefault = false, forced = false;
   int width = 0, height = 0, channels = 0;
   int bitDepth = 0;  // video: bits per sample, 0 unknown
@@ -89,6 +94,51 @@ struct RequestInfo {
   bool stale = false;                // kept from an earlier answer; the service did not answer now
 };
 
+// A chapter of a film or episode, with its picture when the server made
+// one.
+struct Chapter {
+  double start = 0;  // seconds
+  std::string name;
+  ImageRef image;
+};
+
+// A release of a film ("Theatrical", "Digital", "Physical") and its date.
+struct ReleaseDate {
+  std::string kind, date;  // ISO date
+};
+
+// What a detail or person page shows beyond the basics. Lists leave it
+// empty.
+struct Details {
+  std::vector<std::string> studios;  // shows: the network first
+  std::vector<std::string> tags;
+  std::vector<Chapter> chapters;
+  std::string imdbId;
+  std::string collectionTmdbId;  // the TMDB collection (box set) a film is in
+  std::string birthPlace;        // people
+  std::string department;        // people: "Acting", "Directing"
+  int episodeCount = 0;          // shows
+  int trailerCount = -1, extraCount = -1;  // local trailers and special features, -1 unknown
+  std::string extraType;         // an extra: "Trailer", "BehindTheScenes", ...
+  std::string credit;            // on a person's page: their part in this title
+  // From the request service.
+  int64_t budget = 0, revenue = 0;  // US dollars
+  std::string originalLanguage;     // ISO 639-1
+  std::vector<ReleaseDate> releases;
+  std::string nextAirDate;          // shows: the next episode's air date
+  int nextSeason = -1, nextEpisode = -1;
+};
+
+// Ratings from the request service (Rotten Tomatoes and IMDb, through
+// Seerr). -1 or 0 where it has none.
+struct Ratings {
+  int critics = -1, audience = -1;  // Rotten Tomatoes, percent
+  bool criticsFresh = true;         // "Fresh" or "Certified Fresh", not "Rotten"
+  bool audienceUpright = true;      // "Upright", not "Spilled"
+  double imdb = 0;                  // out of 10
+  bool any() const { return critics >= 0 || audience >= 0 || imdb > 0; }
+};
+
 struct Item {
   std::string id;
   ItemKind kind = ItemKind::Other;
@@ -126,6 +176,7 @@ struct Item {
   // Play this media source instead of the first (a remote control asked
   // for it). Not stored.
   std::string playSourceId;
+  Details details;
 };
 
 // Titles from the request service that are not in the library have ids
@@ -331,6 +382,8 @@ std::string serialize(const std::vector<Item>& v);
 std::string serialize(const std::vector<std::string>& v);
 std::string serialize(const std::vector<Row>& v);
 std::string serialize(const LibraryLanguages& v);
+std::string serialize(const Row& v);
+std::string serialize(const Ratings& v);
 bool deserialize(const std::string& s, Home& v);
 bool deserialize(const std::string& s, Item& v);
 bool deserialize(const std::string& s, ItemPage& v);
@@ -338,5 +391,7 @@ bool deserialize(const std::string& s, std::vector<Item>& v);
 bool deserialize(const std::string& s, std::vector<std::string>& v);
 bool deserialize(const std::string& s, std::vector<Row>& v);
 bool deserialize(const std::string& s, LibraryLanguages& v);
+bool deserialize(const std::string& s, Row& v);
+bool deserialize(const std::string& s, Ratings& v);
 
 }  // namespace mt::media

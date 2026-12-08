@@ -33,6 +33,7 @@ const char* imageTypeName(ImageKind k) {
     case ImageKind::Backdrop: return "Backdrop";
     case ImageKind::Thumb: return "Thumb";
     case ImageKind::Logo: return "Logo";
+    case ImageKind::Chapter: return "Chapter";
   }
   return "Primary";
 }
@@ -148,6 +149,28 @@ void JellyfinRepository::cachedGet(const std::string& key, const std::string& pa
       deliver<T>(cb, {std::move(v), true, false, true, {}});
     } else {
       deliver<T>(cb, {T{}, false, hadCache, true, res.error.empty() ? "server error" : res.error});
+    }
+  });
+}
+
+template <class T>
+void JellyfinRepository::cachedFetch(const std::string& key, std::function<bool(T&)> fetch, Callback<T> cb) {
+  pool_.post([this, key, fetch, cb] {
+    bool hadCache = false;
+    if (store_) {
+      std::string s;
+      T v;
+      if (store_->get(key, s) && deserialize(s, v)) {
+        hadCache = true;
+        deliver<T>(cb, {std::move(v), true, true, false, {}});
+      }
+    }
+    T v;
+    if (fetch(v)) {
+      if (store_) store_->put(key, serialize(v));
+      deliver<T>(cb, {std::move(v), true, false, true, {}});
+    } else {
+      deliver<T>(cb, {T{}, false, hadCache, true, reachable_ ? "server error" : "unreachable"});
     }
   });
 }
@@ -383,6 +406,86 @@ void JellyfinRepository::languages(const std::string& libraryId, Callback<Librar
         return true;
       },
       cb);
+}
+
+void JellyfinRepository::similar(const Item& item, Callback<std::vector<Item>> cb) {
+  cachedGet<std::vector<Item>>("similar/" + item.id, jf::similarPath(item.id, session_.userId), parseItemList, cb);
+}
+
+void JellyfinRepository::extras(const Item& item, Callback<std::vector<Item>> cb) {
+  std::string id = item.id;
+  // The counts come with the item; skip a request they say is empty.
+  bool trailers = item.details.trailerCount != 0, features = item.details.extraCount != 0;
+  cachedFetch<std::vector<Item>>("extras/" + id, [this, id, trailers, features](std::vector<Item>& out) {
+    out.clear();
+    for (bool t : {true, false}) {
+      if (t ? !trailers : !features) continue;
+      net::Response r = get(jf::extrasPath(id, session_.userId, t));
+      std::vector<Item> part;
+      if (!r.ok() || !parseItemList(r.body, part)) return false;
+      for (Item& x : part) {
+        if (t && x.details.extraType.empty()) x.details.extraType = "Trailer";
+        out.push_back(std::move(x));
+      }
+    }
+    return true;
+  }, cb);
+}
+
+void JellyfinRepository::collection(const Item& item, Callback<Row> cb) {
+  std::string tmdb = item.details.collectionTmdbId;
+  if (tmdb.empty()) {
+    deliver<Row>(cb, {Row{}, false, false, true, "in no collection"});
+    return;
+  }
+  cachedFetch<Row>("collection/" + tmdb, [this, tmdb](Row& out) {
+    net::Response r = get(jf::boxSetsPath(session_.userId));
+    json sets = parseJson(r.body);
+    if (!r.ok() || sets.is_discarded()) return false;
+    Item box = jf::findBoxSet(sets, tmdb);
+    out = {};
+    if (box.id.empty()) return true;  // no box set for it: an empty row
+    net::Response items = get(jf::boxSetItemsPath(box.id, session_.userId));
+    if (!items.ok() || !parseItemList(items.body, out.items)) return false;
+    out.id = box.id;
+    out.title = box.name;
+    return true;
+  }, cb);
+}
+
+void JellyfinRepository::person(const Person& p, Callback<Item> cb) {
+  cachedGet<Item>(
+      "person/" + p.id, "/Items/" + p.id + "?userId=" + session_.userId + "&fields=Overview,ProviderIds,ProductionLocations",
+      [](const std::string& body, Item& out) {
+        json j = parseJson(body);
+        if (!j.is_object()) return false;
+        out = jf::parseItem(j);
+        return !out.id.empty();
+      },
+      cb);
+}
+
+void JellyfinRepository::personItems(const Item& person, Callback<std::vector<Item>> cb) {
+  std::string id = person.id, name = person.name;
+  cachedFetch<std::vector<Item>>("personitems/" + id, [this, id, name](std::vector<Item>& out) {
+    std::string jfId = id;
+    if (jfId.rfind("tmdbp:", 0) == 0) {
+      // Someone the request service knows: the library's person of that name.
+      jfId.clear();
+      net::Response r = get(jf::personSearchPath(name, session_.userId));
+      json j = parseJson(r.body);
+      if (!r.ok() || j.is_discarded()) return false;
+      for (const Item& x : jf::parseItems(j))
+        if (x.name == name) jfId = x.id;
+      out.clear();
+      if (jfId.empty()) return true;
+    }
+    net::Response r = get(jf::personItemsPath(jfId, session_.userId));
+    json j = parseJson(r.body);
+    if (!r.ok() || j.is_discarded()) return false;
+    out = jf::parsePersonItems(j, jfId);
+    return true;
+  }, cb);
 }
 
 std::string JellyfinRepository::libraryOf(const Item& item) {

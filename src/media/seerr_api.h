@@ -36,6 +36,16 @@ Item parseTv(const nlohmann::json& j);
 std::vector<Item> parseSeasonItems(const nlohmann::json& tv);
 // Episodes from GET /tv/{id}/season/{n}.
 std::vector<Item> parseEpisodes(const nlohmann::json& season, const std::string& tvId);
+// GET /movie/{id}/ratingscombined (Rotten Tomatoes and IMDb) and
+// GET /tv/{id}/ratings (Rotten Tomatoes).
+Ratings parseMovieRatings(const nlohmann::json& j);
+Ratings parseTvRatings(const nlohmann::json& j);
+// GET /person/{id}: an item of kind Person with id "tmdbp:<id>".
+Item parsePerson(const nlohmann::json& j);
+// GET /person/{id}/combined_credits: movies and shows, each once with the
+// person's parts in `details.credit`, newest first.
+std::vector<Item> parseCredits(const nlohmann::json& j);
+
 // GET /request: titles without names yet (the list carries ids only).
 std::vector<Item> parseRequests(const nlohmann::json& page);
 

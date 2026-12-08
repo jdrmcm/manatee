@@ -613,6 +613,69 @@ void SeerrRepository::episodes(const std::string& tmdbId, int season, Callback<s
       [](std::vector<Item>&) {}, cb);
 }
 
+void SeerrRepository::ratings(ItemKind kind, const std::string& tmdbId, Callback<Ratings> cb) {
+  bool tv = kind == ItemKind::Series;
+  std::string path = tv ? "/tv/" + tmdbId + "/ratings" : "/movie/" + tmdbId + "/ratingscombined";
+  cachedGet<Ratings>(
+      std::string("seerr/ratings/") + (tv ? "tv/" : "movie/") + tmdbId,
+      [this, path, tv](Ratings& out) {
+        net::Response r = send("GET", path);
+        // No ratings known answers 404: an answer all the same.
+        if (r.status == 404) {
+          out = {};
+          return true;
+        }
+        json j = parseJson(r.body);
+        if (!r.ok() || !j.is_object()) return false;
+        out = tv ? seerr::parseTvRatings(j) : seerr::parseMovieRatings(j);
+        return true;
+      },
+      [](Ratings&) {}, cb);
+}
+
+void SeerrRepository::recommended(ItemKind kind, const std::string& tmdbId, Callback<std::vector<Item>> cb) {
+  bool tv = kind == ItemKind::Series;
+  std::string path = std::string(tv ? "/tv/" : "/movie/") + tmdbId + "/recommendations?page=1";
+  cachedGet<std::vector<Item>>(
+      std::string("seerr/recommended/") + (tv ? "tv/" : "movie/") + tmdbId,
+      [this, path](std::vector<Item>& out) {
+        net::Response r = send("GET", path);
+        json j = parseJson(r.body);
+        if (!r.ok() || !j.is_object()) return false;
+        out = seerr::parseResults(j);
+        if (out.size() > 20) out.resize(20);
+        return true;
+      },
+      staleItems, cb);
+}
+
+void SeerrRepository::person(const std::string& tmdbId, Callback<Item> cb) {
+  cachedGet<Item>(
+      "seerr/person/" + tmdbId,
+      [this, tmdbId](Item& out) {
+        net::Response r = send("GET", "/person/" + tmdbId);
+        json j = parseJson(r.body);
+        if (!r.ok() || !j.is_object()) return false;
+        out = seerr::parsePerson(j);
+        return !out.tmdbId.empty();
+      },
+      [](Item&) {}, cb);
+}
+
+void SeerrRepository::credits(const std::string& tmdbId, Callback<std::vector<Item>> cb) {
+  cachedGet<std::vector<Item>>(
+      "seerr/credits/" + tmdbId,
+      [this, tmdbId](std::vector<Item>& out) {
+        net::Response r = send("GET", "/person/" + tmdbId + "/combined_credits");
+        json j = parseJson(r.body);
+        if (!r.ok() || !j.is_object()) return false;
+        out = seerr::parseCredits(j);
+        if (out.size() > 60) out.resize(60);
+        return true;
+      },
+      staleItems, cb);
+}
+
 void SeerrRepository::requests(Callback<std::vector<Item>> cb) {
   cachedGet<std::vector<Item>>(
       "seerr/requests",

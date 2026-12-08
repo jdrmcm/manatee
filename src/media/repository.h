@@ -125,6 +125,29 @@ class Repository {
   // Audio and subtitle languages found in a library, most common first.
   virtual void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) {}
 
+  // ---- More for detail and person pages. Each answers like item() (the
+  // store, then the server); repositories that lack one never answer, and
+  // the page leaves that part out.
+
+  // Titles like this one in the library.
+  virtual void similar(const Item& item, Callback<std::vector<Item>> cb) {}
+  // Local trailers, then special features; playable items.
+  virtual void extras(const Item& item, Callback<std::vector<Item>> cb) {}
+  // The box set a film is in (its name as the title, its films oldest
+  // first); `ok` clear when it is in none.
+  virtual void collection(const Item& item, Callback<Row> cb) {}
+  // A person's details: a library person by id, or one from the request
+  // service ("tmdbp:<id>"). `p` fills in the name and picture until then.
+  virtual void person(const Person& p, Callback<Item> cb) {}
+  // Their films and shows in the library, newest first, with their part
+  // in `details.credit`.
+  virtual void personItems(const Item& person, Callback<std::vector<Item>> cb) {}
+  // From the request service: ratings, titles it recommends after this
+  // one, and a person's wider filmography (by `tmdbId`).
+  virtual void ratings(const Item& item, Callback<Ratings> cb) {}
+  virtual void recommended(const Item& item, Callback<std::vector<Item>> cb) {}
+  virtual void personCredits(const Item& person, Callback<std::vector<Item>> cb) {}
+
   // ---- Requests (Seerr). Repositories without a request service keep the
   // defaults. Titles not in the library have ids from requestItemId(), and
   // item(), seasons() and episodes() answer for them too.

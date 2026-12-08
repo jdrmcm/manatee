@@ -18,7 +18,8 @@ using nlohmann::json;
 const char* kListFields = "PrimaryImageAspectRatio,Overview,Genres,ChildCount,DateCreated,ProviderIds";
 const char* kDetailFields =
     "PrimaryImageAspectRatio,Overview,Genres,People,ChildCount,Taglines,MediaSources,MediaStreams,Trickplay,"
-    "DateCreated,ProviderIds,OriginalTitle";
+    "DateCreated,ProviderIds,OriginalTitle,Chapters,Studios,Tags,RecursiveItemCount,ProductionLocations,"
+    "LocalTrailerCount,SpecialFeatureCount";
 
 namespace {
 
@@ -55,7 +56,9 @@ ItemKind kindOf(const std::string& t) {
   if (t == "CollectionFolder" || t == "UserView") return ItemKind::Library;
   // Songs only come from a remote control (no music library is listed);
   // the player takes them like a video.
-  if (t == "Video" || t == "MusicVideo" || t == "Audio") return ItemKind::Video;
+  // Trailers and other extras play like any video.
+  if (t == "Video" || t == "MusicVideo" || t == "Audio" || t == "Trailer") return ItemKind::Video;
+  if (t == "Person") return ItemKind::Person;
   return ItemKind::Other;
 }
 
@@ -201,6 +204,9 @@ Item parseItem(const json& j) {
           m.language = str(x, "Language");
           m.title = str(x, "Title");
           m.videoRange = str(x, "VideoRange");
+          m.videoRangeType = str(x, "VideoRangeType");
+          m.profile = str(x, "Profile");
+          m.channelLayout = str(x, "ChannelLayout");
           m.external = flag(x, "IsExternal");
           m.isDefault = flag(x, "IsDefault");
           m.forced = flag(x, "IsForced");
@@ -223,8 +229,34 @@ Item parseItem(const json& j) {
       for (char& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
       if (key == "tmdb") it.tmdbId = v.get<std::string>();
       if (key == "tvdb") it.tvdbId = v.get<std::string>();
+      if (key == "imdb") it.details.imdbId = v.get<std::string>();
+      if (key == "tmdbcollection") it.details.collectionTmdbId = v.get<std::string>();
     }
   }
+  Details& d = it.details;
+  if (const json* st = arr(j, "Studios"))
+    for (auto& x : *st)
+      if (auto n = str(x, "Name"); !n.empty()) d.studios.push_back(n);
+  if (const json* tags = arr(j, "Tags"))
+    for (auto& x : *tags)
+      if (x.is_string()) d.tags.push_back(x.get<std::string>());
+  if (const json* ch = arr(j, "Chapters")) {
+    int n = 0;
+    for (auto& x : *ch) {
+      Chapter c;
+      c.start = ticksToSeconds(int64(x, "StartPositionTicks"));
+      c.name = str(x, "Name");
+      if (std::string tag = str(x, "ImageTag"); !tag.empty()) c.image = {it.id, ImageKind::Chapter, tag, n};
+      d.chapters.push_back(std::move(c));
+      ++n;
+    }
+  }
+  if (const json* pl = arr(j, "ProductionLocations"); pl && !pl->empty() && (*pl)[0].is_string())
+    d.birthPlace = (*pl)[0].get<std::string>();
+  if (it.kind == ItemKind::Series) d.episodeCount = int(int64(j, "RecursiveItemCount"));
+  d.trailerCount = int(int64(j, "LocalTrailerCount", -1));
+  d.extraCount = int(int64(j, "SpecialFeatureCount", -1));
+  d.extraType = str(j, "ExtraType");
   return it;
 }
 
@@ -327,6 +359,59 @@ std::string parseLibraryId(const json& j) {
   for (auto& a : j)
     if (a.is_object() && str(a, "Type") == "CollectionFolder") return str(a, "Id");
   return {};
+}
+
+std::string similarPath(const std::string& id, const std::string& userId) {
+  return "/Items/" + id + "/Similar?userId=" + userId + "&limit=16&fields=" + kListFields;
+}
+
+std::string extrasPath(const std::string& id, const std::string& userId, bool trailers) {
+  return "/Items/" + id + (trailers ? "/LocalTrailers" : "/SpecialFeatures") + "?userId=" + userId;
+}
+
+std::string boxSetsPath(const std::string& userId) {
+  return "/Items?userId=" + userId +
+         "&recursive=true&includeItemTypes=BoxSet&fields=ProviderIds&enableImages=false&enableUserData=false";
+}
+
+Item findBoxSet(const json& j, const std::string& collectionTmdbId) {
+  if (collectionTmdbId.empty()) return {};
+  for (const Item& b : parseItems(j))
+    if (b.tmdbId == collectionTmdbId) return b;
+  return {};
+}
+
+std::string boxSetItemsPath(const std::string& boxSetId, const std::string& userId) {
+  return "/Items?userId=" + userId + "&parentId=" + boxSetId +
+         "&sortBy=ProductionYear,PremiereDate,SortName&sortOrder=Ascending&fields=" + kListFields;
+}
+
+std::string personItemsPath(const std::string& personId, const std::string& userId) {
+  return "/Items?userId=" + userId + "&personIds=" + personId +
+         "&recursive=true&includeItemTypes=Movie,Series&sortBy=ProductionYear,PremiereDate,SortName"
+         "&sortOrder=Descending&limit=100&fields=People," + kListFields;
+}
+
+std::string personSearchPath(const std::string& name, const std::string& userId) {
+  return "/Persons?userId=" + userId + "&searchTerm=" + net::urlEncode(name) + "&limit=10";
+}
+
+std::vector<Item> parsePersonItems(const json& j, const std::string& personId) {
+  std::vector<Item> out = parseItems(j);
+  for (Item& it : out) {
+    // Their part in it: the character, else the job.
+    for (const Person& p : it.people)
+      if (p.id == personId) {
+        std::string part = p.type == "Actor" || p.type == "GuestStar" ? p.role : p.type;
+        if (part.empty()) continue;
+        if (it.details.credit.empty())
+          it.details.credit = part;
+        else if (it.details.credit.find(part) == std::string::npos)
+          it.details.credit += ", " + part;
+      }
+    it.people.clear();  // only asked for to find the part; not kept
+  }
+  return out;
 }
 
 std::string languagesPath(const std::string& libraryId, const std::string& userId) {

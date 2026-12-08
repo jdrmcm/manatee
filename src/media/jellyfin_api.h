@@ -37,6 +37,22 @@ std::string parseLibraryId(const nlohmann::json& ancestors);
 std::string languagesPath(const std::string& libraryId, const std::string& userId);
 LibraryLanguages parseLanguages(const nlohmann::json& j);
 
+// More on a detail page. Similar titles; local trailers or special
+// features; every box set (to find the one with the film's TMDB
+// collection id) and a box set's films, oldest first.
+std::string similarPath(const std::string& id, const std::string& userId);
+std::string extrasPath(const std::string& id, const std::string& userId, bool trailers);
+std::string boxSetsPath(const std::string& userId);
+Item findBoxSet(const nlohmann::json& boxSets, const std::string& collectionTmdbId);
+std::string boxSetItemsPath(const std::string& boxSetId, const std::string& userId);
+// A person's films and shows in the library, newest first, with People
+// so the person's part can be read; and people by name.
+std::string personItemsPath(const std::string& personId, const std::string& userId);
+std::string personSearchPath(const std::string& name, const std::string& userId);
+// Items with `details.credit` set to the person's part (the character, or
+// the job) and their people dropped.
+std::vector<Item> parsePersonItems(const nlohmann::json& j, const std::string& personId);
+
 // Path and query (no host) for one page of a library grid.
 std::string libraryPath(const LibraryQuery& q, const std::string& userId);
 

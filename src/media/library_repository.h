@@ -151,6 +151,15 @@ class LibraryRepository : public Repository {
   void setTrackPrefs(const std::string& scope, const TrackPrefs& prefs) override;
   void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) override;
 
+  void similar(const Item& item, Callback<std::vector<Item>> cb) override;
+  void extras(const Item& item, Callback<std::vector<Item>> cb) override;
+  void collection(const Item& item, Callback<Row> cb) override;
+  void person(const Person& p, Callback<Item> cb) override;
+  void personItems(const Item& person, Callback<std::vector<Item>> cb) override;
+  void ratings(const Item& item, Callback<Ratings> cb) override;
+  void recommended(const Item& item, Callback<std::vector<Item>> cb) override;
+  void personCredits(const Item& person, Callback<std::vector<Item>> cb) override;
+
   bool requestsLinked() const override { return seerr_ && !seerr_->signedOut(); }
   bool canRequest() const override;
   void discover(Callback<std::vector<Row>> cb) override;

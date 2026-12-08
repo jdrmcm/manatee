@@ -55,6 +55,11 @@ class JellyfinRepository : public Repository {
   void reportStop(const Playable& p, double position) override;
   void setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) override;
   void languages(const std::string& libraryId, Callback<LibraryLanguages> cb) override;
+  void similar(const Item& item, Callback<std::vector<Item>> cb) override;
+  void extras(const Item& item, Callback<std::vector<Item>> cb) override;
+  void collection(const Item& item, Callback<Row> cb) override;
+  void person(const Person& p, Callback<Item> cb) override;
+  void personItems(const Item& person, Callback<std::vector<Item>> cb) override;
   // The library an item is in (stored after the first lookup). Blocking:
   // worker threads only.
   std::string libraryOf(const Item& item);
@@ -76,6 +81,10 @@ class JellyfinRepository : public Repository {
                  Callback<T> cb);
   template <class T>
   void deliver(const Callback<T>& cb, Result<T> r);
+  // Store-then-network where `fetch` (a worker thread) makes the answer
+  // from several requests.
+  template <class T>
+  void cachedFetch(const std::string& key, std::function<bool(T&)> fetch, Callback<T> cb);
   void markReachable(const net::Response& r);
 
   Session session_;

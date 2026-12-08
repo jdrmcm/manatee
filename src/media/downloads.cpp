@@ -45,6 +45,7 @@ const char* imageType(ImageKind k) {
     case ImageKind::Backdrop: return "Backdrop";
     case ImageKind::Thumb: return "Thumb";
     case ImageKind::Logo: return "Logo";
+    case ImageKind::Chapter: return "Chapter";
   }
   return "Primary";
 }
@@ -57,6 +58,7 @@ int artWidth(ImageKind k, bool person) {
     case ImageKind::Backdrop: return 1920;
     case ImageKind::Thumb: return 960;
     case ImageKind::Logo: return 800;
+    case ImageKind::Chapter: return 480;
   }
   return 720;
 }

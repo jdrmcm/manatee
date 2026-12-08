@@ -45,6 +45,7 @@
 #include "core/tasks.h"
 #include "core/process.h"
 #include "media/jellyfin_api.h"
+#include "media/item_facts.h"
 #include "media/media_url.h"
 #if MATINEE_YOUTUBE
 #include "media/media_tools.h"
@@ -466,6 +467,163 @@ static void testJellyfinMapping() {
   CHECK(path.find("genres=Sci-Fi%20%26%20Fantasy") != std::string::npos);
   CHECK(path.find("years=1990%2C1991") != std::string::npos && path.find("1999") != std::string::npos);
   CHECK(path.find("filters=IsUnplayed") != std::string::npos);
+}
+
+// What detail and person pages show: Jellyfin's extra fields, the
+// picture and sound badges, Seerr's facts, ratings, people and credits.
+static void testDetailMapping() {
+  using namespace media;
+  auto j = nlohmann::json::parse(R"({
+    "Id": "m2", "Type": "Movie", "Name": "Embers", "ProductionYear": 2021, "RunTimeTicks": 79200000000,
+    "ProviderIds": {"Tmdb": "930002", "Imdb": "tt0930002", "TmdbCollection": "990001"},
+    "Studios": [{"Name": "North Pier", "Id": "s1"}, {"Name": "Lamp House", "Id": "s2"}],
+    "Tags": ["lighthouse", "sequel"], "LocalTrailerCount": 1, "SpecialFeatureCount": 0, "CriticRating": 91,
+    "Chapters": [{"StartPositionTicks": 0, "Name": "Opening", "ImageTag": "c0"},
+                 {"StartPositionTicks": 6000000000, "Name": "The Storm"}],
+    "People": [{"Id": "p1", "Name": "Ana Ruiz", "Role": "Mara", "Type": "Actor"},
+               {"Id": "p2", "Name": "Kit Moreau", "Type": "Director"},
+               {"Id": "p3", "Name": "Jo Lindqvist", "Type": "Writer"},
+               {"Id": "p2", "Name": "Kit Moreau", "Type": "Writer"}],
+    "MediaSources": [{"Id": "ms", "MediaStreams": [
+      {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 1600, "VideoRange": "HDR",
+       "VideoRangeType": "DOVIWithHDR10"},
+      {"Index": 1, "Type": "Audio", "Codec": "truehd", "Profile": "Dolby TrueHD + Dolby Atmos", "Channels": 8,
+       "ChannelLayout": "7.1", "Language": "eng", "IsDefault": true},
+      {"Index": 2, "Type": "Audio", "Codec": "ac3", "Channels": 6, "Language": "fre"},
+      {"Index": 3, "Type": "Audio", "Codec": "aac", "Channels": 2, "Language": "eng", "Title": "Commentary"},
+      {"Index": 4, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "Title": "English SDH"},
+      {"Index": 5, "Type": "Subtitle", "Codec": "subrip", "Language": "ger"}]}]
+  })");
+  Item m = jf::parseItem(j);
+  CHECK(m.details.imdbId == "tt0930002" && m.details.collectionTmdbId == "990001");
+  CHECK(m.details.studios.size() == 2 && m.details.studios[0] == "North Pier" && m.details.tags.size() == 2);
+  CHECK(m.details.trailerCount == 1 && m.details.extraCount == 0 && near(float(m.criticRating), 91.f));
+  CHECK(m.details.chapters.size() == 2 && near(float(m.details.chapters[1].start), 600.f));
+  CHECK(m.details.chapters[0].image.kind == ImageKind::Chapter && m.details.chapters[0].image.itemId == "m2" &&
+        !m.details.chapters[1].image.valid());
+  CHECK(m.sources[0].streams[0].videoRangeType == "DOVIWithHDR10" && m.sources[0].streams[1].channelLayout == "7.1");
+
+  TechInfo t = techInfo(m);
+  CHECK(t.resolution == "4K" && t.hdr == "Dolby Vision" && t.videoCodec == "HEVC");
+  CHECK(t.audio == "Dolby Atmos" && t.channels == "7.1" && t.atmos && t.sdh);
+  CHECK(t.audioLanguages.size() == 2 && t.audioLanguages[0] == "English" && t.audioLanguages[1] == "French");
+  CHECK(t.subtitleLanguages.size() == 2 && t.subtitleLanguages[1] == "German");
+  std::vector<std::string> badges = techBadges(t);
+  CHECK(badges.size() == 5 && badges[0] == "4K" && badges[1] == "Dolby Vision" && badges[2] == "Dolby Atmos" &&
+        badges[3] == "7.1" && badges[4] == "SDH");
+  // A plain HD file with stereo sound: no surround badge.
+  Item plain;
+  plain.sources.push_back({});
+  plain.sources[0].streams = {{0, "Video", "h264", "", "", "SDR"}, {1, "Audio", "aac"}};
+  plain.sources[0].streams[0].width = 1920;
+  plain.sources[0].streams[1].channels = 2;
+  TechInfo pt = techInfo(plain);
+  CHECK(pt.resolution == "HD" && pt.hdr.empty() && pt.channels == "Stereo" && techBadges(pt).size() == 1);
+
+  std::vector<Person> crew = peopleOfType(m, {"Director"});
+  CHECK(crew.size() == 1 && crew[0].name == "Kit Moreau");
+  std::vector<Person> writers = peopleOfType(m, {"Writer"});
+  CHECK(writers.size() == 2 && joinNames(writers, 5) == "Jo Lindqvist, Kit Moreau" && joinNames(writers, 1) == "Jo Lindqvist");
+
+  // The store keeps it all.
+  Item back;
+  CHECK(deserialize(serialize(m), back) && back.details.chapters.size() == 2 && back.details.tags[1] == "sequel" &&
+        back.sources[0].streams[1].profile == "Dolby TrueHD + Dolby Atmos");
+
+  // Box sets: the one with the film's collection id.
+  auto sets = nlohmann::json::parse(R"({"Items": [{"Id": "b1", "Type": "BoxSet", "Name": "Other",
+    "ProviderIds": {"Tmdb": "1"}}, {"Id": "b2", "Type": "BoxSet", "Name": "The Lantern Collection",
+    "ProviderIds": {"Tmdb": "990001"}}]})");
+  CHECK(jf::findBoxSet(sets, "990001").id == "b2" && jf::findBoxSet(sets, "5").id.empty());
+  CHECK(jf::boxSetItemsPath("b2", "u").find("parentId=b2") != std::string::npos);
+  // A person's titles with their part in each.
+  auto items = nlohmann::json::parse(R"({"Items": [
+    {"Id": "a", "Type": "Movie", "Name": "A", "People": [{"Id": "p1", "Name": "Ana Ruiz", "Role": "Mara", "Type": "Actor"},
+                                                         {"Id": "p1", "Name": "Ana Ruiz", "Type": "Producer"}]},
+    {"Id": "b", "Type": "Series", "Name": "B", "People": [{"Id": "p1", "Name": "Ana Ruiz", "Type": "Director"}]}]})");
+  std::vector<Item> mine = jf::parsePersonItems(items, "p1");
+  CHECK(mine.size() == 2 && mine[0].details.credit == "Mara, Producer" && mine[1].details.credit == "Director");
+  CHECK(mine[0].people.empty());
+  auto person = nlohmann::json::parse(R"({"Id": "p1", "Type": "Person", "Name": "Ana Ruiz", "Overview": "Born by the sea.",
+    "PremiereDate": "1970-05-12T00:00:00.0000000Z", "ProductionLocations": ["Valencia, Spain"],
+    "ProviderIds": {"Tmdb": "700004", "Imdb": "nm0700004"}, "ImageTags": {"Primary": "pp"}})");
+  Item who = jf::parseItem(person);
+  CHECK(who.kind == ItemKind::Person && who.details.birthPlace == "Valencia, Spain" && who.tmdbId == "700004");
+  CHECK(who.primary.valid() && who.premiereDate.substr(0, 10) == "1970-05-12");
+
+  // Seerr: money, releases, crew and the collection of a movie.
+  auto movie = nlohmann::json::parse(R"({"id": 930002, "title": "Embers", "budget": 90000000, "revenue": 1250000000,
+    "originalLanguage": "en", "imdbId": "tt0930002", "collection": {"id": 990001, "name": "The Lantern Collection"},
+    "productionCompanies": [{"id": 1, "name": "North Pier"}],
+    "releases": {"results": [
+      {"iso_3166_1": "GB", "release_dates": [{"type": 3, "release_date": "2021-03-01T00:00:00.000Z"}]},
+      {"iso_3166_1": "US", "release_dates": [{"type": 3, "release_date": "2021-03-05T00:00:00.000Z"},
+                                              {"type": 4, "release_date": "2021-05-01T00:00:00.000Z"}]}]},
+    "credits": {"cast": [], "crew": [
+      {"id": 2, "name": "Kit Moreau", "job": "Director", "department": "Directing"},
+      {"id": 3, "name": "Jo Lindqvist", "job": "Screenplay", "department": "Writing"},
+      {"id": 4, "name": "Sam Okafor", "job": "Producer", "department": "Production"},
+      {"id": 5, "name": "Lee Marsh", "job": "Editor", "department": "Editing"}]}})");
+  Item sm = seerr::parseMovie(movie);
+  CHECK(sm.details.budget == 90000000 && sm.details.revenue == 1250000000 && sm.details.originalLanguage == "en");
+  CHECK(sm.details.collectionTmdbId == "990001" && sm.details.imdbId == "tt0930002" && sm.details.studios.size() == 1);
+  CHECK(sm.details.releases.size() == 2 && sm.details.releases[0].kind == "Theatrical" &&
+        sm.details.releases[0].date == "2021-03-05" && sm.details.releases[1].kind == "Digital");
+  CHECK(sm.people.size() == 3 && sm.people[0].type == "Director" && sm.people[1].type == "Writer" &&
+        sm.people[1].role == "Screenplay" && sm.people[2].type == "Producer" && sm.people[0].id == "tmdbp:2");
+  auto tv = nlohmann::json::parse(R"({"id": 920001, "name": "Harbor Lights", "status": "Returning Series",
+    "numberOfEpisodes": 26, "networks": [{"id": 1, "name": "Channel Nine"}],
+    "createdBy": [{"id": 9, "name": "Noor Haddad", "profilePath": "/n.png"}],
+    "nextEpisodeToAir": {"airDate": "2027-01-04", "seasonNumber": 4, "episodeNumber": 1},
+    "externalIds": {"tvdbId": 820001, "imdbId": "tt0920001"}, "seasons": []})");
+  Item st = seerr::parseTv(tv);
+  CHECK(st.details.studios.size() == 1 && st.details.studios[0] == "Channel Nine" && st.details.episodeCount == 26);
+  CHECK(st.details.nextAirDate == "2027-01-04" && st.details.nextSeason == 4 && st.details.nextEpisode == 1);
+  CHECK(st.details.imdbId == "tt0920001" && st.people.size() == 1 && st.people[0].role == "Creator");
+
+  // Ratings: Rotten Tomatoes and IMDb for movies, Rotten Tomatoes for shows.
+  Ratings r = seerr::parseMovieRatings(nlohmann::json::parse(R"({"rt": {"criticsRating": "Rotten", "criticsScore": 41,
+    "audienceRating": "Upright", "audienceScore": 77}, "imdb": {"criticsScore": 6.9}})"));
+  CHECK(r.critics == 41 && !r.criticsFresh && r.audience == 77 && r.audienceUpright && near(float(r.imdb), 6.9f));
+  Ratings rt = seerr::parseTvRatings(nlohmann::json::parse(R"({"criticsRating": "Certified Fresh", "criticsScore": 96})"));
+  CHECK(rt.critics == 96 && rt.criticsFresh && rt.audience == -1 && rt.imdb == 0 && rt.any());
+  CHECK(!seerr::parseMovieRatings(nlohmann::json::object()).any());
+  Ratings rb;
+  CHECK(deserialize(serialize(r), rb) && rb.critics == 41 && !rb.criticsFresh);
+
+  // People and what they made.
+  Item sp = seerr::parsePerson(nlohmann::json::parse(R"({"id": 700004, "name": "Ana Ruiz", "biography": "Bio.",
+    "birthday": "1970-05-12", "deathday": null, "placeOfBirth": "Valencia, Spain", "knownForDepartment": "Acting",
+    "profilePath": "/c700004.png", "imdbId": "nm1"})"));
+  CHECK(sp.id == "tmdbp:700004" && sp.kind == ItemKind::Person && sp.endDate.empty() && sp.details.department == "Acting");
+  CHECK(sp.primary.tag == "/c700004.png" && sp.details.birthPlace == "Valencia, Spain");
+  auto credits = nlohmann::json::parse(R"({"id": 700004, "cast": [
+      {"id": 1, "mediaType": "movie", "title": "Old", "releaseDate": "2001-01-01", "character": "Ines", "posterPath": "/o.png"},
+      {"id": 2, "mediaType": "tv", "name": "Show", "firstAirDate": "2015-01-01", "character": "June", "posterPath": "/s.png"},
+      {"id": 3, "mediaType": "movie", "title": "Next", "character": "Lead", "posterPath": "/n.png"},
+      {"id": 4, "mediaType": "tv", "name": "Award Night", "character": "Herself"}],
+    "crew": [{"id": 1, "mediaType": "movie", "title": "Old", "releaseDate": "2001-01-01", "job": "Producer"}]})");
+  std::vector<Item> cr = seerr::parseCredits(credits);
+  CHECK(cr.size() == 3 && cr[0].name == "Next" && cr[1].name == "Show" && cr[2].name == "Old");
+  CHECK(cr[2].details.credit == "Ines, Producer" && cr[1].kind == ItemKind::Series);
+
+  // Words and numbers.
+  CHECK(clockText(21, 42, false) == "21:42" && clockText(21, 42, true) == "9:42 PM");
+  CHECK(clockText(0, 5, true) == "12:05 AM" && clockText(12, 0, true) == "12:00 PM" && clockText(7, 3, false) == "07:03");
+  CHECK(dateText("2021-03-05") == "5 Mar 2021" && dateText("2021-03-05T00:00:00Z", true) == "5 March 2021");
+  CHECK(dateText("soon").empty() && dateText("").empty());
+  CHECK(yearsBetween("1970-05-12", "2026-05-11") == 55 && yearsBetween("1970-05-12", "2026-05-12") == 56);
+  CHECK(yearsBetween("x", "2026-01-01") == -1);
+  CHECK(moneyText(165000000) == "$165 million" && moneyText(1250000000) == "$1.2 billion" &&
+        moneyText(1000000000) == "$1 billion" && moneyText(850000) == "$850,000" && moneyText(0).empty());
+  CHECK(moneyText(2500000) == "$2.5 million");
+  CHECK(extraTypeName("BehindTheScenes") == "Behind the Scenes" && extraTypeName("") == "Extra" &&
+        extraTypeName("Featurette") == "Featurette");
+  CHECK(endsAtText(0).empty() && endsAtText(3600).rfind("Ends at ", 0) == 0);
+
+  Row row{"b2", "The Lantern Collection", RowKind::Library, {}, {m}};
+  Row rowBack;
+  CHECK(deserialize(serialize(row), rowBack) && rowBack.title == row.title && rowBack.items.size() == 1);
 }
 
 // Seerr shapes as in seerr-api.yml and server/models (3.5).
@@ -4788,6 +4946,7 @@ int main() {
   testFocus();
   testDragScroll();
   testJellyfinMapping();
+  testDetailMapping();
   testRepositoryCache();
   testVirtualList();
   testStoreMigration();

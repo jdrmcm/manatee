@@ -6,7 +6,11 @@ code (server/models, server/entity, server/routes) at v3.5.1. It serves a
 small invented catalog with artwork, search, discovery, movie and show
 details, requests that move on by themselves (pending, approved,
 downloading with progress, available), quota and permission errors, and
-sessions that expire.
+sessions that expire. Detail pages get ratings (Rotten Tomatoes and IMDb),
+recommendations, budgets, release dates, networks, the next episode's air
+date, and people with biographies and their films and shows. The Lantern
+Keeper films and four more (tmdb 930001 to 930007) are in the fake
+Jellyfin's library.
 
 Sign-in works as in Seerr: Jellyfin Quick Connect, where this server asks
 the Jellyfin server (--jellyfin, normally tools/fake_jellyfin.py) for a code
@@ -47,6 +51,7 @@ SEERR_AUTH = 'MediaBrowser Client="Seerr", Device="Seerr", DeviceId="Qk9UX3NlZXJ
 # The fake Jellyfin library's ids (tools/fake_jellyfin.py).
 JF_MOVIE = "0000000000000000000000000000fa4e"
 JF_SHOW = "00000000000000000000000000005e0a"
+JF_FILMS = {930000 + n: "000000000000000000000000000c%04d" % n for n in range(1, 8)}
 
 args = None
 lock = threading.RLock()
@@ -106,7 +111,45 @@ MOVIES = [
     (910010, "Half Moon Bay", 55, 0, ["Comedy"], 0, "", "A surf school with one student and four instructors."),
     (910011, "Iron Meadow", 80, 0, ["Western"], 0, "", "A rancher hires the only lawyer in three counties."),
     (910012, "The Quiet Room", 120, 0, ["Horror"], 0, "", "A recording studio where every take has one extra voice."),
+    # In the fake Jellyfin's library.
+    (930001, "The Lantern Keeper", "2019-03-05", 7.6, ["Drama", "Mystery"], 118, "PG-13",
+     "On an island cut off by winter storms, a young keeper takes over her grandfather's lighthouse."),
+    (930002, "The Lantern Keeper: Embers", "2021-03-05", 7.8, ["Drama", "Adventure", "Mystery"], 132, "PG-13",
+     "Two years after the night of the storm bell, Mara Quill has kept the light alone."),
+    (930003, "The Lantern Keeper: Dawn", "2024-03-05", 7.4, ["Drama", "Adventure"], 125, "PG-13",
+     "The last crossing of the season, and the first dawn without the light."),
+    (930004, "Harbor Glass", "2012-03-05", 7.1, ["Drama", "Romance"], 104, "R",
+     "A glassblower and a ferry captain share one summer in a harbour town that is about to be flooded."),
+    (930005, "Quiet Engines", "2017-03-05", 6.9, ["Science Fiction", "Mystery"], 111, "PG-13",
+     "An engineer on a cargo ship hears the engines stop, though the ship keeps moving."),
+    (930006, "Saltwater Hymn", "2015-03-05", 7.3, ["Drama", "Music"], 98, "PG",
+     "A church choir in a fishing village sings for the boats that are late."),
+    (930007, "Field of Kites", "2022-03-05", 7.9, ["Adventure", "Family"], 95, "PG",
+     "Two sisters fly kites on the cliffs every day for a year, waiting for their father's ship."),
 ]
+
+# Rotten Tomatoes critics and audience, IMDb; others are made up from the vote.
+RATINGS = {930002: (91, 85, 7.9), 930001: (88, 90, 7.6), 910006: (41, 58, 5.9), 900002: (94, 89, 8.1)}
+LANTERN = {930001, 930002, 930003}
+LANTERN_CAST = [("Ana Ruiz", "Mara Quill"), ("Robin Vale", "Tobias Wren"), ("Sam Okafor", "Harbourmaster Eze"),
+                ("Ivy Chen", "Lin"), ("Tom Brandt", "Captain Haldor"), ("Lee Marsh", "Old Quill")]
+NETWORKS = ["Fake Network", "Channel Nine", "Northline", "Harbour TV"]
+
+# People: born, place, died, biography (others get a short one).
+BIOS = {
+    "Ana Ruiz": ("1974-05-12", "Valencia, Spain", None,
+                 "Ana Ruiz grew up above her family's bakery in Valencia and began acting in street theatre at "
+                 "sixteen. A decade on the Madrid stage led to her first film, Harbor Glass, which won her the "
+                 "Goya for best new actress. She has since worked in four languages, and is known for long takes, "
+                 "few words and parts written for her by Kit Moreau, with whom she has made five films."),
+    "Lee Marsh": ("1950-07-30", "Halifax, Nova Scotia, Canada", "2023-01-14",
+                  "Lee Marsh worked as a fisherman and ferry mate before a director heard him tell a story in a bar "
+                  "and cast him on the spot. Over forty years he played sailors, judges and grandfathers in more "
+                  "than sixty films."),
+    "Kit Moreau": ("1979-12-01", "Lyon, France", None,
+                   "Kit Moreau shot music videos in Lyon before writing and directing her first feature, Harbor "
+                   "Glass. Her films are set by the sea and lit by practical light only."),
+}
 
 SHOWS = [
     # tmdb, tvdb, name, first air offset, vote, genres, seasons (episode counts), status, overview
@@ -135,6 +178,10 @@ def poster(kind, tmdb):
 
 
 def cast_for(tmdb):
+    if tmdb in LANTERN:
+        return [{"id": 700000 + PEOPLE.index(n), "castId": k, "character": r, "creditId": "c%d%d" % (tmdb, k),
+                 "gender": 0, "name": n, "order": k, "profilePath": "/c%d.png" % (700000 + PEOPLE.index(n))}
+                for k, (n, r) in enumerate(LANTERN_CAST)]
     out = []
     for k in range(4):
         n = (tmdb + k * 5) % len(PEOPLE)
@@ -148,7 +195,7 @@ def cast_for(tmdb):
 
 def movie_row(m):
     tmdb, title, off, vote, genres, runtime, cert, overview = m
-    return {"tmdb": tmdb, "title": title, "date": day(off), "vote": vote, "genres": genres, "runtime": runtime,
+    return {"tmdb": tmdb, "title": title, "date": off if isinstance(off, str) else day(off), "vote": vote, "genres": genres, "runtime": runtime,
             "cert": cert, "overview": overview}
 
 
@@ -193,6 +240,9 @@ def seed():
     t = get_media("tv", 900002, True)
     t.update(status=PARTIAL, jellyfinMediaId=JF_SHOW)
     t["seasons"] = [season_entry(1, AVAILABLE), season_entry(2, AVAILABLE)]
+    for tmdb, jf_id in JF_FILMS.items():
+        get_media("movie", tmdb, True).update(status=AVAILABLE, jellyfinMediaId=jf_id,
+                                              mediaAddedAt=iso(now() - 86400 * 60))
     # Someone else's: in Seerr, not in the library yet.
     m = get_media("movie", 910005, True)
     m.update(status=AVAILABLE)
@@ -237,21 +287,103 @@ def person_result(name):
             "adult": False, "mediaType": "person", "knownFor": []}
 
 
+def person_ref(name, **extra):
+    pid = 700000 + PEOPLE.index(name)
+    return {"id": pid, "name": name, "profilePath": "/c%d.png" % pid, "gender": 0, **extra}
+
+
+def crew_for(tmdb):
+    """A director, a writer and a producer, the same ones each time."""
+    if tmdb in LANTERN:
+        names = ("Kit Moreau", "Jo Lindqvist", "Noor Haddad")
+    else:
+        names = tuple(PEOPLE[(tmdb + k * 3) % len(PEOPLE)] for k in (1, 2, 3))
+    return [person_ref(names[0], job="Director", department="Directing", creditId="d%d" % tmdb),
+            person_ref(names[1], job="Screenplay", department="Writing", creditId="w%d" % tmdb),
+            person_ref(names[2], job="Producer", department="Production", creditId="r%d" % tmdb)]
+
+
+def shift(date, days):
+    return (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+
+
 def movie_details(c):
-    return {"id": c["tmdb"], "imdbId": "tt%07d" % c["tmdb"], "adult": False, "backdropPath": poster("b", c["tmdb"]),
-            "posterPath": poster("p", c["tmdb"]), "budget": 0, "genres": genre_list(c["genres"]), "homepage": "",
-            "originalLanguage": "en", "originalTitle": c["title"], "overview": c["overview"], "popularity": 50,
-            "relatedVideos": [], "productionCompanies": [], "productionCountries": [],
-            "releaseDate": c["date"],
-            "releases": {"results": [{"iso_3166_1": "US", "rating": "", "release_dates": [
-                {"certification": c["cert"], "iso_639_1": "", "note": "", "release_date": c["date"] + "T00:00:00.000Z",
-                 "type": 3}]}]},
-            "revenue": 0, "runtime": c["runtime"] or None, "spokenLanguages": [{"iso_639_1": "en", "name": "English"}],
-            "status": "Released" if c["date"] <= day(0) else "Post Production", "tagline": "", "title": c["title"],
-            "video": False, "voteAverage": c["vote"], "voteCount": 400,
-            "credits": {"cast": cast_for(c["tmdb"]), "crew": []}, "externalIds": {"imdbId": "tt%07d" % c["tmdb"]},
-            "keywords": [], "watchProviders": [], "onUserWatchlist": False,
-            "mediaInfo": media_info("movie", c["tmdb"], True)}
+    released = c["date"] <= day(0)
+    budget = (c["tmdb"] % 9 + 3) * 10000000 if released else 0
+    dates = [{"certification": c["cert"], "iso_639_1": "", "note": "", "release_date": c["date"] + "T00:00:00.000Z",
+              "type": 3}]
+    if released:
+        dates += [{"certification": "", "iso_639_1": "", "note": "", "release_date": shift(c["date"], d) +
+                   "T00:00:00.000Z", "type": t} for d, t in ((66, 4), (101, 5))]
+    out = {"id": c["tmdb"], "imdbId": "tt%07d" % c["tmdb"], "adult": False, "backdropPath": poster("b", c["tmdb"]),
+           "posterPath": poster("p", c["tmdb"]), "budget": budget, "genres": genre_list(c["genres"]), "homepage": "",
+           "originalLanguage": "en", "originalTitle": c["title"], "overview": c["overview"], "popularity": 50,
+           "relatedVideos": [], "productionCountries": [],
+           "productionCompanies": [{"id": 1, "name": "North Pier Pictures", "originCountry": "GB"}] +
+           ([{"id": 2, "name": "Lamp House", "originCountry": "US"}] if c["tmdb"] in LANTERN else []),
+           "releaseDate": c["date"],
+           "releases": {"results": [{"iso_3166_1": "US", "rating": "", "release_dates": dates}]},
+           "revenue": int(budget * (2.6 + c["tmdb"] % 5 * 1.3)), "runtime": c["runtime"] or None,
+           "spokenLanguages": [{"iso_639_1": "en", "name": "English"}],
+           "status": "Released" if released else "Post Production", "tagline": "", "title": c["title"],
+           "video": False, "voteAverage": c["vote"], "voteCount": 400,
+           "credits": {"cast": cast_for(c["tmdb"]), "crew": crew_for(c["tmdb"])},
+           "externalIds": {"imdbId": "tt%07d" % c["tmdb"]},
+           "keywords": [], "watchProviders": [], "onUserWatchlist": False,
+           "mediaInfo": media_info("movie", c["tmdb"], True)}
+    if c["tmdb"] in LANTERN:
+        out["collection"] = {"id": 990001, "name": "The Lantern Keeper Collection", "posterPath": "/p990001.png",
+                             "backdropPath": "/b990001.png"}
+    return out
+
+
+def ratings_for(tmdb, vote):
+    if tmdb in RATINGS:
+        return RATINGS[tmdb]
+    critics = max(10, min(99, int(vote * 12 - 8 + tmdb % 7)))
+    return critics, max(20, min(98, critics - 6 + tmdb % 11)), round(vote - 0.3, 1)
+
+
+def rt_json(title, year, critics, audience):
+    return {"title": title, "year": year, "url": "https://www.rottentomatoes.com/m/fake",
+            "criticsRating": "Certified Fresh" if critics >= 90 else "Fresh" if critics >= 60 else "Rotten",
+            "criticsScore": critics, "audienceRating": "Upright" if audience >= 60 else "Spilled",
+            "audienceScore": audience}
+
+
+def recommendations(kind, tmdb):
+    pool = CAT_MOVIES if kind == "movie" else CAT_SHOWS
+    other = [c for t, c in pool.items() if t != tmdb and c["date"] <= day(0)]
+    other.sort(key=lambda c: (c["tmdb"] * 2654435761 + tmdb) & 0xffff)
+    return [movie_result(c) if kind == "movie" else tv_result(c) for c in other[:10]]
+
+
+def person_details(pid):
+    name = PEOPLE[pid - 700000]
+    born, place, died, bio = BIOS.get(name, ("19%02d-0%d-1%d" % (60 + pid % 35, pid % 9 + 1, pid % 9), "London, England",
+                                             None, "%s is an actor and writer." % name))
+    return {"id": pid, "name": name, "birthday": born, "deathday": died, "knownForDepartment":
+            "Directing" if name == "Kit Moreau" else "Writing" if name == "Jo Lindqvist" else "Acting",
+            "alsoKnownAs": [], "gender": 0, "biography": bio, "popularity": 10, "placeOfBirth": place,
+            "profilePath": "/c%d.png" % pid, "adult": False, "imdbId": "nm%07d" % pid, "homepage": None}
+
+
+def combined_credits(pid):
+    cast, crew = [], []
+    for c in CAT_MOVIES.values():
+        for p in cast_for(c["tmdb"]):
+            if p["id"] == pid:
+                cast.append({**movie_result(c), "character": p["character"], "creditId": p["creditId"]})
+        for p in crew_for(c["tmdb"]):
+            if p["id"] == pid:
+                crew.append({**movie_result(c), "job": p["job"], "department": p["department"],
+                             "creditId": p["creditId"]})
+    for c in CAT_SHOWS.values():
+        for p in cast_for(c["tmdb"]):
+            if p["id"] == pid:
+                cast.append({**tv_result(c), "character": p["character"], "creditId": p["creditId"],
+                             "episodeCount": sum(c["seasons"])})
+    return {"id": pid, "cast": cast, "crew": crew}
 
 
 def tv_details(c):
@@ -261,10 +393,17 @@ def tv_details(c):
     seasons.insert(0, {"airDate": c["date"], "id": c["tmdb"] * 10, "episodeCount": 1, "name": "Specials",
                        "overview": "", "posterPath": None, "seasonNumber": 0})
     return {"id": c["tmdb"], "backdropPath": poster("b", c["tmdb"]), "posterPath": poster("p", c["tmdb"]),
-            "contentRatings": {"results": [{"iso_3166_1": "US", "rating": "TV-14"}]}, "createdBy": [],
+            "contentRatings": {"results": [{"iso_3166_1": "US", "rating": "TV-14"}]},
             "episodeRunTime": [45], "firstAirDate": c["date"], "genres": genre_list(c["genres"]), "homepage": "",
+            "createdBy": [person_ref(PEOPLE[(c["tmdb"] + 6) % len(PEOPLE)])],
             "inProduction": c["status"] != "Ended", "relatedVideos": [], "languages": ["en"],
-            "lastAirDate": c["date"], "name": c["name"], "networks": [], "numberOfEpisodes": sum(c["seasons"]),
+            "lastAirDate": c["date"], "name": c["name"],
+            "networks": [{"id": 1, "name": NETWORKS[c["tmdb"] % len(NETWORKS)] if c["tmdb"] != 900002
+                          else "Fake Network", "originCountry": "US"}],
+            "nextEpisodeToAir": {"id": c["tmdb"] * 7, "airDate": day(9), "episodeNumber": c["seasons"][-1] + 1,
+                                 "seasonNumber": len(c["seasons"]), "name": "Next Week", "overview": "",
+                                 "voteAverage": 0, "stillPath": None} if c["status"] == "Returning Series" else None,
+            "numberOfEpisodes": sum(c["seasons"]),
             "numberOfSeasons": len(c["seasons"]), "originCountry": ["US"], "originalLanguage": "en",
             "originalName": c["name"], "overview": c["overview"], "popularity": 40, "productionCompanies": [],
             "productionCountries": [], "spokenLanguages": [], "seasons": seasons, "status": c["status"],
@@ -514,6 +653,32 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             c = CAT_SHOWS.get(int(m.group(1)))
             return self.reply(200, tv_details(c)) if c else self.error(404, "Unable to retrieve series.")
+        m = re.fullmatch(r"/api/v1/movie/(\d+)/ratingscombined", path)
+        if m:
+            c = CAT_MOVIES.get(int(m.group(1)))
+            if not c or c["date"] > day(0):
+                return self.error(404, "Unable to retrieve movie ratings.")
+            critics, audience, imdb = ratings_for(c["tmdb"], c["vote"])
+            return self.reply(200, {"rt": rt_json(c["title"], int(c["date"][:4]), critics, audience),
+                                    "imdb": {"title": c["title"], "url": "https://www.imdb.com/title/tt%07d" % c["tmdb"],
+                                             "criticsScore": imdb, "criticsScoreCount": 5000}})
+        m = re.fullmatch(r"/api/v1/tv/(\d+)/ratings", path)
+        if m:
+            c = CAT_SHOWS.get(int(m.group(1)))
+            if not c or c["date"] > day(0):
+                return self.error(404, "Unable to retrieve series ratings.")
+            critics, audience, _ = ratings_for(c["tmdb"], c["vote"])
+            return self.reply(200, rt_json(c["name"], int(c["date"][:4]), critics, audience))
+        m = re.fullmatch(r"/api/v1/(movie|tv)/(\d+)/recommendations", path)
+        if m:
+            res = recommendations(m.group(1), int(m.group(2)))
+            return self.reply(200, {"page": 1, "totalPages": 1, "totalResults": len(res), "results": res})
+        m = re.fullmatch(r"/api/v1/person/(\d+)(/combined_credits)?", path)
+        if m:
+            pid = int(m.group(1))
+            if not 0 <= pid - 700000 < len(PEOPLE):
+                return self.error(404, "Unable to retrieve person.")
+            return self.reply(200, combined_credits(pid) if m.group(2) else person_details(pid))
         m = re.fullmatch(r"/api/v1/tv/(\d+)/season/(\d+)", path)
         if m:
             c = CAT_SHOWS.get(int(m.group(1)))

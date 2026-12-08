@@ -136,6 +136,73 @@ std::vector<Person> castOf(const json& j) {
   return out;
 }
 
+// Directors, writers and producers from credits.crew, in that order, as
+// Jellyfin names their types.
+std::vector<Person> crewOf(const json& j) {
+  std::vector<Person> out;
+  const json* credits = obj(j, "credits");
+  const json* crew = credits ? arr(*credits, "crew") : nullptr;
+  if (!crew) return out;
+  for (const char* type : {"Director", "Writer", "Producer"}) {
+    int n = 0;
+    for (auto& c : *crew) {
+      std::string job = str(c, "job"), dept = str(c, "department");
+      bool match = type == std::string("Director")   ? job == "Director"
+                   : type == std::string("Writer")   ? dept == "Writing"
+                                                      : job == "Producer";
+      if (!match || n >= 4) continue;
+      std::string id = "tmdbp:" + idText(c, "id");
+      bool dup = false;
+      for (auto& p : out) dup |= p.id == id && p.type == type;
+      if (dup) continue;
+      Person p;
+      p.id = id;
+      p.name = str(c, "name");
+      p.role = job;
+      p.type = type;
+      p.image = tmdbRef(ImageKind::Thumb, str(c, "profilePath"));
+      out.push_back(std::move(p));
+      ++n;
+    }
+  }
+  return out;
+}
+
+std::vector<std::string> namesOf(const json& j, const char* key) {
+  std::vector<std::string> out;
+  if (const json* list = arr(j, key))
+    for (auto& x : *list)
+      if (auto n = str(x, "name"); !n.empty()) out.push_back(n);
+  return out;
+}
+
+// Theatrical, digital and physical release dates: the US ones, else the
+// earliest of each kind anywhere.
+std::vector<ReleaseDate> releasesOf(const json& j) {
+  std::vector<ReleaseDate> out;
+  const json* rel = obj(j, "releases");
+  const json* list = rel ? arr(*rel, "results") : nullptr;
+  if (!list) return out;
+  static const std::pair<int, const char*> kinds[] = {{3, "Theatrical"}, {4, "Digital"}, {5, "Physical"}};
+  for (auto& [type, name] : kinds) {
+    std::string us, any;
+    for (auto& r : *list) {
+      const json* dates = arr(r, "release_dates");
+      if (!dates) continue;
+      for (auto& d : *dates) {
+        if (int(num(d, "type")) != type) continue;
+        std::string date = str(d, "release_date").substr(0, 10);
+        if (date.size() < 10) continue;
+        if (str(r, "iso_3166_1") == "US" && (us.empty() || date < us)) us = date;
+        if (any.empty() || date < any) any = date;
+      }
+    }
+    std::string date = us.empty() ? any : us;
+    if (!date.empty()) out.push_back({name, date});
+  }
+  return out;
+}
+
 // US rating first, else the first one given.
 std::string movieRating(const json& j) {
   const json* rel = obj(j, "releases");
@@ -301,10 +368,20 @@ Item parseMovie(const json& j) {
   it.officialRating = movieRating(j);
   it.genres = genreNames(j);
   it.people = castOf(j);
+  for (Person& p : crewOf(j)) it.people.push_back(std::move(p));
   it.primary = tmdbRef(ImageKind::Primary, str(j, "posterPath"));
   it.backdrop = tmdbRef(ImageKind::Backdrop, str(j, "backdropPath"));
   it.primaryAspect = 2.f / 3.f;
   if (const json* m = obj(j, "mediaInfo")) it.request = parseMediaInfo(*m);
+  Details& d = it.details;
+  d.budget = int64_t(num(j, "budget"));
+  d.revenue = int64_t(num(j, "revenue"));
+  d.originalLanguage = str(j, "originalLanguage");
+  d.studios = namesOf(j, "productionCompanies");
+  d.releases = releasesOf(j);
+  d.imdbId = str(j, "imdbId");
+  if (const json* ext = obj(j, "externalIds"); ext && d.imdbId.empty()) d.imdbId = str(*ext, "imdbId");
+  if (const json* c = obj(j, "collection")) d.collectionTmdbId = idText(*c, "id");
   return it;
 }
 
@@ -327,10 +404,36 @@ Item parseTv(const json& j) {
   it.officialRating = tvRating(j);
   it.genres = genreNames(j);
   it.people = castOf(j);
+  // The creators stand in the writers' place, as Jellyfin lists them.
+  if (const json* created = arr(j, "createdBy"))
+    for (auto& c : *created) {
+      Person p;
+      p.id = "tmdbp:" + idText(c, "id");
+      p.name = str(c, "name");
+      p.role = "Creator";
+      p.type = "Writer";
+      p.image = tmdbRef(ImageKind::Thumb, str(c, "profilePath"));
+      if (!p.name.empty()) it.people.push_back(std::move(p));
+    }
+  for (Person& p : crewOf(j)) it.people.push_back(std::move(p));
   it.primary = tmdbRef(ImageKind::Primary, str(j, "posterPath"));
   it.backdrop = tmdbRef(ImageKind::Backdrop, str(j, "backdropPath"));
   it.primaryAspect = 2.f / 3.f;
-  if (const json* ext = obj(j, "externalIds")) it.tvdbId = idText(*ext, "tvdbId");
+  Details& d = it.details;
+  d.originalLanguage = str(j, "originalLanguage");
+  d.studios = namesOf(j, "networks");
+  for (auto& c : namesOf(j, "productionCompanies"))
+    if (std::find(d.studios.begin(), d.studios.end(), c) == d.studios.end()) d.studios.push_back(c);
+  d.episodeCount = int(num(j, "numberOfEpisodes"));
+  if (const json* next = obj(j, "nextEpisodeToAir")) {
+    d.nextAirDate = str(*next, "airDate");
+    d.nextSeason = int(num(*next, "seasonNumber", -1));
+    d.nextEpisode = int(num(*next, "episodeNumber", -1));
+  }
+  if (const json* ext = obj(j, "externalIds")) {
+    it.tvdbId = idText(*ext, "tvdbId");
+    d.imdbId = str(*ext, "imdbId");
+  }
   const json* m = obj(j, "mediaInfo");
   if (m) {
     it.request = parseMediaInfo(*m);
@@ -406,6 +509,80 @@ std::vector<Item> parseRequests(const json& page) {
     it.request = parseRequestState(r);
     out.push_back(std::move(it));
   }
+  return out;
+}
+
+Ratings parseMovieRatings(const json& j) {
+  Ratings r;
+  if (const json* rt = obj(j, "rt")) {
+    r.critics = int(num(*rt, "criticsScore", -1));
+    r.audience = int(num(*rt, "audienceScore", -1));
+    r.criticsFresh = str(*rt, "criticsRating") != "Rotten";
+    r.audienceUpright = str(*rt, "audienceRating") != "Spilled";
+  }
+  if (const json* imdb = obj(j, "imdb")) r.imdb = num(*imdb, "criticsScore");
+  return r;
+}
+
+Ratings parseTvRatings(const json& j) {
+  Ratings r;
+  if (!j.is_object()) return r;
+  r.critics = int(num(j, "criticsScore", -1));
+  r.audience = int(num(j, "audienceScore", -1));
+  r.criticsFresh = str(j, "criticsRating") != "Rotten";
+  r.audienceUpright = str(j, "audienceRating") != "Spilled";
+  return r;
+}
+
+Item parsePerson(const json& j) {
+  Item it;
+  if (!j.is_object()) return it;
+  it.kind = ItemKind::Person;
+  it.tmdbId = idText(j, "id");
+  it.id = "tmdbp:" + it.tmdbId;
+  it.name = str(j, "name");
+  it.overview = str(j, "biography");
+  it.premiereDate = str(j, "birthday");
+  it.endDate = str(j, "deathday");
+  it.year = yearOf(it.premiereDate);
+  it.primary = tmdbRef(ImageKind::Thumb, str(j, "profilePath"));
+  it.primaryAspect = 2.f / 3.f;
+  it.details.birthPlace = str(j, "placeOfBirth");
+  it.details.department = str(j, "knownForDepartment");
+  it.details.imdbId = str(j, "imdbId");
+  return it;
+}
+
+std::vector<Item> parseCredits(const json& j) {
+  std::vector<Item> out;
+  auto add = [&](const json* list, bool cast) {
+    if (!list) return;
+    for (auto& c : *list) {
+      Item it = parseResult(c);
+      if (it.kind == ItemKind::Other || it.tmdbId.empty()) continue;
+      std::string part = cast ? str(c, "character") : str(c, "job");
+      Item* same = nullptr;
+      for (Item& o : out)
+        if (o.id == it.id) same = &o;
+      if (same) {
+        if (!part.empty() && same->details.credit.find(part) == std::string::npos)
+          same->details.credit += (same->details.credit.empty() ? "" : ", ") + part;
+        continue;
+      }
+      // Talk shows and award nights list everyone; leave out what has
+      // neither a poster nor a date.
+      if (!it.primary.valid() && it.premiereDate.empty()) continue;
+      it.details.credit = part;
+      out.push_back(std::move(it));
+    }
+  };
+  add(arr(j, "cast"), true);
+  add(arr(j, "crew"), false);
+  // Newest first; titles with no date yet (announced) lead.
+  std::stable_sort(out.begin(), out.end(), [](const Item& a, const Item& b) {
+    if (a.premiereDate.empty() != b.premiereDate.empty()) return a.premiereDate.empty();
+    return a.premiereDate > b.premiereDate;
+  });
   return out;
 }
 
