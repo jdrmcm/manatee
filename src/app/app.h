@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include "app/panel_host.h"
 #include "app/player_ui.h"
@@ -18,6 +19,7 @@
 #endif
 #include "core/config.h"
 #include "core/tasks.h"
+#include "gfx/backdrop_pass.h"
 #include "gfx/font.h"
 #include "gfx/painter.h"
 #include "gfx/panorama.h"
@@ -432,6 +434,20 @@ class App : public browse::BrowserHost {
   bool handsSeen_ = false;
   double handsLastSeen_ = -100;
   TintPass tintPass_;
+  // Glass styles: the blurred world behind each panel (ui/style.h), and
+  // what it was made from, to make it again when that changes.
+  struct BackdropKey {
+    unsigned panorama = 0;
+    float level = -1, passthrough = -1;
+    Vec3 eye, at;
+    Quat turn;
+    bool play = false;
+  };
+  BackdropPass backdropPass_;
+  std::unordered_map<const void*, BackdropKey> backdropKeys_;
+  BehindView behindFor(const Pose& pose, float width, float height, float radius, bool occluded) const;
+  void checkBackdrop(const void* key, const Pose& pose, bool& dirty);
+  void setBackdropFor(const void* key, int w, int h, const BehindView& v);
 
   // Library
   MainQueue mainQueue_;

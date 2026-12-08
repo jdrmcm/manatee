@@ -29,6 +29,7 @@ float luminance(Color c) {
 }  // namespace
 
 const Theme& theme() { return mutableTheme(); }
+Theme& editableTheme() { return mutableTheme(); }
 
 const std::vector<AccentOption>& accentOptions() {
   // Soft, light tones: none is a pure primary, and all hold up next to the

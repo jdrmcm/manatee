@@ -78,6 +78,7 @@
   X(PFNGLUNIFORM2FPROC, glUniform2f)                                       \
   X(PFNGLUNIFORM3FPROC, glUniform3f)                                       \
   X(PFNGLUNIFORM4FPROC, glUniform4f)                                       \
+  X(PFNGLUNIFORMMATRIX3FVPROC, glUniformMatrix3fv)                         \
   X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                         \
   X(PFNGLUNMAPBUFFERPROC, glUnmapBuffer)                                   \
   X(PFNGLUSEPROGRAMPROC, glUseProgram)                                     \
@@ -155,6 +156,7 @@ MT_GL_FUNCS(MT_GL_DECLARE)
 #define glUniform2f mt_glUniform2f
 #define glUniform3f mt_glUniform3f
 #define glUniform4f mt_glUniform4f
+#define glUniformMatrix3fv mt_glUniformMatrix3fv
 #define glUniformMatrix4fv mt_glUniformMatrix4fv
 #define glUnmapBuffer mt_glUnmapBuffer
 #define glUseProgram mt_glUseProgram

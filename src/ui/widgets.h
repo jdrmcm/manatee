@@ -9,6 +9,7 @@
 
 #include "media/image_loader.h"
 #include "ui/node.h"
+#include "ui/style.h"
 
 namespace mt::ui {
 
@@ -57,6 +58,7 @@ class Box : public Node {
   float shadowBlur = 0;
   bool frosted = false;
   bool popup = false;  // frosted, in the lighter popup shade
+  bool tile = false;   // drawn as a tile at rest (the view menu)
   void drawSelf(Painter& p) override;
 };
 
@@ -65,10 +67,17 @@ class Box : public Node {
 class Label : public Node {
  public:
   Label(std::string text = {}, int px = 24, FontWeight w = FontWeight::Regular)
-      : text_(std::move(text)), px_(px), weight_(w) {}
+      : text_(std::move(text)), px_(px), weight_(w) {
+    // Page headings get the style's treatment (ui/style.h).
+    if (w == FontWeight::SemiBold)
+      role = px == type::kPageHero ? TextRole::Hero : px == type::kPageTitle ? TextRole::Title
+           : px == type::kSection ? TextRole::Section : TextRole::Plain;
+  }
   void setText(const std::string& t);
   const std::string& text() const { return text_; }
   void setSize(int px) { if (px != px_) { px_ = px; shaped_ = false; invalidateLayout(); } }
+  void setRole(TextRole r) { if (r != role) { role = r; shaped_ = false; invalidateLayout(); } }
+  TextRole role = TextRole::Plain;
   void setWrap(float maxWidth, int maxLines);
   // The wrapped text was cut at maxLines (known after layout).
   bool truncated() const { return truncated_; }
@@ -84,6 +93,7 @@ class Label : public Node {
   void ensureShaped(FontSystem& fonts);
   std::string text_;
   int px_;
+  int shownPx_ = 0;  // px_ as the style draws it
   FontWeight weight_;
   float maxWidth_ = 0;
   int maxLines_ = 1;
@@ -107,6 +117,8 @@ struct ImageSlot {
   // Draws nothing until the texture is ready.
   void draw(Painter& p, Rect frame, float radius, Color tint, bool contain = false,
             Vec2 focus = {0.5f, 0.5f}) const;
+  // Where draw() would put the texture: false while it is not ready.
+  bool resolve(Rect frame, bool contain, Vec2 focus, unsigned& tex, Rect& dst, Rect& uv) const;
 };
 
 // Artwork node: an ImageSlot with a placeholder.

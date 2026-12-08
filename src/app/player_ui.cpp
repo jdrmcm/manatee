@@ -88,7 +88,7 @@ class IconWell : public Node {
  public:
   explicit IconWell(Icon icon) : icon_(icon) { width = height = 56; }
   void drawSelf(Painter& p) override {
-    p.circle(frame.center(), 28, Color::hex(0xFFFFFF1F));
+    p.circle(frame.center(), 28, theme().well);
     drawIcon(p, icon_, frame.center(), 28, theme().text);
   }
 
@@ -351,6 +351,7 @@ void PlayerUI::buildQuickBar() {
   auto caption = [&](const char* text) {
     auto* l = quickBox_->add<Label>(text, th.textSmall, FontWeight::SemiBold);
     l->color = th.textDim;
+    l->setRole(TextRole::Caption);
     l->padding = Insets{10, 4, 0, 0};
   };
   auto row = [&] {
@@ -377,6 +378,7 @@ void PlayerUI::buildQuickBar() {
   // Brightness: a tile that holds its own minus and plus.
   auto* light = view->add<Box>();
   light->fill = th.tile;
+  light->tile = true;
   light->radius = th.radiusCard;
   light->axis = Axis::Row;
   light->align = Align::Center;

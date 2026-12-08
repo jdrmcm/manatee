@@ -78,6 +78,13 @@ struct Theme {
   Color primary = Color::hex(0xE8EAEEFF);
   Color primaryHover = Color::hex(0xFFFFFFFF);
   Color rowHover = Color::hex(0x2A2D34FF);  // a list row under the ray
+  Color well = Color::hex(0xFFFFFF1F);       // the round well behind a tile's icon
+  Color wellHover = Color::hex(0xFFFFFF2E);
+  Color chip = Color::hex(0xFFFFFF26);        // a badge (4K, Dolby Vision)
+  Color chipBorder = Color::hex(0xFFFFFF80);  // the rating's outline
+  Color textMeta = Color::hex(0xD3D8DFFF);    // facts on a detail page
+  Color textCard = Color::hex(0xD5DAE1FF);    // a card's title at rest
+  Color glow = Color::hex(0xFFFFFF00);        // Ocean: the light around a lifted item
   // States. Hover (the ray) is the main highlight: a lift, a brighter
   // fill and a sheen. Keyboard and stick focus add a thin ring; a press
   // dips and brightens for a moment.
@@ -98,6 +105,7 @@ struct Theme {
   Color track = Color::hex(0xFFFFFF33);
   Color trackFill = Color::hex(0xF4F5F7FF);
   Color trackBuffered = Color::hex(0xFFFFFF55);
+  Color chapterMark = Color::hex(0x17181DFF);  // the gap cut at a chapter
 
   // Corner radii, in panel pixels.
   float radiusPanel = 36;  // player panels, popups
@@ -119,6 +127,8 @@ struct Theme {
 };
 
 const Theme& theme();
+// For the style to fill in (ui/style.cpp).
+Theme& editableTheme();
 
 // The accent colors offered in Settings. Each is light enough to read on
 // the dark pages and to carry dark text.

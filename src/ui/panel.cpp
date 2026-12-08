@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include "ui/style.h"
+
 namespace mt::ui {
 
 bool Panel::update(float dt, FontSystem& fonts) {
@@ -16,10 +18,12 @@ void Panel::render(Painter& p) {
   glClearColor(0, 0, 0, 0);
   glClear(GL_COLOR_BUFFER_BIT);
   p.begin(width, height);
+  p.setTextShadow(textShadow());
   p.pushOpacity(opacity_);
   root.draw(p);
   p.popOpacity();
   p.end();
+  p.setTextShadow({0, 0, 0, 0});
   root.dirty = false;
 }
 

@@ -151,6 +151,7 @@ bool Panorama::step() {
     glGenTextures(1, &tex_);
     glBindTexture(GL_TEXTURE_2D, tex_);
     glTexStorage2D(GL_TEXTURE_2D, GLsizei(image_->levels.size()), GL_SRGB8_ALPHA8, image_->width, image_->height);
+    width_ = image_->width;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);

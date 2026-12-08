@@ -50,8 +50,13 @@ class Painter {
   // A rounded rect shaded from `top` to `bottom`.
   void rect(const Rect& r, float radius, Color top, Color bottom);
   void stroke(const Rect& r, float radius, float width, Color c);
+  // A border shaded from `top` to `bottom` (a rim lit from above).
+  void stroke(const Rect& r, float radius, float width, Color top, Color bottom);
   // Linear blend from `from` to `to`, top to bottom or left to right.
   void gradient(const Rect& r, Color from, Color to, bool vertical = true);
+  // Bilinear blend of four corners: top left, top right, bottom right,
+  // bottom left.
+  void gradient(const Rect& r, const Color corners[4]);
   void shadow(const Rect& r, float radius, float blur, Color c);
   void circle(Vec2 c, float radius, Color fill) { rect({c.x - radius, c.y - radius, 2 * radius, 2 * radius}, radius, fill); }
   void line(Vec2 a, Vec2 b, float width, Color c);  // round caps
@@ -62,6 +67,14 @@ class Painter {
   void text(const ShapedText& t, Vec2 baseline, Color c);
   // Textures hold straight alpha.
   void image(GLuint tex, const Rect& r, Color tint, float radius = 0, Rect uv = {0, 0, 1, 1});
+  // The same with a tint per corner (TL, TR, BR, BL), for artwork that
+  // fades out by its alpha, and `grain`: noise added in linear light.
+  void image(GLuint tex, const Rect& r, const Color corners[4], float radius, Rect uv, float grain = 0);
+  // Clears everything outside the rounded rect `r` to transparent.
+  void keepInside(const Rect& r, float radius);
+  // A soft shadow under all text drawn from here on (alpha 0: none).
+  void setTextShadow(Color c) { textShadow_ = c; }
+  Color textShadow() const { return textShadow_; }
 
   void pushClip(const Rect& r);
   void popClip();
@@ -99,6 +112,7 @@ class Painter {
   std::vector<Rect> clips_;
   std::vector<float> opacity_{1.0f};
   std::vector<Vec2> offsets_{Vec2{0, 0}};
+  Color textShadow_{0, 0, 0, 0};
 };
 
 }  // namespace mt

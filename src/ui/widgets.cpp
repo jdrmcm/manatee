@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "gfx/texture_cache.h"
+#include "ui/style.h"
 #include "ui/text.h"
 
 namespace mt::ui {
@@ -290,39 +291,8 @@ Rect liftedRect(const Rect& f, const Look& k, float scale) {
   return {c.x - f.w * 0.5f * s, c.y - f.h * 0.5f * s, f.w * s, f.h * s};
 }
 
-void drawElevation(Painter& p, const Rect& r, float radius, float lift, bool rest) {
-  const Theme& th = theme();
-  float a = rest ? lerpf(th.restShadow.alpha, th.liftShadow.alpha, lift) : th.liftShadow.alpha * lift;
-  if (a < 0.003f) return;
-  float blur = rest ? lerpf(th.restShadow.blur, th.liftShadow.blur, lift) : th.liftShadow.blur;
-  float dy = rest ? lerpf(th.restShadow.offsetY, th.liftShadow.offsetY, lift) : th.liftShadow.offsetY * lift;
-  p.shadow(r.offset(0, dy), radius, blur, Color{0, 0, 0, a});
-}
-
-void drawSheen(Painter& p, const Rect& r, float radius, float k) {
-  if (k < 0.003f) return;
-  Color top = theme().sheen.withAlpha(theme().sheen.a * k);
-  p.rect(r, radius, top, top.withAlpha(0));
-}
-
-void drawFlash(Painter& p, const Rect& r, float radius, float press) {
-  if (press < 0.003f) return;
-  p.rect(r, radius, theme().flash.withAlpha(theme().flash.a * press));
-}
-
-void drawFocusRing(Painter& p, const Rect& r, float radius, float k) {
-  if (k < 0.003f) return;
-  const Theme& th = theme();
-  float g = th.focusRingGap + th.focusRingWidth * 0.5f;
-  p.stroke(r.inset(-g), radius + g, th.focusRingWidth, th.focus.withAlpha(th.focus.a * k * k));
-}
-
-void drawSurface(Painter& p, const Rect& r, float radius, float shadowBlur, bool popup) {
-  const Theme& th = theme();
-  if (shadowBlur > 0) p.shadow(r.offset(0, shadowBlur * 0.3f), radius, shadowBlur, th.shadow);
-  p.rect(r, radius, popup ? th.popupTop : th.panelTop, popup ? th.popup : th.panel);
-  p.stroke(r, radius, 1.5f, th.panelBorder);
-}
+// drawElevation, drawSheen, drawFlash, drawFocusRing and drawSurface are
+// in ui/style.cpp: each style draws them its own way.
 
 void drawChevron(Painter& p, Vec2 c, float size, Color col) {
   float u = size / 24.0f;
@@ -335,6 +305,10 @@ void drawChevron(Painter& p, Vec2 c, float size, Color col) {
 void Box::drawSelf(Painter& p) {
   if (frosted || popup) {
     drawSurface(p, frame, radius, shadowBlur, popup);
+    return;
+  }
+  if (tile && style() != StyleId::Current) {
+    drawTileBack(p, frame, radius, Look{});
     return;
   }
   if (shadowBlur > 0) p.shadow(frame.offset(0, shadowBlur * 0.25f), radius, shadowBlur, theme().shadow);
@@ -367,7 +341,13 @@ void Label::setWrap(float maxWidth, int maxLines) {
 
 void Label::ensureShaped(FontSystem& fonts) {
   if (shaped_) return;
-  TextLayout tl = layoutText(fonts, text_, px_, weight_, maxWidth_, maxLines_);
+  TypeLook tlook = typeFor(role, px_, weight_, color);
+  shownPx_ = tlook.px;
+  TextLayout tl = layoutText(fonts, tlook.upper ? upperAscii(text_) : text_, tlook.px, tlook.weight, maxWidth_, maxLines_);
+  if (tlook.tracking != 0) {
+    for (auto& l : tl.lines) applyTracking(l, tlook.tracking);
+    for (auto& l : tl.lines) tl.width = std::max(tl.width, l.width);
+  }
   lines_ = std::move(tl.lines);
   textWidth_ = tl.width;
   truncated_ = tl.truncated;
@@ -378,12 +358,13 @@ Vec2 Label::measureContent(FontSystem& fonts) {
   ensureShaped(fonts);
   int n = std::max<int>(1, int(lines_.size()));
   if (text_.empty()) n = 1;
-  return {std::ceil(textWidth_), std::ceil(px_ * lineSpacing * n)};
+  return {std::ceil(textWidth_), std::ceil(shownPx_ * lineSpacing * n)};
 }
 
 void Label::drawSelf(Painter& p) {
   ensureShaped(p.fonts());
-  float lineH = px_ * lineSpacing;
+  float lineH = shownPx_ * lineSpacing;
+  Color col = accentColor ? theme().accent : role != TextRole::Plain ? typeFor(role, px_, weight_, color).color : color;
   Rect box{frame.x + padding.l, frame.y + padding.t, frame.w - padding.l - padding.r, frame.h - padding.t - padding.b};
   for (size_t i = 0; i < lines_.size(); ++i) {
     const ShapedText& t = lines_[i];
@@ -392,7 +373,7 @@ void Label::drawSelf(Painter& p) {
     if (textAlign == Align::End) x = box.right() - t.width;
     float top = lines_.size() == 1 ? box.y + (box.h - lineH) * 0.5f : box.y + lineH * float(i);
     float baseline = top + (lineH - (t.ascender - t.descender)) * 0.5f + t.ascender;
-    p.text(t, {std::round(x), std::round(baseline)}, accentColor ? theme().accent : color);
+    p.text(t, {std::round(x), std::round(baseline)}, col);
   }
 }
 
@@ -425,11 +406,19 @@ bool ImageSlot::step(bool& redraw) {
 }
 
 void ImageSlot::draw(Painter& p, Rect frame, float radius, Color tint, bool contain, Vec2 focus) const {
+  unsigned tex = 0;
+  Rect dst, uv;
+  if (!resolve(frame, contain, focus, tex, dst, uv)) return;
+  p.image(tex, dst, tint.withAlpha(tint.a * alpha), contain ? 0 : radius, uv);
+}
+
+bool ImageSlot::resolve(Rect frame, bool contain, Vec2 focus, unsigned& tex, Rect& dst, Rect& uv) const {
   TextureCache* cache = TextureCache::instance();
   const CachedTexture* t = cache && req.valid() ? cache->get(req) : nullptr;
-  if (!t || alpha <= 0) return;
-  Rect uv{0, 0, 1, 1};
-  Rect dst = frame;
+  if (!t || alpha <= 0) return false;
+  tex = t->id;
+  uv = {0, 0, 1, 1};
+  dst = frame;
   float ia = float(t->width) / float(std::max(1, t->height));
   float fa = frame.w / std::max(1.f, frame.h);
   if (contain) {
@@ -447,7 +436,7 @@ void ImageSlot::draw(Painter& p, Rect frame, float radius, Color tint, bool cont
     float h = ia / fa;
     uv = {0, (1 - h) * focus.y, 1, h};
   }
-  p.image(t->id, dst, tint.withAlpha(tint.a * alpha), contain ? 0 : radius, uv);
+  return true;
 }
 
 bool Image::animateSelf(float dt) {
@@ -496,29 +485,47 @@ void Button::drawSelf(Painter& p) {
   Vec2 c = r.center();
   float radius = r.h * 0.5f;
 
-  Color fill, fg;
-  if (selected_) {
-    fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
-    fg = th.textOnAccent;
-  } else if (primary) {
-    fill = mix(th.primary, th.primaryHover, k.lift);
-    fg = th.textOnPrimary;
+  Color fg;
+  Color disc{0, 0, 0, 0}, onDisc{0, 0, 0, 0};
+  if (style() != StyleId::Current) {
+    if (style_ == Style::Pill) radius = controlRadius(r.h, false);
+    ControlKind kind = selected_ ? ControlKind::Chosen : primary ? ControlKind::Primary
+                     : quiet ? ControlKind::Quiet : ControlKind::Secondary;
+    ControlPaint cp = drawControl(p, r, radius, k, kind, selected_, enabled);
+    fg = cp.fg;
+    disc = cp.iconDisc;
+    onDisc = cp.iconOnDisc;
   } else {
-    Color rest = quiet ? th.control.withAlpha(0) : th.control;
-    fill = mix(rest, th.controlHover, k.lift);
-    fg = enabled ? th.text : th.textFaint;
+    Color fill;
+    if (selected_) {
+      fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
+      fg = th.textOnAccent;
+    } else if (primary) {
+      fill = mix(th.primary, th.primaryHover, k.lift);
+      fg = th.textOnPrimary;
+    } else {
+      Color rest = quiet ? th.control.withAlpha(0) : th.control;
+      fill = mix(rest, th.controlHover, k.lift);
+      fg = enabled ? th.text : th.textFaint;
+    }
+    drawElevation(p, r, radius, k.lift, primary || selected_);
+    if (fill.a > 0.002f) p.rect(r, radius, fill);
+    drawSheen(p, r, radius, k.lift * (quiet && !selected_ ? 0.5f : 1.f));
+    drawFlash(p, r, radius, k.press);
+    drawFocusRing(p, r, radius, k.focus);
   }
-  drawElevation(p, r, radius, k.lift, primary || selected_);
-  if (fill.a > 0.002f) p.rect(r, radius, fill);
-  drawSheen(p, r, radius, k.lift * (quiet && !selected_ ? 0.5f : 1.f));
-  drawFlash(p, r, radius, k.press);
-  drawFocusRing(p, r, radius, k.focus);
 
   if (style_ == Style::Round) {
+    if (disc.a > 0) {
+      p.circle(c, r.h * 0.5f - 2 * scale, disc);
+      fg = onDisc;
+    }
     drawIcon(p, icon_, c, iconSize * scale, fg);
   } else {
     float x = r.x + th.space5 * scale;
-    drawIcon(p, icon_, {x + iconSize * 0.5f * scale, c.y}, iconSize * scale, fg);
+    if (disc.a > 0) p.circle({x + iconSize * 0.5f * scale, c.y}, iconSize * 0.78f * scale, disc);
+    drawIcon(p, icon_, {x + iconSize * 0.5f * scale, c.y}, iconSize * scale * (disc.a > 0 ? 0.8f : 1.f),
+             disc.a > 0 ? onDisc : fg);
     if (!label_.empty()) {
       float bx = x + (iconSize + th.space3) * scale;
       float baseline = c.y + (shaped_.ascender + shaped_.descender) * 0.5f;
@@ -568,11 +575,7 @@ void Tile::drawSelf(Painter& p) {
   Rect r = liftedRect(frame, k, th.liftButton - 0.01f);
   float s = r.w / std::max(1.f, frame.w);
   float radius = th.radiusCard * s;
-  drawElevation(p, r, radius, k.lift);
-  p.rect(r, radius, mix(th.tile, th.controlHover, k.lift));
-  drawSheen(p, r, radius, k.lift);
-  drawFlash(p, r, radius, k.press);
-  drawFocusRing(p, r, radius, k.focus);
+  drawTileBack(p, r, radius, k);
 
   Color fg = enabled ? th.text : th.textFaint;
   float x = r.x + 16 * s;
@@ -587,7 +590,7 @@ void Tile::drawSelf(Painter& p) {
   } else {
     // The icon in a round well: accent when on.
     Vec2 ic{x + 28 * s, cy};
-    Color well = on_ ? th.accent : mix(Color::hex(0xFFFFFF1F), Color::hex(0xFFFFFF2E), k.lift);
+    Color well = wellColor(on_, k.lift);
     p.circle(ic, 28 * s, well);
     drawIcon(p, icon_, ic, 28 * s, on_ ? th.textOnAccent : fg);
     x = ic.x + 28 * s + 16 * s;
@@ -620,12 +623,16 @@ void ListItem::drawSelf(Painter& p) {
   const Theme& th = theme();
   Look k = lookOf(*this);
   Rect r = liftedRect(frame.inset(2), k, th.liftRow);
-  if (k.lift > 0.002f) {
-    drawElevation(p, r, th.radiusItem, k.lift * 0.6f);
-    p.rect(r, th.radiusItem, th.controlHover.withAlpha(th.controlHover.a * k.lift));
+  if (style() != StyleId::Current) {
+    drawRowHighlight(p, r, th.radiusItem, k);
+  } else {
+    if (k.lift > 0.002f) {
+      drawElevation(p, r, th.radiusItem, k.lift * 0.6f);
+      p.rect(r, th.radiusItem, th.controlHover.withAlpha(th.controlHover.a * k.lift));
+    }
+    drawFlash(p, r, th.radiusItem, k.press);
+    drawFocusRing(p, r.inset(4), th.radiusItem - 2, k.focus);
   }
-  drawFlash(p, r, th.radiusItem, k.press);
-  drawFocusRing(p, r.inset(4), th.radiusItem - 2, k.focus);
   Color fg = th.text;
   if (selected) drawIcon(p, Icon::Check, {r.x + 30, r.center().y}, 24, th.accent);
   float x = r.x + 60;
@@ -713,13 +720,7 @@ void Row::drawSelf(Painter& p) {
   if (!focusable) k = {};
   Rect r = liftedRect(frame, k, th.liftRow);
   float radius = th.radiusItem;
-  if (k.lift > 0.002f) {
-    drawElevation(p, r, radius, k.lift * 0.8f);
-    p.rect(r, radius, mix(th.group, th.rowHover, k.lift));
-    drawSheen(p, r, radius, k.lift * 0.6f);
-  }
-  drawFlash(p, r, radius, k.press);
-  drawFocusRing(p, r, radius, k.focus);
+  drawRowHighlight(p, r, radius, k);
   // The hairline under the row, from the text on; gone around a lifted row.
   if (!last && k.lift < 0.999f)
     p.rect({frame.x + 28, frame.bottom() - 1, frame.w - 28, 1}, 0, th.separator.withAlpha(th.separator.a * (1 - k.lift)));
@@ -742,7 +743,9 @@ void Row::drawSelf(Painter& p) {
     right -= 36;
   }
   Color valueCol = kind_ == Kind::Toggle ? (on_ ? th.accent : th.textDim) : valueAccent ? th.accent : th.textDim;
-  if (!value_.empty()) {
+  if (kind_ == Kind::Toggle && switchToggles()) {
+    right -= drawSwitch(p, {right, top}, on_, k.lift) + 24;
+  } else if (!value_.empty()) {
     float base = top + (valueS_.ascender + valueS_.descender) * 0.5f;
     float vx = right - valueS_.width;
     float maxW = (r.right() - x) * 0.55f;
@@ -779,6 +782,7 @@ Group::Group(float width, const std::string& headingText, const std::string& not
   if (!headingText.empty()) {
     heading = add<Label>(headingText, type::kPageMeta, FontWeight::SemiBold);
     heading->color = theme().textDim;
+    heading->setRole(TextRole::GroupHeading);
     heading->padding = Insets{28, 0, 0, 0};
   }
   rows = add<Node>();
@@ -814,7 +818,7 @@ void Group::afterArrange() {
 void Group::drawSelf(Painter& p) {
   bool any = false;
   for (auto& c : rows->children) any |= c->visible;
-  if (any) p.rect(rows->frame, theme().radiusCard, theme().group);
+  if (any) drawGroupBack(p, rows->frame, theme().radiusCard);
 }
 
 // ---------------------------------------------------------------- ScrollList
@@ -1004,7 +1008,7 @@ void ScrubBar::drawSelf(Painter& p) {
   for (double ch : chapters_) {
     if (duration_ <= 0 || ch <= 0.5 || ch >= duration_ - 0.5) continue;
     float x = tr.x + tr.w * float(ch / duration_);
-    p.rect({x - 1.5f, tr.y - 1, 3, tr.h + 2}, 0, th.panel.withAlpha(1));
+    p.rect({x - 1.5f, tr.y - 1, 3, tr.h + 2}, 0, th.chapterMark);
   }
   // Thumb: shows when the bar is pointed at, held or focused.
   Vec2 tc{tr.x + tr.w * frac, tr.center().y};

@@ -87,6 +87,7 @@
 #include "app/player_ui.h"
 #include "ui/collections.h"
 #include "ui/focus.h"
+#include "ui/style.h"
 #include "ui/theme.h"
 
 using namespace mt;
@@ -2327,6 +2328,34 @@ static void testAccents() {
   CHECK(near(ui::theme().accent.g, ((0x4FC7B6FF >> 16) & 255) / 255.f));
   ui::setAccent("no-such-accent");
   CHECK(ui::accentId() == ui::kDefaultAccent);
+}
+
+// Each style parses by name, keeps body text readable on its own page and
+// panels, and leaves the current look as it was when set back.
+static void testStyles() {
+  ui::StyleId s;
+  CHECK(!ui::parseStyle("plaid", s));
+  for (ui::StyleId id : {ui::StyleId::Glass, ui::StyleId::Ocean, ui::StyleId::Floating, ui::StyleId::Current}) {
+    CHECK(ui::parseStyle(ui::styleName(id), s) && s == id);
+    ui::setStyle(id);
+    const ui::Theme& t = ui::theme();
+    Color page = t.page, panel = t.panel;
+    page.a = panel.a = 1;
+    CHECK(ui::contrast(t.text, page) >= 7);
+    CHECK(ui::contrast(t.text, panel) >= 7);
+    CHECK(ui::contrast(t.textDim, panel) >= 4.5f);
+    CHECK(ui::typeFor(ui::TextRole::Section, ui::type::kSection, FontWeight::SemiBold, t.text).px >= ui::type::kPageSmall);
+  }
+  CHECK(ui::style() == ui::StyleId::Current);
+  CHECK(!ui::pageSeeThrough());
+  CHECK(near(ui::theme().page.r, Color::hex(0x0B0C10FF).r));
+  CHECK(ui::typeFor(ui::TextRole::Title, 52, FontWeight::SemiBold, ui::theme().text).px == 52);
+  ShapedText t;
+  t.glyphs = {{1, 0, 0, 0}, {2, 10, 0, 1}, {3, 20, 0, 2}};
+  t.width = 30;
+  ui::applyTracking(t, 2);
+  CHECK(near(t.glyphs[2].x, 24) && near(t.width, 34));
+  CHECK(ui::upperAscii("Next up é") == "NEXT UP é");
 }
 
 // ---------------------------------------------------------------- YouTube
@@ -4972,6 +5001,7 @@ int main() {
   testPinned();
   testEnvironments();
   testAccents();
+  testStyles();
   testFacing();
   testSidePanel();
   testMove();

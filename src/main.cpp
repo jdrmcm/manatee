@@ -13,6 +13,7 @@
 #include "core/paths.h"
 #include "media/background.h"
 #include "platform/frontend.h"
+#include "ui/style.h"
 
 namespace {
 
@@ -50,7 +51,8 @@ void usage() {
       "  --verbose          debug logging\n"
       "\n"
       "Environment: MATINEE_HEADLESS=1, MATINEE_SCRIPT=..., MATINEE_MUTE=1,\n"
-      "MATINEE_DEV_SESSION=1 or a path, MATINEE_FRAMELOG=1 (a line per XR frame)\n"
+      "MATINEE_DEV_SESSION=1 or a path, MATINEE_FRAMELOG=1 (a line per XR frame),\n"
+      "MATINEE_STYLE=current, glass, ocean or floating (the look of the UI)\n"
       "\n"
       "The log goes to $XDG_STATE_HOME/matinee/matinee.log (<config-dir>/logs\n"
       "with --config-dir).");
@@ -144,6 +146,13 @@ int main(int argc, char** argv) {
     } else {
       o.app.media = a;
     }
+  }
+  if (const char* s = std::getenv("MATINEE_STYLE"); s && *s) {
+    mt::ui::StyleId st;
+    if (mt::ui::parseStyle(s, st))
+      mt::ui::setStyle(st);
+    else
+      std::fprintf(stderr, "unknown MATINEE_STYLE %s (current, glass, ocean, floating)\n", s);
   }
   namespace bg = mt::media::background;
   bg::LaunchOptions launch{o.app.configDir, o.app.cacheDir, o.app.devSession};

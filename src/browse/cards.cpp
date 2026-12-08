@@ -275,8 +275,8 @@ void Card::drawSelf(Painter& p) {
   Rect r{c.x - base.w * 0.5f * grow, c.y - base.h * 0.5f * grow, base.w * grow, base.h * grow};
   float radius = round ? r.w * 0.5f : th.radiusCard * grow;
 
-  drawElevation(p, r, radius, lift);
-  if (image_.alpha < 1) p.rect(r, radius, placeholder_ ? Color::hex(0x16181CFF) : th.placeholder);
+  drawCardUnder(p, r, radius, k, frame);
+  if (image_.alpha < 1) p.rect(r, radius, placeholder_ && ui::style() == ui::StyleId::Current ? Color::hex(0x16181CFF) : th.placeholder);
   bool more = style_ == Style::More || more_;
   if (more) drawIcon(p, Icon::Grid, {c.x, c.y - 22}, 40, mix(th.textDim, th.text, lift));
   if (!fallbackText_.empty() && image_.alpha < 1) {
@@ -290,8 +290,7 @@ void Card::drawSelf(Painter& p) {
   }
   image_.draw(p, r, radius, Color{1, 1, 1, 1});
   // A soft light across the top of a lifted card, and the press flash.
-  drawSheen(p, r, radius, lift);
-  drawFlash(p, r, radius, k.press);
+  drawCardOver(p, r, radius, k);
 
   // Watched state.
   if (hasItem_) {
@@ -370,7 +369,7 @@ void Card::drawSelf(Painter& p) {
       float x = round ? cx - t.width * 0.5f : cx;
       return Vec2{std::round(x), std::round(y)};
     };
-    Color titleCol = mix(Color::hex(0xD5DAE1FF), th.text, lift);
+    Color titleCol = mix(th.textCard, th.text, lift);
     float y = ty + kTitlePx;
     if (video) {
       for (auto& line : titleLines_) {
@@ -479,24 +478,71 @@ bool Backdrop::animateSelf(float dt) {
   return moving;
 }
 
+namespace {
+
+// Blending is in linear light, where a dark veil reads weaker than its
+// alpha: keep the text side close to solid and ease out from there.
+const float kVeilStops[][2] = {{0, 0.97f}, {560, 0.93f}, {900, 0.72f}, {1180, 0.35f}, {1450, 0.0f}};
+
+// How much of the page covers the picture at x (the text side).
+float veilAt(float x) {
+  for (int i = 0; i + 1 < 5; ++i)
+    if (x <= kVeilStops[i + 1][0]) {
+      float t = (x - kVeilStops[i][0]) / (kVeilStops[i + 1][0] - kVeilStops[i][0]);
+      return lerpf(kVeilStops[i][1], kVeilStops[i + 1][1], clampf(t, 0, 1));
+    }
+  return 0;
+}
+
+// The picture fading out by its own alpha where the page would cover it:
+// on pages that show the world behind them nothing can cover it.
+void drawFaded(Painter& p, const ui::ImageSlot& slot, float alpha, float solidFrom) {
+  unsigned tex = 0;
+  Rect dst, uv;
+  if (!slot.resolve({0, 0, 1920, 1080}, false, {0.5f, 0.2f}, tex, dst, uv)) return;
+  alpha *= slot.alpha;
+  float top = std::max(221.f, solidFrom - 420);
+  const float xs[] = {0, 560, 900, 1180, 1450, 1920};
+  const float ys[] = {0, 220, top, solidFrom};
+  auto vAt = [&](float y) {
+    if (y <= 220) return 0.65f * (1 - y / 220);
+    if (y <= top) return 0.f;
+    return clampf((y - top) / std::max(1.f, solidFrom - top), 0, 1);
+  };
+  for (int j = 0; j < 3; ++j)
+    for (int i = 0; i < 5; ++i) {
+      Rect cell{xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]};
+      if (cell.w <= 0 || cell.h <= 0) continue;
+      auto a = [&](float x, float y) { return Color{1, 1, 1, alpha * (1 - veilAt(x)) * (1 - vAt(y))}; };
+      Color cs[4] = {a(cell.x, cell.y), a(cell.right(), cell.y), a(cell.right(), cell.bottom()), a(cell.x, cell.bottom())};
+      if (cs[0].a + cs[1].a + cs[2].a + cs[3].a < 0.004f) continue;
+      Rect cuv{uv.x + (cell.x - dst.x) / dst.w * uv.w, uv.y + (cell.y - dst.y) / dst.h * uv.h, cell.w / dst.w * uv.w,
+               cell.h / dst.h * uv.h};
+      p.image(tex, cell, cs, 0, cuv);
+    }
+}
+
+}  // namespace
+
 void Backdrop::drawSelf(Painter& p) {
   Rect r{0, 0, 1920, 1080};
   float k = fade_.running() ? fade_.value() : 1.f;
   float vis = 1.f - 0.6f * dim_;
+  if (fadesImages()) {
+    if (k < 1) drawFaded(p, prev_, vis, solidFrom);
+    drawFaded(p, cur_, vis * k, solidFrom);
+    return;
+  }
   if (k < 1) prev_.draw(p, r, 0, Color{1, 1, 1, vis}, false, {0.5f, 0.2f});
   p.pushOpacity(k);
   cur_.draw(p, r, 0, Color{1, 1, 1, vis}, false, {0.5f, 0.2f});
   p.popOpacity();
-  Color bg = look::bg();
-  // Blending is in linear light, where a dark veil reads weaker than its
-  // alpha: keep the text side close to solid and ease out from there.
-  const float stops[][2] = {{0, 0.97f}, {560, 0.93f}, {900, 0.72f}, {1180, 0.35f}, {1450, 0.0f}};
   for (int i = 0; i + 1 < 5; ++i)
-    p.gradient({stops[i][0], 0, stops[i + 1][0] - stops[i][0], 1080}, bg.withAlpha(stops[i][1]),
-               bg.withAlpha(stops[i + 1][1]), false);
-  p.gradient({0, 0, 1920, 220}, bg.withAlpha(0.65f), bg.withAlpha(0.0f), true);
-  p.gradient({0, solidFrom - 420, 1920, 420}, bg.withAlpha(0.0f), bg, true);
-  p.rect({0, solidFrom, 1920, 1080 - solidFrom}, 0, bg);
+    drawPageVeil(p, {kVeilStops[i][0], 0, kVeilStops[i + 1][0] - kVeilStops[i][0], 1080}, kVeilStops[i][1],
+                 kVeilStops[i + 1][1], false);
+  drawPageVeil(p, {0, 0, 1920, 220}, 0.65f, 0.0f, true);
+  drawPageVeil(p, {0, solidFrom - 420, 1920, 420}, 0.0f, 1.f, true);
+  drawPageVeil(p, {0, solidFrom, 1920, 1080 - solidFrom}, 1, 1, true);
 }
 
 // ---------------------------------------------------------------- MetaRow
@@ -533,7 +579,7 @@ void MetaRow::drawSelf(Painter& p) {
   const Theme& th = theme();
   float x = frame.x;
   float cy = frame.center().y;
-  Color text = Color::hex(0xD3D8DFFF);
+  Color text = th.textMeta;
   for (size_t i = 0; i < parts_.size() && i < shaped_.size(); ++i) {
     const ShapedText& t = shaped_[i];
     float base = std::round(cy + (t.ascender + t.descender) * 0.5f);
@@ -544,14 +590,14 @@ void MetaRow::drawSelf(Painter& p) {
         break;
       case Kind::Box: {
         Rect b{x, cy - 16, t.width + 20, 32};
-        p.stroke(b, 6, 2, Color::hex(0xFFFFFF80));
+        p.stroke(b, 6, 2, th.chipBorder);
         p.text(t, {std::round(x + 10), base}, text);
         x += b.w;
         break;
       }
       case Kind::Badge: {
         Rect b{x, cy - 16, t.width + 20, 32};
-        p.rect(b, 6, Color::hex(0xFFFFFF26));
+        p.rect(b, 6, th.chip);
         p.text(t, {std::round(x + 10), base}, th.text);
         x += b.w;
         break;
