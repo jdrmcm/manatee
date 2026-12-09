@@ -1,0 +1,15 @@
+// SteamPipe depot build script: the Linux arm64 depot, the whole of
+// dist-steam/. Replace 1000001 with the depot ID (also in app_build.vdf).
+// Upload from Linux: SteamPipe keeps the executable bit of manatee.sh,
+// bin/manatee and libexec/uxplay as it finds them on disk.
+"DepotBuild"
+{
+	"DepotID" "1000001" // PLACEHOLDER: the depot ID
+	"FileMapping"
+	{
+		"LocalPath" "*"
+		"DepotPath" "."
+		"Recursive" "1"
+	}
+	"FileExclusion" "*.debug"
+}

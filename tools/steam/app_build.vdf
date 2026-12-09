@@ -1,0 +1,17 @@
+// SteamPipe app build script for Manatee. Run from this folder:
+//   steamcmd +login <account> +run_app_build "$PWD/app_build.vdf" +quit
+// Replace 1000000 with the App ID Steamworks gives (two places, here and
+// in depot_build.vdf) and 1000001 with the Linux arm64 depot's ID.
+"AppBuild"
+{
+	"AppID" "1000000" // PLACEHOLDER: the App ID
+	"Desc" "Manatee build" // shows in the build list on the partner site
+	"ContentRoot" "../../dist-steam/" // tools/steam-depot.sh lays it out
+	"BuildOutput" "../../build-steam-pipe/" // logs and cache, outside the depot
+	"SetLive" "" // empty: set the branch live by hand on the partner site
+	"Preview" "0" // 1 checks the files without uploading
+	"Depots"
+	{
+		"1000001" "depot_build.vdf" // PLACEHOLDER: the depot ID
+	}
+}

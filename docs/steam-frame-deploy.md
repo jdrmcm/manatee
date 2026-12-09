@@ -71,6 +71,9 @@ which prints nothing. Paste media URL then takes links to media files
 and HLS or DASH playlists only, and says so when given a page address.
 Builds from source keep the option on by default, and so does the
 script. With `YOUTUBE=0` the script also strips the program.
+`tools/steam-depot.sh` makes that build and lays it out as a Steam depot
+in `dist-steam/`; [steam-release.md](steam-release.md) covers the upload
+and the rest of the release.
 
 Settings, About shows the address of the source code and opens a
 Licences page: the MIT licence and `NOTICE` (both built into the
