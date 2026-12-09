@@ -414,7 +414,7 @@ CommentsPanel::CommentsPanel(FocusManager& focus, std::function<media::Repositor
   box_->shadowBlur = 16;
   box_->axis = Axis::Column;
   box_->align = Align::Stretch;
-  box_->padding = Insets{kPad, 18, kPad, 12};
+  box_->padding = Insets{kPad, 18, kPad, 18};  // the list stops clear of the round corners
   box_->gap = 10;
 
   Node* head = box_->add<Node>();
@@ -579,9 +579,13 @@ void CommentsPanel::setSeeThrough(bool on) {
 }
 
 void CommentsPanel::fitList(ScrollList* list) {
-  // The list takes what the box has left below the rows above it.
+  // The list takes what the box has left below the rows above it. The
+  // box's bottom comes from the panel, not from its frame: a list taller
+  // than the room pushes the box past the panel's edge, and measuring from
+  // there would keep it there, cut off square at the bottom.
   if (!list || box_->frame.h <= 0) return;
-  float h = std::max(80.f, box_->frame.bottom() - box_->padding.b - list->frame.y);
+  float bottom = float(panel.height) - kMargin - box_->padding.b;
+  float h = std::max(80.f, bottom - list->frame.y);
   if (std::fabs(h - list->maxHeight) > 0.5f) {
     list->maxHeight = h;
     list->invalidateLayout();
