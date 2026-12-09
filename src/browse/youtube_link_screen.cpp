@@ -71,7 +71,7 @@ class YoutubeLinkScreen : public Screen {
     status_->setWrap(1100, 2);
 
     auto* note = root_->add<Label>(
-        "The phone can then send videos here and control them while matinee runs. The phone and the headset "
+        "The phone can then send videos here and control them while Manatee runs. The phone and the headset "
         "do not need to be on the same network.",
         look::kSmall);
     note->color = theme().textDim;

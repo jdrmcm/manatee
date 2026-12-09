@@ -1025,7 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
             code = "%06d" % secrets.randbelow(10**6)
             pending[secret] = 0
             codes[code] = secret
-            if 'Client="matinee"' in self.headers.get("Authorization", ""):
+            if 'Client="Manatee"' in self.headers.get("Authorization", ""):
                 by_app.add(secret)
             return self.reply(200, {"Code": code, "Secret": secret})
         if path == "/Users/AuthenticateWithQuickConnect":

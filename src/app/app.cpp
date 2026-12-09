@@ -17,7 +17,7 @@
 #include "media/jellyfin_api.h"
 #include "media/media_url.h"
 #include "media/tracks.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/youtube_repository.h"
 #endif
 #include "scene/side_panel.h"
@@ -31,11 +31,11 @@ namespace {
 // The store used with no Jellyfin session before any sign-in.
 constexpr const char* kLocalStore = "local";
 
-// When a web video's stream addresses stop working. MATINEE_WEB_EXPIRE_S
+// When a web video's stream addresses stop working. MANATEE_WEB_EXPIRE_S
 // pretends they last that many seconds (to test the reopening).
 int64_t webStreamExpiry(const std::string& url) {
   int64_t now = int64_t(std::time(nullptr));
-  if (const char* e = std::getenv("MATINEE_WEB_EXPIRE_S"); e && std::atoi(e) > 0) return now + std::atoi(e);
+  if (const char* e = std::getenv("MANATEE_WEB_EXPIRE_S"); e && std::atoi(e) > 0) return now + std::atoi(e);
   return media::streamExpiry(url, now);
 }
 
@@ -290,7 +290,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   auto surface = [&](ui::Panel& p, const char* name) {
     return surfaces_->createSurface(p.width, p.height, false, name);
   };
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Comments first: over the screen they lie under the controls.
   comments_ = std::make_unique<browse::yt::CommentsPanel>(focus_, [this] { return repo(); });
   comments_->onClose = [this] { closeComments(true); };
@@ -338,7 +338,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     envThumbDir_ = std::filesystem::absolute(cacheRoot_ + "/environment-thumbs", ec).string();
   }
   refreshEnvironments();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // yt-dlp and Deno live beside the downloads, outside the app bundle, so
   // they can be updated on their own.
   tools_ = std::make_unique<media::MediaTools>(dataRoot_ + "/tools", transport_.get(), !opts.offline);
@@ -382,7 +382,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   // Not offline: the phone reaches it over the network.
   if (!opts.offline) {
     media::AirplayReceiver::Options ao;
-    const char* over = std::getenv("MATINEE_UXPLAY");
+    const char* over = std::getenv("MANATEE_UXPLAY");
     const char* path = std::getenv("PATH");
     ao.program = media::airplay::findUxplay(over ? over : "", exeDir(), path ? path : "");
     ao.logDir = logDir();
@@ -444,16 +444,16 @@ void App::shutdown() {
   if (repo_) repo_->flush(2000);  // let the stop report out
   saveConfig();
   browser_.reset();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   lounge_.reset();  // tells a connected phone the screen went
 #endif
   jfRemote_.reset();
   airplay_.reset();  // stops UxPlay
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (comments_) comments_->close();
 #endif
   repo_.reset();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   youtubeAuth_.reset();
   tools_.reset();
 #endif
@@ -469,7 +469,7 @@ void App::shutdown() {
   screenSurface_.reset();
   browserSurface_.reset();
   panels_.clear();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   comments_.reset();
 #endif
   marks_.reset();
@@ -778,13 +778,13 @@ App::Prefs App::prefs() const {
   media::background::Settings bg = media::background::loadSettings(config_);
   p.backgroundDownloads = bg.enabled;
   p.finishOnCharger = bg.charger;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   p.youtubeCookies = tools_ && tools_->cookiesFallback();
 #endif
   return p;
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 void App::setYoutubeCookies(bool on) {
   if (!tools_ || tools_->cookiesFallback() == on) return;
   tools_->setCookiesFallback(on);
@@ -938,13 +938,13 @@ void App::castOpen(const std::string& videoId, double at) {
   if (lifecycle_ == Lifecycle::Hidden) pauseOnLoad_ = true;
 }
 
-#endif  // MATINEE_YOUTUBE
+#endif  // MANATEE_YOUTUBE
 
 void App::castTick() {
   if (jfRemote_)
     jfRemote_->setWanted(jfCastAllowed_ && repo_ && repo_->signedIn() && !repo_->offline());
   jellyfinTracks();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (!lounge_) return;
   updateCastWanted();
   if (!lounge_->bound() || cast_.remotes().empty()) return;
@@ -954,7 +954,7 @@ void App::castTick() {
 #endif
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 std::string App::scriptCastLine() const {
   CastStatus c = castStatus();
   media::lounge::PlayerView v = castView();
@@ -1098,7 +1098,7 @@ void App::jellyfinOpen(int64_t startTicks, const std::string& sourceId, int audi
     it.playSourceId = sourceId;
     if (!media::isPlayable(it)) {
       LOGW("jellyfin cast: not something to play here");
-      showNotice("matinee cannot play this");
+      showNotice("Manatee cannot play this");
       return;
     }
     if (mode_ != Mode::Browse) stopPlayback();
@@ -1305,7 +1305,7 @@ void App::airplayEvent(const media::airplay::Event& e) {
       if (e.text == media::airplay::kUxplayVersion)
         LOGI("airplay: UxPlay %s", e.text.c_str());
       else
-        LOGW("airplay: UxPlay %s (matinee is tested with %s)", e.text.c_str(), media::airplay::kUxplayVersion);
+        LOGW("airplay: UxPlay %s (Manatee is tested with %s)", e.text.c_str(), media::airplay::kUxplayVersion);
       break;
     case Kind::Ready: LOGI("airplay: ready"); break;
     case Kind::Client: LOGI("airplay: a device asks to connect (%s)", e.model.c_str()); break;
@@ -1494,7 +1494,7 @@ void App::setLifecycle(Lifecycle l) {
     if (configDirty_) saveConfig();
   }
   if (was == Lifecycle::Hidden && mode_ == Mode::Play) showControls(true);  // awake, paused, controls up
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (lounge_) lounge_->setHidden(l == Lifecycle::Hidden);
 #endif
   if (jfRemote_) jfRemote_->setHidden(l == Lifecycle::Hidden);
@@ -1584,7 +1584,7 @@ void App::openLocalRepository() {
 void App::showStartPage() {
   if (repo_ && repo_->hasLibraryDownloads()) {
     browser_->showHome();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   } else if (repo_ && repo_->youtube() && repo_->youtube()->used()) {
     browser_->reset(browse::makeYoutubeScreen(*browser_));
 #endif
@@ -1616,7 +1616,7 @@ void App::openRepository(const media::Session& s, const std::string& key) {
   media::LibraryRepository::Options o;
   o.session = s;
   o.networkAllowed = !opts_.offline;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   o.tools = tools_.get();
   o.youtubeAuth = youtubeAuth_.get();
 #endif
@@ -1980,7 +1980,7 @@ bool App::saveScreen(const std::string& path) {
 
 void App::scriptOpen(const std::string& id, bool playIt) {
   if (!repo_) return;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (!playIt && (media::isYoutubeId(id) || media::isYoutubeChannelId(id))) {
     media::Item it;
     it.id = id;
@@ -2072,7 +2072,7 @@ void App::startPlayback(media::Playable p) {
   playback_->reportSoon();  // the start report comes before the tracks are chosen
   // Comments for YouTube videos; open again if they were open for the last one.
   ui_->setCommentsAvailable(!youtubePlaying().empty());
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (youtubePlaying().empty())
     closeComments(false);
   else if (commentsKept_)
@@ -2186,7 +2186,7 @@ void App::showUpNext(bool show) {
   }
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 std::string App::youtubePlaying() const {
   return playback_ ? media::youtubeIdOf(playback_->playable().item.id) : std::string();
 }
@@ -2255,7 +2255,7 @@ void App::updatePlayback(float dt) {
   }
   if (st.ended && endedAt_ < 0) {
     endedAt_ = time_;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     // The phone's queue goes on to its next video.
     std::string yt = youtubePlaying();
     media::lounge::Action next;
@@ -2493,7 +2493,7 @@ void App::update(const InputFrame& in) {
     v.placement = placementMode();
     ui_->sync(st, placement_.curved, v);
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   comments_->update();
   // Right from the Comments button lands on the comment in view at the top.
   ui_->commentsButton()->navNext[int(ui::Dir::Right)] =
@@ -2587,7 +2587,7 @@ void App::update(const InputFrame& in) {
   // Auto-hide while playing.
   if (mode_ == Mode::Play) {
     bool pointerOnUi = false;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     // The comments panel stays while the controls hide.
     for (auto& p : pointers_) pointerOnUi |= p.target == PointerCtx::Target::Panel && p.panel != commentsH_;
 #else
@@ -2619,7 +2619,7 @@ void App::update(const InputFrame& in) {
   ui_->quickBar.setOpacity(fade);
   ui_->picker.setOpacity(fade);
   ui_->upNext.setOpacity(ui::ease::outCubic(upNextFade_));
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   commentsFade_.set(comments_->isOpen() && mode_ == Mode::Play ? 1.f : 0.f);
   moving |= commentsFade_.step(dt);
   comments_->panel.setOpacity(ui::ease::outCubic(commentsFade_));
@@ -3007,7 +3007,7 @@ void App::handleKey(NavKey k) {
   // Reading the comments does not keep the controls up.
   bool inComments = focusInComments();
   if (!inComments) touchActivity();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (inComments && k != NavKey::Menu && k != NavKey::Recenter && k != NavKey::PlayPause) {
     ui::Node* f = focus_.focused();
     switch (k) {
@@ -3049,7 +3049,7 @@ void App::handleKey(NavKey k) {
       // playback.
       if (ui_->pickerKind() != PlayerUI::Picker::None)
         ui_->closePicker(focus_, routers());
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
       else if (comments_->isOpen())
         closeComments(false);  // a step out of the player: kept for the next video
 #endif
@@ -3242,7 +3242,7 @@ void App::layoutPanels() {
   // beside would be too far off to the side (fitSidePanel). They hang on
   // the screen's geometry, so they move with every grab, resize, preset,
   // recenter and glide.
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   {
     PanelPlacement& c = commentsH_->pl;
     Vec2 px{float(comments_->panel.width), float(comments_->panel.height)};
@@ -3321,7 +3321,7 @@ void App::layoutPanels() {
   badgeH_->shown = badgeFade_.value > 0.002f;
   badgeH_->focusable = false;
   badgeH_->interactive = badgeFade_.value > 0.5f;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   bool comments = play && comments_->isOpen();
   commentsH_->shown = play && commentsFade_.value > 0.002f;
   commentsH_->focusable = comments;

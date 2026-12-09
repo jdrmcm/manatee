@@ -139,7 +139,7 @@ std::vector<FoundServer> discoverJellyfin(int timeoutMs) {
   to.sin_family = AF_INET;
   to.sin_port = htons(7359);
   to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-  if (const char* v = std::getenv("MATINEE_DISCOVERY_TO"))  // tests: a fake server on this host
+  if (const char* v = std::getenv("MANATEE_DISCOVERY_TO"))  // tests: a fake server on this host
     ::inet_pton(AF_INET, v, &to.sin_addr);
   const char* ask = "who is JellyfinServer?";
   if (::sendto(fd, ask, std::strlen(ask), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) < 0) {

@@ -345,9 +345,9 @@ class Converter {
   }
 
   bool init() {
-    if (const char* e = std::getenv("MATINEE_Q10C"); e && !strcmp(e, "0")) return refuse("MATINEE_Q10C=0");
+    if (const char* e = std::getenv("MANATEE_Q10C"); e && !strcmp(e, "0")) return refuse("MANATEE_Q10C=0");
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "matinee-q10c";
+    app.pApplicationName = "manatee-q10c";
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;

@@ -14,7 +14,7 @@
 #include "media/repository.h"
 #include "media/seerr.h"
 #include "media/session.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/innertube.h"
 #include "media/lounge.h"
 #include "media/media_tools.h"
@@ -68,7 +68,7 @@ class BrowserHost {
   virtual void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) {
     if (done) done("Not available");
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // yt-dlp and Deno (version, update), null if the app has none.
   virtual media::MediaTools* mediaTools() { return nullptr; }
 #endif
@@ -93,7 +93,7 @@ class BrowserHost {
     bool environmentDim = true;
     bool backgroundDownloads = true;  // downloads go on after the app closes
     bool finishOnCharger = false;     // and keep the headset awake on the charger
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     bool youtubeCookies = false;      // retry blocked videos with Firefox's cookies
 #endif
   };
@@ -109,7 +109,7 @@ class BrowserHost {
   virtual void setEnvironmentDim(bool on) {}
   virtual void setBackgroundDownloads(bool on) {}
   virtual void setFinishOnCharger(bool on) {}
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   virtual void setYoutubeCookies(bool on) {}
 #endif
   // Unix seconds since when downloads that finished count as done in the
@@ -121,7 +121,7 @@ class BrowserHost {
   // Goes up when the casting, Jellyfin cast or AirPlay status changes.
   virtual uint64_t castVersion() const { return 0; }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Casting from the phone's YouTube app (media/lounge.h).
   struct CastStatus {
     bool available = false;  // this run can be a cast target (online)
@@ -269,7 +269,7 @@ class Browser : public ui::NodeObserver {
   void openSettings();
   // The licences of the program and what it includes, with its source.
   void openLicences();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // YouTube: the tab, its search, a video's page, a channel's page.
   // openItem() opens the last two for "yt:" and "ytc:" ids.
   void openYoutube();

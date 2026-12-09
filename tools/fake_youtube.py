@@ -2,7 +2,7 @@
 """A stand-in for YouTube's sign-in and TV client, for testing the
 signed-in YouTube pages without a Google account.
 
-Run the app with MATINEE_YOUTUBE_URL=http://127.0.0.1:PORT and every
+Run the app with MANATEE_YOUTUBE_URL=http://127.0.0.1:PORT and every
 InnerTube and OAuth request goes here instead of www.youtube.com:
 
     GET  /tv, /s/.../base.js     the TV page and the script with a client id

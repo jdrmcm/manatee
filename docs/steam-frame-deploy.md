@@ -1,6 +1,6 @@
-# Putting matinee on the Steam Frame
+# Putting Manatee on the Steam Frame
 
-matinee has run on a Steam Frame (SteamOS, SteamVR/OpenXR 2.19.3, Mesa
+Manatee has run on a Steam Frame (SteamOS, SteamVR/OpenXR 2.19.3, Mesa
 26.3 with Zink on Turnip, kernel 7.2) from an SSH shell. Steps marked
 **tested** ran on the device; the rest need a person in the headset.
 
@@ -17,13 +17,13 @@ BUNDLE=1 YOUTUBE=0 tools/build-aarch64.sh   # the Steam build
 
 | Output | What |
 |---|---|
-| `dist-aarch64/bin/matinee` | aarch64 ELF, needs glibc 2.38 or later |
-| `dist-aarch64/share/matinee/` | fonts (Noto Sans, the CJK subset, licences) |
+| `dist-aarch64/bin/manatee` | aarch64 ELF, needs glibc 2.38 or later |
+| `dist-aarch64/share/manatee/` | fonts (Noto Sans, the CJK subset, licences) |
 | `dist-aarch64/lib/` | with `BUNDLE=1`: 214 libraries (mpv, FFmpeg, curl, SQLite, GStreamer for UxPlay, ...), 198 MB |
 | `dist-aarch64/lib/gstreamer-1.0/` | with `BUNDLE=1`: the 11 GStreamer plugins UxPlay uses, 2.6 MB |
 | `dist-aarch64/libexec/uxplay` | UxPlay 1.73.7, the AirPlay receiver (GPL-3, a separate program), 460 KB |
-| `dist-aarch64/share/matinee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
-| `dist-aarch64/matinee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
+| `dist-aarch64/share/manatee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
+| `dist-aarch64/manatee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
 With `BUNDLE=1` the script also downloads the FFmpeg release that matches
 Debian's libavcodec (7.1.5), applies `patches/ffmpeg/`, builds libavcodec
@@ -54,17 +54,17 @@ Frame yet.
 
 ### The Steam build
 
-matinee goes on Steam without its YouTube features. YouTube's terms
+Manatee goes on Steam without its YouTube features. YouTube's terms
 forbid reading its internal API, using the TV app's client ID and
 downloading videos, so the Steam build leaves out all of it at compile
-time: `-DMATINEE_YOUTUBE=OFF` (`YOUTUBE=0` for the script) drops
+time: `-DMANATEE_YOUTUBE=OFF` (`YOUTUBE=0` for the script) drops
 InnerTube, the YouTube tab and its pages, comments, sign-in with its
 client ID and secret, the Lounge cast target, the Firefox cookies
 fallback, and yt-dlp and Deno (finding, running and updating them). None
 of that code or its text is in the program; check with
 
 ```sh
-strings dist-aarch64/bin/matinee | grep -iE 'youtube|innertube|googleusercontent|yt-dlp|deno|lounge|firefox'
+strings dist-aarch64/bin/manatee | grep -iE 'youtube|innertube|googleusercontent|yt-dlp|deno|lounge|firefox'
 ```
 
 which prints nothing. Paste media URL then takes links to media files
@@ -77,12 +77,12 @@ Licences page: the MIT licence and `NOTICE` (both built into the
 program), with the address as a QR code. `NOTICE` covers the GPL parts of
 the headset build (libavcodec, UxPlay, the Debian libraries) and where
 their source is. The address comes from the CMake cache variable
-`MATINEE_SOURCE_URL`.
+`MANATEE_SOURCE_URL`.
 
 ### The 10-bit converter
 
-`lib/libmatinee_q10c.so` is the 10-bit converter (`src/video/q10c/`,
-built with `-DMATINEE_Q10C=ON`; the container adds Debian's Vulkan headers
+`lib/libmanatee_q10c.so` is the 10-bit converter (`src/video/q10c/`,
+built with `-DMANATEE_Q10C=ON`; the container adds Debian's Vulkan headers
 and glslang for its compute shader). It links the device's own
 `libvulkan.so.1` and so uses SteamOS's loader and Turnip; the bundle ships
 no Vulkan loader or driver.
@@ -100,51 +100,61 @@ Debian libraries load fine next to SteamOS glibc 2.43.
 
 1. With the headset paired in the SteamOS Devkit Client, SSH works with the
    client's key. `tools/deploy-frame.sh` copies `dist-aarch64/` with rsync
-   (only changed files), to `~/matinee/app/` by default:
+   (only changed files), to `~/manatee/app/` by default:
 
    ```sh
    FRAME_HOST=user@host FRAME_SSH_OPTS="-i KEY -o IdentitiesOnly=yes" tools/deploy-frame.sh
-   MEDIA=1 ... tools/deploy-frame.sh   # also copies media/ to ~/matinee/media/
+   MEDIA=1 ... tools/deploy-frame.sh   # also copies media/ to ~/manatee/media/
    ```
 
-   It also installs the launcher: `tools/matinee.desktop.in` with the
+   It also installs the launcher: `tools/manatee.desktop.in` with the
    app's absolute path filled in goes to
-   `~/.local/share/applications/matinee.desktop`, and the icon
-   (`assets/icons/matinee.svg`, exported to PNGs beside it) to
-   `~/.local/share/icons/hicolor/<size>/apps/matinee.png` (16 to 256 px,
+   `~/.local/share/applications/manatee.desktop`, and the icon
+   (`assets/icons/manatee.svg`, exported to PNGs beside it) to
+   `~/.local/share/icons/hicolor/<size>/apps/manatee.png` (16 to 256 px,
    and the SVG under `scalable/apps/`), then touches
    `~/.local/share/icons/hicolor`. Steam looks icons up through GTK, which
    reads a theme folder's contents once and looks again only when the
    folder's own time changes; icons copied in while Steam ran were never
-   seen ("Icon 'matinee' not present in theme" in the journal). The entry runs
-   `matinee.sh --xr` through bash: SteamOS hides launchers whose program
-   is a shell script outside Developer Mode. Matinee then shows in the
+   seen ("Icon 'manatee' not present in theme" in the journal). The entry runs
+   `manatee.sh --xr` through bash: SteamOS hides launchers whose program
+   is a shell script outside Developer Mode. Manatee then shows in the
    Steam menu's bottom bar. `LAUNCHER=0` leaves the launcher alone (test
    copies in another `FRAME_DIR`).
 
    With the launcher it also writes the systemd user unit for background
-   downloads, `~/.config/systemd/user/matinee-downloads.service`
-   (`ExecStart="<app>/matinee.sh" --download-service`), and runs
+   downloads, `~/.config/systemd/user/manatee-downloads.service`
+   (`ExecStart="<app>/manatee.sh" --download-service`), and runs
    `systemctl --user daemon-reload`. The app writes the same unit itself
    when it is missing or points elsewhere. Home is on a persistent
    partition on SteamOS, so the unit survives updates. The service logs
-   to `~/.local/state/matinee/downloads.log`;
-   `systemctl --user status matinee-downloads` shows whether it runs.
+   to `~/.local/state/manatee/downloads.log`;
+   `systemctl --user status manatee-downloads` shows whether it runs.
+
+   The app used to be called matinee. After installing, the script stops,
+   disables and removes the old `matinee-downloads.service`, removes the
+   old launcher and icons, and removes `~/matinee/app` unless that copy is
+   still running. It leaves the app's folders: the app moves
+   `~/.config/matinee`, `~/.local/state/matinee`, `~/.cache/matinee`,
+   `~/.local/share/matinee` and a card's `matinee` folder to the new name
+   on its next start (architecture.md, The old name).
+   `~/manatee/app/manatee.sh --migrate-only` does that from SSH without
+   starting anything else and prints the folders in use.
 
 2. Copy a development session if wanted:
-   `~/.config/matinee/dev-session.json` (mode 0600).
+   `~/.config/manatee/dev-session.json` (mode 0600).
 3. Launch from the SSH shell, logging to a file. No extra environment is
    needed (`XDG_RUNTIME_DIR` comes with the login); the loader finds
    SteamVR through `~/.config/openxr/1/active_runtime.json`, and the
    runtime takes the app without Steam starting it (SteamVR gives it the
-   key `system.generated.openxr.matinee.matinee`). No devkit title or
+   key `system.generated.openxr.manatee.manatee`). No devkit title or
    Steam shortcut is needed.
 
    ```sh
-   ~/matinee/app/matinee.sh --xr --verbose --mute
+   ~/manatee/app/manatee.sh --xr --verbose --mute
    ```
 
-   The log goes to `~/.local/state/matinee/matinee.log` in every case,
+   The log goes to `~/.local/state/manatee/manatee.log` in every case,
    from the Steam bar too (the last five runs are kept).
 
 4. Quit with a script `quit` or the system menu; the log ends with the
@@ -182,7 +192,7 @@ Debian libraries load fine next to SteamOS glibc 2.43.
    bind `/interaction_profiles/valve/frame_controller_valve`. Not yet
    checked: what each button does.
 7. **Refresh rate (tested, partly).** The runtime offers one rate at a
-   time: 120 Hz in some runs, 72 Hz in others, never a list. matinee
+   time: 120 Hz in some runs, 72 Hz in others, never a list. Manatee
    therefore never asks for a change. Whether a list appears in some
    other mode is unknown. When the runtime says 120 Hz, SteamVR still
    switches the session to 72 Hz right after it starts (its log: "Request
@@ -199,7 +209,7 @@ The decoder is the Iris V4L2 memory-to-memory node `/dev/video-dec0`
 (H.264, HEVC, VP9; no AV1). Vulkan video is not there (`Device does not
 support the VK_KHR_video_decode_queue extension`), and mpv's `drm` and
 `drm-copy` are refused (`Unsupported hwdec`): its DRM path is for
-stateless decoders. matinee uses `v4l2m2m-copy` through a patched
+stateless decoders. Manatee uses `v4l2m2m-copy` through a patched
 libavcodec (see Build) and falls back to software for anything the
 hardware cannot do.
 
@@ -262,7 +272,7 @@ Mesa 26.3, Turnip on Adreno 750) the converter's checks pass in 18 ms.
   1000 (18 dB against software before, 54 dB after).
 - **Speed.** About 200 fps for decode plus conversion at 4K; the GPU pass
   takes 2.3 to 4.5 ms a picture.
-- **Fallback.** With `MATINEE_Q10C=0`, or on any converter failure, the
+- **Fallback.** With `MANATEE_Q10C=0`, or on any converter failure, the
   10-bit stream fails at the source change and plays in software as
   before.
 
@@ -325,7 +335,7 @@ the device with 1080p H.264, 8 and 10-bit HEVC, 1920x804 in all three,
 ### Failure in the middle of a file (found and fixed)
 
 When the hardware fails mid-file (a firmware crash does that; patch 0011
-adds `MATINEE_V4L2_FAIL_AFTER=N` to force it after N frames), mpv moves to
+adds `MANATEE_V4L2_FAIL_AFTER=N` to force it after N frames), mpv moves to
 software within 0.1 s but starts the new decoder at the next packet, with
 no reference pictures. Until the next keyframe, which can be 10 s away,
 H.264 froze (5.3 s on the test clip) and HEVC showed broken pictures. The
@@ -429,7 +439,7 @@ showed SteamVR switching the session to 72 Hz while the app had been told
 120 Hz, and its compositor reporting "Failed to signal gpu fence" every
 few tens of seconds.
 
-The frame log (`MATINEE_FRAMELOG=1`, `MATINEE_XR_RENDER=always`, testing.md)
+The frame log (`MANATEE_FRAMELOG=1`, `MANATEE_XR_RENDER=always`, testing.md)
 on `media/frames-1080p.mkv` with subtitles on, brightness 50%, Night on,
 Passthrough, 72 Hz (the only rate the runtime gave):
 
@@ -456,7 +466,7 @@ A run in the headset should show, in `frames.log` through
 handful of frames at most, back, stale and reverse 0, cadence all 3 (5 at
 120 Hz) except one 4 (6) about every 14 s (8 s at 120 Hz), and GPU wait
 at release under a few ms. If the picture still jumps, `back` or a
-cadence other than that marks the frames, and `MATINEE_XR_RELEASE=now`
+cadence other than that marks the frames, and `MANATEE_XR_RELEASE=now`
 gives the old release for comparison.
 
 ## Measurements still to take
@@ -473,11 +483,11 @@ gives the old release for comparison.
 
 0. **AirPlay.** In Settings turn AirPlay on: the status says Ready, the log
    says `airplay: UxPlay 1.73.7` and `airplay: ready`, and `avahi-browse
-   -rt _airplay._tcp` on another machine lists `matinee`. If the status
-   says Not running, `airplay.log` beside `matinee.log` has UxPlay's
+   -rt _airplay._tcp` on another machine lists `manatee`. If the status
+   says Not running, `airplay.log` beside `manatee.log` has UxPlay's
    reason (a missing GStreamer part shows as `Required gstreamer plugin`).
    Then, on an iPhone on the same Wi-Fi:
-   - Control Center, Screen Mirroring: `matinee` is listed. Pick it from
+   - Control Center, Screen Mirroring: `manatee` is listed. Pick it from
      the home page and from a film playing: the notice says "<phone>
      connected", the phone's screen shows within a second or two, sound
      plays from the headset, and the phone's volume buttons change it.
@@ -495,7 +505,7 @@ gives the old release for comparison.
      mirroring has stopped; it can connect again.
    - Take the headset off while mirroring: the phone is let go.
    - Netflix or Apple TV while mirroring: black, as the Settings note says.
-   - Leave matinee hidden for five minutes: `matinee` leaves the phone's
+   - Leave Manatee hidden for five minutes: `manatee` leaves the phone's
      list; show it again and it comes back.
    - Optional: a second iPhone mirroring while the first does takes over.
 
@@ -527,16 +537,16 @@ gives the old release for comparison.
    panorama should be turned (`yaw` in its `info.json`). Passthrough on
    shows the room over it; off brings it back.
 7. **Background downloads.** Queue a long download, quit from the system
-   menu: `systemctl --user status matinee-downloads` is active and
-   `downloads.log` shows progress. Close matinee from Steam instead of
+   menu: `systemctl --user status manatee-downloads` is active and
+   `downloads.log` shows progress. Close Manatee from Steam instead of
    quitting and check the same (if Steam kills it without a signal, the
-   matinee log ends without `downloads: ... left for the background
-   service`, and nothing starts). Start matinee mid-download: the log
+   Manatee log ends without `downloads: ... left for the background
+   service`, and nothing starts). Start Manatee mid-download: the log
    says `taken over from the background service`, and the download
    carries on. Leave it to finish: the Downloads tab says how many
    finished while closed.
 8. **Finish on the charger.** Set it, queue a long download, plug in and
-   quit: `systemd-inhibit --list` shows matinee and `downloads.log` says
+   quit: `systemd-inhibit --list` shows Manatee and `downloads.log` says
    `on the charger, sleep held off`. Check that the headset stays awake
    when put down or when its sleep button is pressed (Steam may suspend
    another way that ignores the lock), that unplugging releases it within
@@ -573,7 +583,7 @@ gives the old release for comparison.
    dim lines on Settings and a detail page, and the keyboard on Search:
    say whether anything looks washed out, milky or too dark, and whether
    the glow under the ray shows clearly on keys, rows and cards.
-14. **Steam button.** Start matinee from the Steam bar: nothing shows
+14. **Steam button.** Start Manatee from the Steam bar: nothing shows
    until the session is focused, then the home page fades in. With a film
    playing, press the Steam button: after a moment the screen, menus,
    rays and environment fade out over a quarter second while the sound
@@ -584,3 +594,10 @@ gives the old release for comparison.
    the room or black shows behind the system menu, and whether the fade
    looks smooth (the screen is drawn into the projection layer during
    the fade, so it may look a little softer for that quarter second).
+15. **The new name.** After the first deploy as Manatee, the Steam bar
+   shows Manatee (one entry, no Matinee left) with its icon. Start it:
+   still signed in to Jellyfin, Seerr and YouTube, settings and the
+   screen's place kept, the phone still paired for YouTube casting, and
+   Jellyfin's dashboard shows the same device under the name Manatee
+   (Steam Frame), not a new one. Downloads on internal storage and on the
+   card play; the Downloads tab lists them all.

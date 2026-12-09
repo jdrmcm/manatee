@@ -16,7 +16,7 @@ void logf(LogLevel level, const char* fmt, ...) __attribute__((format(printf, 2,
 // Copies the log (info and up, or everything with --verbose) to
 // <dir>/<name>.log. The last four runs stay as <name>.1.log ..
 // <name>.4.log; a file stops growing at 8 MB.
-void openLogFile(const std::string& dir, const char* name = "matinee");
+void openLogFile(const std::string& dir, const char* name = "manatee");
 // The folder openLogFile wrote to; empty when there is no log file.
 std::string logDir();
 

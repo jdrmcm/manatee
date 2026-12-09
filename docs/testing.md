@@ -3,7 +3,7 @@
 ## Unit tests
 
 ```sh
-ninja -C build && ./build/matinee_tests
+ninja -C build && ./build/manatee_tests
 ```
 
 They cover screen math (facing, level and roll, a long wobbly drag that
@@ -28,7 +28,9 @@ model mapping and library query paths, the repository's store-then-server
 answers (with a fake transport, including the server going away), session
 file permissions, virtual list scrolling and node reuse, the store
 migration from version 1, volume listing from a fake mount table (escaped
-names, markers, a card taken out), the download queue against a fake
+names, markers, a card taken out), the move from the old name (folders
+moved once with their contents, a new folder winning, an old app still
+running, a failed rename; a card's folder and marker; the old unit), the download queue against a fake
 transport (a dropped connection resumed with a range, pause and resume,
 quitting mid-transfer and resuming on the next start, not enough space),
 and the sync rule, local progress surviving a reopen, the subtitle
@@ -126,12 +128,12 @@ Portrait pictures keep a 16:9 screen's height and resize like any other.
 They run in about 6 s (the receiver's restart waits a second) and need no
 GPU or network.
 
-The YouTube parts of the tests build only with `MATINEE_YOUTUBE` on.
+The YouTube parts of the tests build only with `MANATEE_YOUTUBE` on.
 Check both:
 
 ```sh
-cmake -S . -B build-steam -G Ninja -DMATINEE_YOUTUBE=OFF
-ninja -C build-steam && ./build-steam/matinee_tests
+cmake -S . -B build-steam -G Ninja -DMANATEE_YOUTUBE=OFF
+ninja -C build-steam && ./build-steam/manatee_tests
 ```
 
 Under AddressSanitizer and UndefinedBehaviorSanitizer:
@@ -140,17 +142,17 @@ Under AddressSanitizer and UndefinedBehaviorSanitizer:
 cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
   -DCMAKE_C_FLAGS="-fsanitize=address,undefined" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-ninja -C build-asan && ./build-asan/matinee_tests
+ninja -C build-asan && ./build-asan/manatee_tests
 ```
 
 ## Scripted runs
 
 `--headless` renders offscreen through EGL with no window. `--script` (or
-`MATINEE_SCRIPT`) drives input. Always pass `--mute` (mpv `ao=null`) and a
+`MANATEE_SCRIPT`) drives input. Always pass `--mute` (mpv `ao=null`) and a
 scratch `--config-dir` so runs do not touch real settings.
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt --size 1600x900 media/tracks.mkv \
+./build/manatee --headless --mute --config-dir /tmp/mt --size 1600x900 media/tracks.mkv \
   --script "wait-loaded; point 0.5 0.77; click; wait 1; shot /tmp/mt/paused.png; quit"
 ```
 
@@ -202,7 +204,7 @@ Commands, separated by `;` or new lines:
 | `cast-allow on\|off` | Settings, Casting from phones |
 | `cast-forget` | Forget phones |
 | `wait-cast STATE [S]` | wait until the state the phone sees is STATE (1 playing, 2 paused, 3 loading, 0 ended, -1 none; give up after S, default 60) |
-| `cast-remote NAME [KEY=VALUE ...]` | the fake phone sends a message (needs `MATINEE_LOUNGE_URL` and `tools/fake_lounge.py`): `connect`, `disconnect`, `drop`, or any Lounge message such as `setPlaylist videoId=ID videoIds=A,B currentIndex=0` |
+| `cast-remote NAME [KEY=VALUE ...]` | the fake phone sends a message (needs `MANATEE_LOUNGE_URL` and `tools/fake_lounge.py`): `connect`, `disconnect`, `drop`, or any Lounge message such as `setPlaylist videoId=ID videoIds=A,B currentIndex=0` |
 | `jf-cast` | print a `JFCAST` line for casting from the Jellyfin apps: available, allowed, connected, the item playing, its state (playing, paused, loading, none), position, the queue and index, volume, mute, the audio and subtitle streams in Jellyfin's numbers, error |
 | `jf-cast-allow on\|off` | Settings, Server, Casting |
 | `wait-jf STATE [S]` | wait until the Jellyfin cast is `connected` or `disconnected`, or the player is `playing`, `paused`, `loading` or `none` (give up after S, default 60) |
@@ -210,7 +212,7 @@ Commands, separated by `;` or new lines:
 | `airplay` | print an `AIRPLAY` line: available, on, UxPlay found, running, the session's phase, whether the player shows the phone, packets from UxPlay and to mpv, the picture's size, the error |
 | `airplay-allow on\|off` | Settings, AirPlay |
 | `wait-airplay STATE [S]` | wait until AirPlay is `off`, `running`, `stopped`, `ready`, `mirroring` or `viewing` (the player shows the phone; give up after S, default 60) |
-| `airplay-remote NAME [KEY=VALUE ...]` | an order for the fake phone (needs `MATINEE_AIRPLAY_FAKE_URL` and `tools/fake_airplay.py` as UxPlay): `mirror` (`name=`, `size=WxH`, `fps=`, `sound=no`), `size size=WxH`, `stop`, `crash` |
+| `airplay-remote NAME [KEY=VALUE ...]` | an order for the fake phone (needs `MANATEE_AIRPLAY_FAKE_URL` and `tools/fake_airplay.py` as UxPlay): `mirror` (`name=`, `size=WxH`, `fps=`, `sound=no`), `size size=WxH`, `stop`, `crash` |
 | `sign-in` | open the Jellyfin sign-in page over the current one |
 | `play-url URL`, `download-url URL` | look an address up (prints a `URL` line: ok, id, title, error), then play or download it |
 | `tools` | print a `TOOLS` line: yt-dlp and Deno versions, whether they are the app's own copies, whether Deno is usable, the last message |
@@ -262,11 +264,11 @@ Commands, separated by `;` or new lines:
 | `rss` | print the process's resident memory |
 | `quit` | exit |
 
-`MATINEE_WEB_EXPIRE_S=N` makes web video stream addresses count as
+`MANATEE_WEB_EXPIRE_S=N` makes web video stream addresses count as
 expiring N seconds after they were resolved; with N a little over 600 a
 paused video is resolved again and reopened after a few seconds.
 
-With `--headless` there is no clipboard; `MATINEE_CLIPBOARD=TEXT` stands in
+With `--headless` there is no clipboard; `MANATEE_CLIPBOARD=TEXT` stands in
 for it, so the Media URL page opens with that address filled in.
 
 In XR mode scripts also drive a simulated right controller: `point`,
@@ -283,10 +285,10 @@ idle; `~/devkit-utils/deckard-capture` only shows a picture while the
 compositor renders (someone wears the headset).
 
 ```sh
-~/matinee/app/matinee.sh --xr --mute --offline --config-dir ~/matinee/tmp/cfg media/h264-1080p.mp4 \
+~/manatee/app/manatee.sh --xr --mute --offline --config-dir ~/manatee/tmp/cfg media/h264-1080p.mp4 \
   --script "wait-loaded; session focused; point 0.6 0.5; fault lost 10; wait 4.5; shot /tmp/badge.png; quit"
 ``` `--no-passthrough` makes the desktop act as a runtime without
-`ALPHA_BLEND`. `MATINEE_NO_SYSTEM_FONTS=1` ignores installed CJK fonts, as
+`ALPHA_BLEND`. `MANATEE_NO_SYSTEM_FONTS=1` ignores installed CJK fonts, as
 on a headset without them.
 
 ## YouTube runs
@@ -296,12 +298,12 @@ page or two, a short video). yt-dlp and Deno must be in the config dir's
 `data/tools` (`tools-update` fetches them once; reuse that config dir).
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; open-youtube-search; type veritasium; wait 1; wait-idle 15; shot-screen /tmp/mt-yt/search.png; \
             open-video jNQXAC9IVRw; wait-idle 15; key accept; wait-loaded; wait 3; tracks; quit"
-./build/matinee --headless --mute --config-dir /tmp/mt-yt \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt \
   --script "wait-idle 10; download-video jNQXAC9IVRw 360; wait-downloads 120; downloads; quit"
-./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt \
+./build/manatee --headless --mute --offline --config-dir /tmp/mt-yt \
   --script "wait-idle 10; youtube; shot-screen /tmp/mt-yt/offline.png; quit"
 ```
 
@@ -310,12 +312,12 @@ Comments), the replies of the first comment, then Newest; offline, the
 page kept with the download:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; open-video jNQXAC9IVRw; wait-idle 15; key right; key right; key right; key accept; \
             wait 1; wait-idle 15; shot-screen /tmp/mt-yt/comments.png; key down; key accept; wait 1; wait-idle 15; \
             shot-screen /tmp/mt-yt/replies.png; key back; wait 1; key left; key right; key accept; wait 1; wait-idle 15; \
             shot-screen /tmp/mt-yt/newest.png; quit"
-./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt \
+./build/manatee --headless --mute --offline --config-dir /tmp/mt-yt \
   --script "wait-idle 10; open-comments 5THOUSvpCKk; wait 1; wait-idle 10; shot-screen /tmp/mt-yt/saved.png; quit"
 ```
 
@@ -333,13 +335,13 @@ down); Back leaves the replies, then goes to the player, then closes it.
 Making the screen wide (`screen-width 4.2`) puts the panel over it:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; open-video jNQXAC9IVRw; wait-idle 15; key accept; wait-loaded; wait 1; comments; \
             wait 1; wait-idle 8; head -20 0; key down; wait 1; shot /tmp/mt-yt/player-comments.png; pause; \
             key accept; wait 1; wait-idle 10; shot /tmp/mt-yt/player-comments-replies.png; key back; key back; \
             key back; screen-width 4.2; wait 1; comments; wait 1; head -12 0; \
             shot /tmp/mt-yt/player-comments-over.png; quit"
-./build/matinee --headless --mute --offline --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --offline --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; play-item yt:5THOUSvpCKk; wait-loaded; wait 1; comments; wait 1; head -20 0; \
             shot /tmp/mt-yt/player-comments-offline.png; quit"
 ```
@@ -354,7 +356,7 @@ A download's size shows on the Downloads tab as soon as yt-dlp has
 resolved; `downloads` prints it (`total=`) while it runs:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt \
   --script "wait-idle 10; open-downloads; download-video 5THOUSvpCKk 1080; wait 6; downloads; \
             shot-screen /tmp/mt-yt/size.png; wait-downloads 120; downloads; quit"
 ```
@@ -366,12 +368,12 @@ it serves the TV page and a script with a client pair, answers the code
 request, says "pending" for two polls and then approves (`--deny`,
 `--expire` and `--revoked` for the other endings), and answers the
 signed-in `browse` calls with the fixtures in `tests/innertube/tv_*.json`.
-`MATINEE_YOUTUBE_URL` sends every OAuth and InnerTube request of the app
+`MANATEE_YOUTUBE_URL` sends every OAuth and InnerTube request of the app
 there; pictures still come from YouTube's image hosts.
 
 ```sh
 python3 tools/fake_youtube.py --port 8098 &
-MATINEE_YOUTUBE_URL=http://127.0.0.1:8098 ./build/matinee --headless --mute --config-dir /tmp/mt-ytfake --size 1600x900 \
+MANATEE_YOUTUBE_URL=http://127.0.0.1:8098 ./build/manatee --headless --mute --config-dir /tmp/mt-ytfake --size 1600x900 \
   --script "wait-idle 10; open-youtube; wait 1; youtube-sign-in; wait 1.5; shot-screen /tmp/mt-ytfake/signin.png; \
             wait 8; youtube-account; wait-idle 15; shot-screen /tmp/mt-ytfake/tab.png; key down; key down; key down; \
             wait-idle 10; shot-screen /tmp/mt-ytfake/rows.png; open-settings; wait 1; key down; key down; key down; \
@@ -392,7 +394,7 @@ script. Ask for a code, take the picture before the first poll (5 s),
 and cancel; nothing is kept:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait-idle 10; youtube-sign-in; wait 4; shot-screen /tmp/mt-yt/signin.png; key back; youtube-account; quit"
 ```
 
@@ -410,14 +412,14 @@ in it: it hands out a screen id, a token and a pairing code, opens bind
 sessions with the first answer's shape (`c`, `S`, `loungeStatus`), holds
 the long poll (ended after `--poll-s`, a noop every `--noop-s`), prints
 every message the app sends as a `SCREEN` line, and takes the phone's
-messages from `cast-remote`. `MATINEE_LOUNGE_URL` sends only the Lounge
+messages from `cast-remote`. `MANATEE_LOUNGE_URL` sends only the Lounge
 requests there; the videos still come from YouTube through yt-dlp, so the
-run plays real (short) videos. `MATINEE_CAST_HIDDEN_S=N` closes the
+run plays real (short) videos. `MANATEE_CAST_HIDDEN_S=N` closes the
 session after N seconds hidden instead of five minutes.
 
 ```sh
 python3 tools/fake_lounge.py --port 8099 --poll-s 20 > /tmp/mt-cast/lounge.out &
-MATINEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+MANATEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait 2; open-link; wait 3; shot-screen /tmp/mt-cast/link.png; cast-remote connect; wait 4; cast; \
             cast-remote setPlaylist videoId=jNQXAC9IVRw currentTime=0 currentIndex=0 listId=PLfake \
               videoIds=jNQXAC9IVRw,5THOUSvpCKk; wait-cast 1 90; wait 2; cast; shot /tmp/mt-cast/play.png; \
@@ -426,7 +428,7 @@ MATINEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/matinee --headless --mute --con
             cast-remote previous; wait 1; wait-cast 1 90; cast-remote next; wait 1; wait-cast 1 90; \
             cast-remote setVolume volume=30 muted=false; wait 1; cast; cast-remote disconnect; wait 3; cast; \
             cast-remote drop; wait 4; cast; quit"
-MATINEE_CAST_HIDDEN_S=3 MATINEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/matinee --headless --mute \
+MANATEE_CAST_HIDDEN_S=3 MANATEE_LOUNGE_URL=http://127.0.0.1:8099 ./build/manatee --headless --mute \
   --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait 2; cast; open-settings; cast-remote connect; cast-remote setVideo videoId=jNQXAC9IVRw currentTime=5; \
             wait-cast 1 90; session hidden; wait 1; cast-remote play; wait 4; cast; session focused; wait 3; cast; \
@@ -446,7 +448,7 @@ Against YouTube, a pairing code can be shown and a session opened, but
 no phone can join from a script. Keep it to one run:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-yt --size 1600x900 \
   --script "wait 2; open-link; wait 6; cast; shot-screen /tmp/mt-yt/link.png; wait 8; cast; quit"
 ```
 
@@ -459,7 +461,7 @@ line.
 ## AirPlay runs
 
 `tools/fake_airplay.py` stands in for UxPlay and an iPhone mirroring to
-it. The app starts it in UxPlay's place (`MATINEE_UXPLAY`) with UxPlay's
+it. The app starts it in UxPlay's place (`MANATEE_UXPLAY`) with UxPlay's
 arguments; it prints the lines UxPlay 1.73 prints, never registers on the
 network, and on `airplay-remote mirror` sends what UxPlay sends with
 `-vrtp` and `-artp`: 1080p (or `size=888x1920`, a phone held upright)
@@ -472,9 +474,9 @@ time each was drawn, so the two give the delay
 and numpy.
 
 ```sh
-MATINEE_FRAMELOG=1 FAKE_AIRPLAY_SEND_LOG=/tmp/mt-ap/send.log \
-MATINEE_UXPLAY=$PWD/tools/fake_airplay.py MATINEE_AIRPLAY_FAKE_URL=http://127.0.0.1:8098 \
-  ./build/matinee --headless --mute --mpv ao-null-buffer=0.05 --config-dir /tmp/mt-ap --size 1600x900 \
+MANATEE_FRAMELOG=1 FAKE_AIRPLAY_SEND_LOG=/tmp/mt-ap/send.log \
+MANATEE_UXPLAY=$PWD/tools/fake_airplay.py MANATEE_AIRPLAY_FAKE_URL=http://127.0.0.1:8098 \
+  ./build/manatee --headless --mute --mpv ao-null-buffer=0.05 --config-dir /tmp/mt-ap --size 1600x900 \
   --script "wait 1; airplay-allow on; wait-airplay ready 10; shot /tmp/mt-ap/before.png; airplay-remote mirror; \
             wait-airplay viewing 15; wait 1; shot /tmp/mt-ap/notice.png; wait 5; shot /tmp/mt-ap/view.png; \
             key menu; wait 1; shot /tmp/mt-ap/controls.png; key back; airplay-remote size size=888x1920; wait 3; \
@@ -519,10 +521,10 @@ loop waits on mpv instead of the display (architecture.md, AirPlay).
 After `quit`, `pgrep -f fake_airplay` finds nothing.
 
 With the real UxPlay (built anywhere, for example from its release with
-`-DNO_X11_DEPS=ON`), `MATINEE_UXPLAY=/path/to/uxplay` and AirPlay on,
-`avahi-browse -rt _airplay._tcp` lists `matinee` while the app runs and
+`-DNO_X11_DEPS=ON`), `MANATEE_UXPLAY=/path/to/uxplay` and AirPlay on,
+`avahi-browse -rt _airplay._tcp` lists `manatee` while the app runs and
 not after it quits, nor after `kill -9` of the app (UxPlay gets SIGTERM
-and unregisters). That puts `matinee` on the local network for the
+and unregisters). That puts `manatee` on the local network for the
 length of the run. No phone can mirror from a script.
 
 ## Pointer runs
@@ -531,7 +533,7 @@ Drag scrolling, hover and the stick after the ray (real library, read
 only; cards open pages, Play is the only thing that plays):
 
 ```sh
-./build/matinee --headless --mute --dev-session --config-dir /tmp/mt --size 1600x900 \
+./build/manatee --headless --mute --dev-session --config-dir /tmp/mt --size 1600x900 \
   --script "wait-idle 30; point 0.6 0.64; wait 0.3; down; move 0.45 0.645 0.15; wait 0.1; up; \
             wait 1.5; shot /tmp/mt/fling.png; point 0.55 0.64; wait 0.2; key right; wait 0.5; focus; quit"
 ```
@@ -547,7 +549,7 @@ screen put somewhere odd, reset and the reset undone (any file plays;
 `head 0 -22` looks down at the huge screen's controls):
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt --size 1920x1080 media/h264-1080p.mp4 \
+./build/manatee --headless --mute --config-dir /tmp/mt --size 1920x1080 media/h264-1080p.mp4 \
   --script "env lakeside; wait-loaded; pause; point 0.02 0.5; wait 1; shot /tmp/mt/menu.png;
             screen-width 0.6; wait 1.5; point 0.02 0.3; shot /tmp/mt/menu-small.png;
             screen-width 9; wait 1.5; head 0 -22; point 0.02 0.3; wait 0.5; shot /tmp/mt/menu-large.png; head 0 0;
@@ -568,16 +570,16 @@ runtime would draw it (the last valid pose while position is invalid). A
 trace shows where the screen sits in that view:
 
 ```sh
-./build/matinee --headless --mute --config-dir /tmp/mt --size 1600x900 media/h264-1080p.mp4 \
+./build/manatee --headless --mute --config-dir /tmp/mt --size 1600x900 media/h264-1080p.mp4 \
   --script "wait-loaded; trace /tmp/mt/t.csv; fault drift 0.6 0 -0.3 5; wait 6; fault jump 0 0.4 0.8; \
             wait 1; fault lost 2; wait 3; fault nan 0.5; wait 6; trace-stop; quit"
 ```
 
 ## Library runs
 
-`--dev-session [PATH]` (or `MATINEE_DEV_SESSION=1` or a path) signs in with
+`--dev-session [PATH]` (or `MANATEE_DEV_SESSION=1` or a path) signs in with
 a development session file instead of the sign-in screen. The default path
-is `$XDG_CONFIG_HOME/matinee/dev-session.json`, with the keys
+is `$XDG_CONFIG_HOME/manatee/dev-session.json`, with the keys
 `jellyfin_url`, `user_id`, `access_token` and `device_id`. It is never
 written to. With `seerr_url` and either `seerr_cookie` (the `connect.sid`
 value) or `seerr_api_key` it also links Seerr with that session; with
@@ -587,7 +589,7 @@ With `--config-dir` the cache goes to `<config-dir>/cache` unless
 `--cache-dir` says otherwise, so a fresh config dir is a cold start:
 
 ```sh
-./build/matinee --headless --mute --dev-session --config-dir /tmp/mt-cold --size 1600x900 \
+./build/manatee --headless --mute --dev-session --config-dir /tmp/mt-cold --size 1600x900 \
   --script "wait-idle 30; uptime; shot-screen /tmp/mt-cold/home.png; quit"
 ```
 
@@ -599,7 +601,7 @@ codes after a few polls (to test the signed-in path) and, with `--media` and
 
 ```sh
 python3 tools/fake_jellyfin.py --port 8097 &
-./build/matinee --headless --mute --config-dir /tmp/mt-fake \
+./build/manatee --headless --mute --config-dir /tmp/mt-fake \
   --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; shot-screen /tmp/mt-fake/a.png; quit"
 ```
 
@@ -651,7 +653,7 @@ release dates, and people their filmography:
 ```sh
 python3 tools/fake_jellyfin.py --port 8097 --library --seed --media media/tracks.mkv &
 python3 tools/fake_seerr.py --port 5055 --jellyfin http://127.0.0.1:8097 &
-./build/matinee --headless --mute --config-dir /tmp/mt-seerr --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-seerr --size 1600x900 \
   --script "wait-idle 15; open 000000000000000000000000000c0002; wait-idle 10; shot-screen /tmp/mt-seerr/movie.png; \
             key down; key down; key down; key accept; wait-idle 10; shot-screen /tmp/mt-seerr/person.png; quit"
 ```
@@ -679,7 +681,7 @@ volume, mute, audio and subtitle streams, queue, playlist item), and lists
 the sessions at `GET /Sessions` as the phone's cast menu reads them. The
 phone is `POST /fake/remote`, which `jf-remote` calls; the fake shapes
 the message as the server does and sends it to every open socket (`REMOTE`
-lines). `MATINEE_CAST_HIDDEN_S=N` closes the socket after N seconds
+lines). `MANATEE_CAST_HIDDEN_S=N` closes the socket after N seconds
 hidden instead of five minutes.
 
 Sign in once with Quick Connect, then drive a session (`M` is the movie,
@@ -688,10 +690,10 @@ Sign in once with Quick Connect, then drive a session (`M` is the movie,
 ```sh
 python3 tools/fake_jellyfin.py --port 8097 --library --media media/tracks.mkv --scratch /tmp/mt-jf \
   --keepalive-s 6 2> /tmp/mt-jf/fake.err &
-./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
+./build/manatee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
   --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; jf-cast; quit"
 M=0000000000000000000000000000fa4e E1=00000000000000000000000000e00101 E2=00000000000000000000000000e00102
-./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 --script "wait 1; wait-jf connected 20;
+./build/manatee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 --script "wait 1; wait-jf connected 20;
   jf-remote Play ItemIds=$M,$E1 PlayCommand=PlayNow StartPositionTicks=200000000; wait-jf playing 30; wait 2; jf-cast;
   jf-remote Playstate Command=Pause; wait-jf paused 10; wait 0.8; jf-cast;
   jf-remote Playstate Command=Seek SeekPositionTicks=450000000; wait 1.5; jf-cast;
@@ -713,7 +715,7 @@ of an entry still names its own playlist item. A second run covers the
 rest:
 
 ```sh
-MATINEE_CAST_HIDDEN_S=3 ./build/matinee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
+MANATEE_CAST_HIDDEN_S=3 ./build/manatee --headless --mute --config-dir /tmp/mt-jf/cfg --size 1600x900 \
   --script "wait 1; wait-jf connected 20; open-settings; wait-idle 10; shot-screen /tmp/mt-jf/settings.png;
   jf-remote Play ItemIds=$E2 StartPositionTicks=100000000; wait-jf playing 30; wait 1;
   session hidden; wait 1; jf-remote Playstate Command=Unpause; wait 5; jf-cast; session focused; wait-jf connected 10;
@@ -731,11 +733,11 @@ closes it. With a download of the item, the log says `local file`. With
 Against a real server, only the session's place in the cast list can be
 checked from a script, with a scratch config: the app sends GETs, the
 capabilities and the socket, and nothing plays. While it runs,
-`GET /Sessions?controllableByUserId=<user>` lists `matinee (Linux)` with
+`GET /Sessions?controllableByUserId=<user>` lists `manatee (Linux)` with
 `SupportsRemoteControl` true:
 
 ```sh
-./build/matinee --headless --mute --dev-session --config-dir /tmp/mt-real --size 1600x900 \
+./build/manatee --headless --mute --dev-session --config-dir /tmp/mt-real --size 1600x900 \
   --script "wait 2; wait-jf connected 20; wait 110; jf-cast; quit"
 ```
 
@@ -771,7 +773,7 @@ empty config:
 ```sh
 python3 tools/fake_jellyfin.py --port 8097 --library --media media/tracks.mkv &
 python3 tools/fake_seerr.py --port 5055 --jellyfin http://127.0.0.1:8097 &
-./build/matinee --headless --mute --config-dir /tmp/mt-seerr \
+./build/manatee --headless --mute --config-dir /tmp/mt-seerr \
   --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 10; key accept; wait 3; seerr; \
             open tmdb:movie:910001; wait-idle 5; key accept; wait 1; shot-screen /tmp/mt-seerr/requested.png; quit"
 ```
@@ -798,7 +800,7 @@ The fakes stand in for a server with a main and a local address:
 | `fake_jellyfin.py --port P --proxy-to URL` | no server: pass connections on to URL, so port P is a second address of the same server; kill it to make that address go away mid-transfer |
 | `fake_seerr.py --vapid KEY` | the web push key in the public settings (another value is another install) |
 
-`MATINEE_DISCOVERY_TO=127.0.0.1` sends the discovery question to this host
+`MANATEE_DISCOVERY_TO=127.0.0.1` sends the discovery question to this host
 instead of broadcasting it. A development session file takes
 `jellyfin_local_url` and `seerr_local_url`; a `session.json` written by
 hand (with `serverId` and `localUrl`) behaves as a real sign-in.
@@ -833,7 +835,7 @@ install's (`--vapid other-key`) and a refused one are not.
 
 ## Frame log
 
-`MATINEE_FRAMELOG=1` writes `frames.log` next to the log (see
+`MANATEE_FRAMELOG=1` writes `frames.log` next to the log (see
 architecture.md, Logs). `tools/framecheck.py frames.log` checks it: a
 shown picture older than the one before (`back`), an image acquired
 without a picture drawn into it or held past the next frame (`stale`), mpv
@@ -845,14 +847,14 @@ Main10 1080p, 23.976 fps, 5 minutes, a subtitle line every 2 s) carries its
 frame number in the top rows, so pictures are told apart exactly.
 
 With the headset idle, SteamVR keeps the session at SYNCHRONIZED and
-`shouldRender` false. `MATINEE_XR_RENDER=always` draws and submits as if
+`shouldRender` false. `MANATEE_XR_RENDER=always` draws and submits as if
 it were true, and `session focused` keeps playback going:
 
 ```sh
-MATINEE_FRAMELOG=1 MATINEE_XR_RENDER=always ~/matinee/app/matinee.sh --xr --mute --offline \
-  --config-dir ~/matinee/tmp/fl media/frames-1080p.mkv \
+MANATEE_FRAMELOG=1 MANATEE_XR_RENDER=always ~/manatee/app/manatee.sh --xr --mute --offline \
+  --config-dir ~/manatee/tmp/fl media/frames-1080p.mkv \
   --script "wait-loaded; session focused; pick sub 1; wait 290; stats; quit"
-python3 tools/framecheck.py ~/matinee/tmp/fl/logs/frames.log
+python3 tools/framecheck.py ~/manatee/tmp/fl/logs/frames.log
 ```
 
 ## Background download runs
@@ -866,25 +868,25 @@ so scripted runs stay in their scratch folder. Its log is
 python3 tools/fake_jellyfin.py --port 8097 --library --media media/h264-1080p.mp4 \
   --big-mb 200 --rate 3000 --scratch /tmp/mt-bg/fake &
 # sign in once (Quick Connect against the fake), then queue and quit
-./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+./build/manatee --headless --mute --config-dir /tmp/mt-bg/cfg \
   --script "wait 0.5; type http://127.0.0.1:8097; key accept; wait 12; quit"
-./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+./build/manatee --headless --mute --config-dir /tmp/mt-bg/cfg \
   --script "wait-idle 10; download 0000000000000000000000000000b16f; download-video jNQXAC9IVRw 360; wait 3; quit"
 # the log ends with "downloads: background service started"; then
 tail -f /tmp/mt-bg/cfg/logs/downloads.log
 # starting the app mid-download takes the queue back
-./build/matinee --headless --mute --config-dir /tmp/mt-bg/cfg \
+./build/manatee --headless --mute --config-dir /tmp/mt-bg/cfg \
   --script "wait 2; downloads; wait-downloads 120; downloads; quit"
 cmp /tmp/mt-bg/cfg/data/downloads/*/0000*/media.mkv /tmp/mt-bg/fake/big.bin
 ```
 
-`./build/matinee --download-service --config-dir DIR` runs it by hand;
-SIGTERM stops it as the app does. `MATINEE_POWER_SUPPLY=DIR` replaces
+`./build/manatee --download-service --config-dir DIR` runs it by hand;
+SIGTERM stops it as the app does. `MANATEE_POWER_SUPPLY=DIR` replaces
 `/sys/class/power_supply` (a folder per supply with `type`, `online`,
 `status`, `scope` files); with "Finish on charger" set, `systemd-inhibit
---list` shows matinee's sleep lock while a fake `Mains` reads `online` 1,
+--list` shows Manatee's sleep lock while a fake `Mains` reads `online` 1,
 and it goes within 5 s of writing 0. `systemd-run --user --unit=NAME
-./build/matinee --download-service --config-dir DIR` runs it under the
+./build/manatee --download-service --config-dir DIR` runs it under the
 user manager without installing a unit.
 
 Results on the development PC against the fake server at 3 MB/s, 200 MB
@@ -892,7 +894,7 @@ movie and a 19 s YouTube video:
 
 | Run | Result |
 |---|---|
-| quit 3 s into both downloads | service resumed the movie with a range at the app's last byte and finished the YouTube video (its picture was done, the sound not); both finished, "2 finished while matinee was closed" on the Downloads tab |
+| quit 3 s into both downloads | service resumed the movie with a range at the app's last byte and finished the YouTube video (its picture was done, the sound not); both finished, "2 finished while Manatee was closed" on the Downloads tab |
 | app started 18 s into the service | service stopped on SIGTERM, handover 20 to 42 ms, the app resumed with a range and finished; `cmp` against the source matched |
 | service killed with SIGKILL while holding the sleep lock | the inhibitor went with it, the next app took the lock at once and resumed from the last synced 32 MB; `cmp` matched |
 | setting off | nothing started; `--download-service` by hand logs that it is off and exits |
@@ -910,7 +912,7 @@ system settings. Build it, then load it with `LD_PRELOAD`:
 ```sh
 cc -shared -fPIC -O2 -o /tmp/mt/netshim.so tools/netshim.c -ldl
 LD_PRELOAD=/tmp/mt/netshim.so NETLOG=/tmp/mt/net.log FAKE_HOST=fakejelly.test FAKE_HOST_MODE=blackhole \
-  ./build/matinee --headless --mute --dev-session /tmp/mt/session.json --config-dir /tmp/mt \
+  ./build/manatee --headless --mute --dev-session /tmp/mt/session.json --config-dir /tmp/mt \
   --script "wait-idle 6; uptime; mode; quit"
 ```
 
@@ -927,13 +929,13 @@ A full disk: run the app with a file size limit and the signal ignored,
 so writes fail as they would on a full card:
 
 ```sh
-sh -c "trap '' XFSZ; ulimit -f 40000; exec ./build/matinee ..."
+sh -c "trap '' XFSZ; ulimit -f 40000; exec ./build/manatee ..."
 ```
 
-A card: `MATINEE_MOUNTS` names a file in `/proc/mounts` format and
-`MATINEE_REMOVABLE_PREFIX` a folder whose subfolders count as removable
+A card: `MANATEE_MOUNTS` names a file in `/proc/mounts` format and
+`MANATEE_REMOVABLE_PREFIX` a folder whose subfolders count as removable
 mounts. A line `/dev/mmcblk0p1 /tmp/mt/mnt/run/media/deck/CARD exfat rw 0 0`
-with `MATINEE_REMOVABLE_PREFIX=/tmp/mt/mnt/run/media/` lists a microSD
+with `MANATEE_REMOVABLE_PREFIX=/tmp/mt/mnt/run/media/` lists a microSD
 card; leaving the line out takes the card out.
 
 ## Playback measurements
@@ -943,7 +945,7 @@ desktop window at 1600x900, 60 Hz), `media/hevc10-4k.mkv` (HEVC Main10,
 3840x2160, 24 fps, 35 Mbit/s), muted:
 
 ```sh
-./build/matinee --mute --config-dir /tmp/mt --size 1600x900 media/hevc10-4k.mkv \
+./build/manatee --mute --config-dir /tmp/mt --size 1600x900 media/hevc10-4k.mkv \
   --script "wait-loaded; wait 3; mark; wait 45; stats; pause; wait 14; quit"
 ```
 

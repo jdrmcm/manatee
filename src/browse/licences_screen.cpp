@@ -85,7 +85,7 @@ class LicencesScreen : public Screen {
         if (!first_) first_ = n;
       }
     };
-    section("matinee", licences::kLicense);
+    section("Manatee", licences::kLicense);
     section("What the program includes", licences::kNotice);
 
     Node* right = root_->add<Node>();
@@ -95,13 +95,13 @@ class LicencesScreen : public Screen {
     right->padding = Insets{0, 120, 0, 0};
     auto* qr = right->add<QrView>();
     qr->width = qr->height = 340;
-    qr->setText(MATINEE_SOURCE_URL);
+    qr->setText(MANATEE_SOURCE_URL);
     auto* l = right->add<Label>("Source code", look::kBody);
     l->color = theme().textDim;
-    auto* url = right->add<Label>(MATINEE_SOURCE_URL, look::kBody, FontWeight::Medium);
+    auto* url = right->add<Label>(MANATEE_SOURCE_URL, look::kBody, FontWeight::Medium);
     url->accentColor = true;
     url->setWrap(480, 2);
-    auto* v = right->add<Label>("matinee " MATINEE_VERSION, look::kSmall);
+    auto* v = right->add<Label>("manatee " MANATEE_VERSION, look::kSmall);
     v->color = theme().textDim;
   }
 

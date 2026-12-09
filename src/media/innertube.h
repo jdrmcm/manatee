@@ -125,7 +125,7 @@ extern const Client kTvClient;
 // Channel page parameters for the Videos tab.
 constexpr const char* kVideosTab = "EgZ2aWRlb3PyBgQKAjoA";
 
-// https://www.youtube.com, or MATINEE_YOUTUBE_URL when set (tests and
+// https://www.youtube.com, or MANATEE_YOUTUBE_URL when set (tests and
 // scripted runs point it at a fake server).
 const std::string& base();
 std::string endpointUrl(const std::string& endpoint);  // "search" -> https://www.youtube.com/youtubei/v1/search?...

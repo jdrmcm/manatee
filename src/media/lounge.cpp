@@ -580,7 +580,7 @@ std::string zx() {
 }
 
 std::string loungeBase() {
-  const char* e = std::getenv("MATINEE_LOUNGE_URL");
+  const char* e = std::getenv("MANATEE_LOUNGE_URL");
   std::string s = e && *e ? e : innertube::base();
   while (!s.empty() && s.back() == '/') s.pop_back();
   return s + "/api/lounge";
@@ -606,7 +606,7 @@ Lounge::Lounge(std::string path, net::Transport* transport, bool networkAllowed)
   }
   if (saved_.deviceId.empty()) saved_.deviceId = uuid4();
   screen_.deviceId = saved_.deviceId;
-  if (const char* s = std::getenv("MATINEE_CAST_HIDDEN_S"); s && *s) hiddenStop = std::atof(s);
+  if (const char* s = std::getenv("MANATEE_CAST_HIDDEN_S"); s && *s) hiddenStop = std::atof(s);
   thread_ = std::thread([this] { run(); });
   timer_ = std::thread([this] {
     std::unique_lock<std::mutex> lk(mu_);

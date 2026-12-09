@@ -2,11 +2,11 @@
 """A stand-in for UxPlay and an iPhone mirroring to it, for testing AirPlay
 without a phone.
 
-Run the app with MATINEE_UXPLAY pointing here and MATINEE_AIRPLAY_FAKE_URL
+Run the app with MANATEE_UXPLAY pointing here and MANATEE_AIRPLAY_FAKE_URL
 set to the address this listens on for its orders:
 
-    MATINEE_UXPLAY=tools/fake_airplay.py \
-    MATINEE_AIRPLAY_FAKE_URL=http://127.0.0.1:8098 ./build/matinee --headless ...
+    MANATEE_UXPLAY=tools/fake_airplay.py \
+    MANATEE_AIRPLAY_FAKE_URL=http://127.0.0.1:8098 ./build/manatee --headless ...
 
 The app starts it with UxPlay's arguments. It reads the -vrtp and -artp
 pipelines for the ports, prints the lines UxPlay 1.73 prints, and sends
@@ -220,7 +220,7 @@ def main():
             return 0
         i += 1
     send_log = send_log or os.environ.get("FAKE_AIRPLAY_SEND_LOG")
-    url = os.environ.get("MATINEE_AIRPLAY_FAKE_URL", "http://127.0.0.1:8098")
+    url = os.environ.get("MANATEE_AIRPLAY_FAKE_URL", "http://127.0.0.1:8098")
     port = int(url.rsplit(":", 1)[1].split("/")[0])
 
     Gst.init(None)

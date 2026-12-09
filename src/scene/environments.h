@@ -4,7 +4,7 @@
 //
 // Each panorama is a folder, in one of two places with the same layout:
 //   <assets>/environments/<id>/               bundled with the app
-//   $XDG_DATA_HOME/matinee/environments/<id>/  added by hand (and later
+//   $XDG_DATA_HOME/manatee/environments/<id>/  added by hand (and later
 //                                              Steam Workshop items)
 // holding
 //   panorama.jpg   equirectangular, 2:1, the middle of the picture ahead

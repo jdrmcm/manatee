@@ -1,4 +1,4 @@
-matinee is under the MIT License (see LICENSE).
+Manatee is under the MIT License (see LICENSE).
 
 src/video/q10c/ (the Q10C to P010 converter for the Steam Frame decoder)
 adapts the method of FramePlayerX (https://github.com/remotesojourner/frameplayerx),
@@ -25,11 +25,11 @@ The two files carry a header naming the source.
 The headset build (tools/build-aarch64.sh) puts UxPlay 1.73.7
 (https://github.com/FDH2/UxPlay), an AirPlay receiver, in libexec/uxplay.
 UxPlay is under the GNU General Public License version 3
-(share/matinee/licenses/LICENSE-UXPLAY); its llhttp part is under the MIT
+(share/manatee/licenses/LICENSE-UXPLAY); its llhttp part is under the MIT
 License (LICENSE-UXPLAY-LLHTTP). It is built unchanged from the release
 archive https://github.com/FDH2/UxPlay/archive/refs/tags/v1.73.7.tar.gz
 (SHA-256 65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f),
-which is its complete source. matinee starts it as a separate program and
+which is its complete source. Manatee starts it as a separate program and
 contains none of its code. The GStreamer libraries and plugins it uses come
 from Debian 13 under the GNU Lesser General Public License.
 
@@ -38,18 +38,18 @@ BUNDLE=1) also carries:
 
 - libavcodec from the FFmpeg release Debian 13 ships (7.1), built with
   --enable-gpl and so under the GNU General Public License version 2 or
-  later (share/matinee/licenses/COPYING-FFMPEG-GPLv2, LICENSE-FFMPEG.md).
+  later (share/manatee/licenses/COPYING-FFMPEG-GPLv2, LICENSE-FFMPEG.md).
   Its complete source is the release archive from
   https://ffmpeg.org/releases/ with the patches in patches/ffmpeg/ of the
-  matinee source; tools/build-aarch64.sh names the version and the options.
+  Manatee source; tools/build-aarch64.sh names the version and the options.
 - Libraries from Debian 13 (arm64), unchanged, each under its own licence;
   libmpv and some others are under the GPL or the LGPL.
-  share/matinee/licenses/debian/packages.txt lists each package with its
+  share/manatee/licenses/debian/packages.txt lists each package with its
   version and source package, and the package's copyright file sits beside
   it. Their source is in the Debian archive under those names and versions
   (https://sources.debian.org, https://snapshot.debian.org).
 
-The source code of matinee is at https://github.com/jdrmcm/matinee. For
+The source code of Manatee is at https://github.com/jdrmcm/manatee. For
 three years after we distribute a build, we send the complete source of
 every GPL or LGPL part of it to anyone who asks; open an issue at that
 address.

@@ -1,6 +1,6 @@
 // Background downloads: the queue keeps going after the app closes.
 //
-// `matinee --download-service` runs the same download queue with no
+// `manatee --download-service` runs the same download queue with no
 // window, GPU, OpenXR or mpv: it opens the app's settings, store and
 // volumes, signs in with the saved session, downloads (Jellyfin and
 // yt-dlp, by the same rules) and syncs progress, then exits when nothing
@@ -109,7 +109,7 @@ class SleepInhibitor {
   void release();
   bool held() const { return pid_ > 0; }
   // The command run (tests replace it).
-  std::vector<std::string> command = {"systemd-inhibit", "--what=sleep", "--who=matinee", "--mode=block"};
+  std::vector<std::string> command = {"systemd-inhibit", "--what=sleep", "--who=Manatee", "--mode=block"};
 
  private:
   int pid_ = -1;
@@ -118,7 +118,7 @@ class SleepInhibitor {
 
 // The systemd user unit that runs `execStart --download-service`.
 std::string unitText(const std::string& execStart);
-constexpr const char* kUnitName = "matinee-downloads.service";
+constexpr const char* kUnitName = "manatee-downloads.service";
 
 struct LaunchOptions {
   std::string configDir, cacheDir, devSession;  // as the app got them
@@ -131,6 +131,14 @@ bool startService(const LaunchOptions& o);
 // downloads queued, notes the time for the Downloads tab and starts the
 // service. True if it started one.
 bool handOver(const LaunchOptions& o);
+
+// Before the folders move from the app's old name (core/paths.h): stops
+// and removes the old unit, matinee-downloads.service, if this app wrote
+// it, and stops an old download service that holds the old queue lock.
+// Returns false while an old app holds that lock: its folders must stay
+// where they are this time. Adds lines for the log to `notes`.
+// `unitDir` and `oldData` default to the real folders (tests pass others).
+bool retireOldName(std::vector<std::string>& notes, std::string unitDir = {}, std::string oldData = {});
 
 // The service itself. Returns the exit code.
 int runService(const LaunchOptions& o);

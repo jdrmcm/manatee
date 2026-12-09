@@ -53,9 +53,9 @@ bool FontSystem::init() {
   const float bolder[3] = {0, 0.025f, 0.05f};
   std::string bundled = assetPath("fonts/NotoSansCJKjp-Subset.otf");
   const char* used = "none";
-  // MATINEE_NO_SYSTEM_FONTS=1 tests the bundled subset, as on a headset
+  // MANATEE_NO_SYSTEM_FONTS=1 tests the bundled subset, as on a headset
   // without the system font.
-  const char* noSys = std::getenv("MATINEE_NO_SYSTEM_FONTS");
+  const char* noSys = std::getenv("MANATEE_NO_SYSTEM_FONTS");
   bool system = !(noSys && *noSys && std::strcmp(noSys, "0") != 0);
   for (int w = 0; w < 3; ++w) {
     Face f;

@@ -21,7 +21,7 @@ These exist but have not been proven on real hardware or servers.
 - Downloads to a real microSD card.
 - Battery drain per hour of playback.
 - Plane mode on a real trip.
-- yt-dlp and Deno inside matinee on the Frame: an update from Settings,
+- yt-dlp and Deno inside Manatee on the Frame: an update from Settings,
   and a YouTube video streamed and downloaded there. The aarch64 builds
   themselves run on the Frame and resolve 1080p60 H.264 with AAC.
 - The YouTube pages on the Frame, and a stream left paused for hours (the
@@ -61,7 +61,7 @@ These exist but have not been proven on real hardware or servers.
 
 ## Travel
 
-- Background downloads when matinee was killed without a signal: a small
+- Background downloads when Manatee was killed without a signal: a small
   watcher, or a systemd path unit on the store, to start the service
   anyway.
 - Download a whole season from a home row card, and "next 5 unwatched" for
@@ -97,7 +97,7 @@ These exist but have not been proven on real hardware or servers.
     mpv, with seek and pause sent back to the phone, would need a change to
     UxPlay (it is GPL-3, so a patch would ship as its own source) or
     another receiver. YouTube already casts with Link with TV code.
-  - Sound only (matinee as an AirPlay speaker): the sound already reaches
+  - Sound only (Manatee as an AirPlay speaker): the sound already reaches
     the relay; a player with a dark screen or the cover art would show it.
   - H.265 and 4K mirroring (`-h265`), once H.264 is checked on the Frame.
   - A PIN for new phones, and a list of allowed ones (`-pin`, `-allow`).
@@ -207,16 +207,16 @@ at once. Stop a film in the headset and finish it on the phone.
 - It is a copy of the home Jellyfin server, not a second server. It answers
   a small part of the Jellyfin API with the home server's ID, user and item
   IDs, lists only what it holds, and records progress keyed by home item
-  IDs. Back on the home network it sends that progress home, as matinee's
+  IDs. Back on the home network it sends that progress home, as Manatee's
   offline sync does now. Running a real Jellyfin on it would mean two
   libraries, two sets of IDs and two watch histories to match up.
-- It downloads by itself while at home, by the same rules as matinee's
+- It downloads by itself while at home, by the same rules as Manatee's
   downloads (seasons, next unwatched, storage budget), and runs yt-dlp for
   YouTube. Downloaded YouTube videos show as their own library.
 - It never transcodes. Clients play files as they are.
 - It acts as a travel router: it joins hotel Wi-Fi, so devices on it keep
   internet access.
-- matinee treats it as a second address for the home server and prefers it
+- Manatee treats it as a second address for the home server and prefers it
   when it can reach it.
 - The phone client is Infuse, which plays MKV, HEVC, DTS, TrueHD and image
   subtitles itself. The Jellyfin iPhone app leans on the server to convert

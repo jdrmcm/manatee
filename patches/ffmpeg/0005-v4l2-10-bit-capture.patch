@@ -7,14 +7,14 @@ lists only Q10C, its UBWC-compressed TP10, which the CPU cannot read; with
   offers P010, the decoder takes P010 as it is. Mainline iris has P010;
   this kernel does not yet.
 - When nothing plain is offered but Q10C is, and the converter library
-  (libmatinee_q10c.so, loaded with dlopen) says it can convert on this
+  (libmanatee_q10c.so, loaded with dlopen) says it can convert on this
   GPU, the decoder takes Q10C. Each picture is converted on the GPU into
   P010 in a buffer of the library's, which the frame holds, and the
   capture buffer goes straight back to the driver. The caller sees plain
   P010 frames.
 - A failed conversion fails the decode, so the caller falls back to
   software; the library then refuses for the rest of the process.
-- MATINEE_Q10C=0 turns the converter off; MATINEE_Q10C=PATH loads another
+- MANATEE_Q10C=0 turns the converter off; MANATEE_Q10C=PATH loads another
   copy of the library.
 - Colours the driver leaves unspecified come from the codec context.
 - P010 is added to the format map, with the same single-buffer plane
@@ -242,8 +242,8 @@ lists only Q10C, its UBWC-compressed TP10, which the CPU cannot read; with
 + * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 + */
 +
-+/* The CPU cannot read Q10C, so a library loaded at run time (matinee's
-+ * libmatinee_q10c.so, src/video/q10c/q10c.h there) reads the buffer on the
++/* The CPU cannot read Q10C, so a library loaded at run time (manatee's
++ * libmanatee_q10c.so, src/video/q10c/q10c.h there) reads the buffer on the
 + * GPU and writes P010 into a buffer of its own, which the frame then holds.
 + * Without the library, or after it fails, Q10C is never chosen and 10-bit
 + * streams fail here as before, so the caller decodes them in software. */
@@ -284,13 +284,13 @@ lists only Q10C, its UBWC-compressed TP10, which the CPU cannot read; with
 +
 +static void load_api(void)
 +{
-+    const char *name = getenv("MATINEE_Q10C");
++    const char *name = getenv("MANATEE_Q10C");
 +    const MtQ10cApi *(*get)(void);
 +    void *lib;
 +
 +    if (name && !strcmp(name, "0"))
 +        return;
-+    lib = dlopen(name && *name ? name : "libmatinee_q10c.so", RTLD_NOW | RTLD_LOCAL);
++    lib = dlopen(name && *name ? name : "libmanatee_q10c.so", RTLD_NOW | RTLD_LOCAL);
 +    if (!lib)
 +        return;
 +    get = (const MtQ10cApi *(*)(void))dlsym(lib, "mt_q10c_api");

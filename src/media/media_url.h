@@ -31,10 +31,10 @@ struct MediaUrl {
 };
 
 // Accepts surrounding spaces and a missing "https://" ("youtu.be/xyz").
-// Without MATINEE_YOUTUBE a YouTube address is a Page like any other.
+// Without MANATEE_YOUTUBE a YouTube address is a Page like any other.
 MediaUrl classifyUrl(const std::string& text);
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The 11 character video id from a YouTube address (watch, youtu.be,
 // shorts, live, embed, music), or empty.
 std::string youtubeVideoId(const std::string& url);
@@ -48,7 +48,7 @@ bool isYoutubeChannelId(const std::string& id);
 std::string youtubeChannelItemId(const std::string& channelId);  // "UC..." -> "ytc:UC..."
 bool isYoutubePlaylistId(const std::string& id);
 std::string youtubePlaylistItemId(const std::string& playlistId);  // "PL..." -> "ytp:PL..."
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The watch page of a YouTube video id.
 std::string youtubeWatchUrl(const std::string& videoId);
 #endif
@@ -56,7 +56,7 @@ std::string youtubeWatchUrl(const std::string& videoId);
 // value (YouTube's googlevideo addresses carry one, in the query or the
 // path), else six hours after `now`.
 int64_t streamExpiry(const std::string& url, int64_t now);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // Id for an item from yt-dlp's extractor name and its own id.
 std::string webItemId(const std::string& extractor, const std::string& id);
 #endif

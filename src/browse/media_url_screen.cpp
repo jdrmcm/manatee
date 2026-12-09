@@ -2,7 +2,7 @@
 // view. The address comes from the clipboard (desktop) or the keyboard
 // (XR has no clipboard). A media file plays as it is; a page (YouTube and
 // the other sites yt-dlp knows) goes through yt-dlp, which the page also
-// keeps up to date. Without MATINEE_YOUTUBE only media files and HLS or
+// keeps up to date. Without MANATEE_YOUTUBE only media files and HLS or
 // DASH playlists work, and the page says so.
 #include "browse/screens.h"
 #include "media/media_url.h"
@@ -24,7 +24,7 @@ class MediaUrlScreen : public Screen {
     root_->padding = Insets{0, 44, 0, 0};
     root_->gap = 18;
     root_->add<Label>("Media URL", look::kTitle, FontWeight::SemiBold);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     auto* hint = root_->add<Label>("A YouTube or other video page, or a link to a media file.", look::kBody);
 #else
     auto* hint = root_->add<Label>("A link to a media file (.mp4, .mkv, ...) or an HLS or DASH playlist (.m3u8, .mpd).",
@@ -48,7 +48,7 @@ class MediaUrlScreen : public Screen {
 
     status_ = root_->add<Label>("", look::kBody, FontWeight::Medium);
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     std::vector<std::string> shortcuts{"https://", "www.", ".com", "youtu.be/"};
 #else
     std::vector<std::string> shortcuts{"https://", "www.", ".com", ".m3u8"};
@@ -60,7 +60,7 @@ class MediaUrlScreen : public Screen {
     kb_->onDone = [this] { b_.focus().setFocus(play_); };
     kb_->setUpTarget(play_);
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     Node* tools = root_->add<Node>();
     tools->axis = Axis::Row;
     tools->align = Align::Center;
@@ -83,7 +83,7 @@ class MediaUrlScreen : public Screen {
   void erase() override { field_->erase(); }
 
   void update(float) override {
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     media::MediaTools* t = b_.host().mediaTools();
     if (t && t->version() != toolsVersion_) showTools();
 #endif
@@ -115,7 +115,7 @@ class MediaUrlScreen : public Screen {
     status_->color = problem ? theme().textDim : theme().accent;
   }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   void showTools() {
     media::MediaTools* t = b_.host().mediaTools();
     if (!t) {
@@ -149,7 +149,7 @@ class MediaUrlScreen : public Screen {
       setStatus(text.empty() ? "Type or paste an address first." : "That is not a web address.", true);
       return;
     }
-#if !MATINEE_YOUTUBE
+#if !MANATEE_YOUTUBE
     if (u.kind == media::UrlKind::Page) {
       setStatus("That looks like a web page. Only links to a media file or an HLS or DASH playlist work here.", true);
       return;

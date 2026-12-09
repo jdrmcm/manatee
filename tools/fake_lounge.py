@@ -2,7 +2,7 @@
 """A stand-in for YouTube's Lounge API and a phone casting to the app, for
 testing "Link with TV code" without a phone.
 
-Run the app with MATINEE_LOUNGE_URL=http://127.0.0.1:PORT and its pairing
+Run the app with MANATEE_LOUNGE_URL=http://127.0.0.1:PORT and its pairing
 and bind requests come here instead of www.youtube.com:
 
     GET  /api/lounge/pairing/generate_screen_id        a screen id
@@ -61,7 +61,7 @@ class Lounge:
             self.cv.notify_all()
 
     def devices(self):
-        d = [{'app': 'matinee', 'type': 'LOUNGE_SCREEN', 'name': 'matinee', 'id': 'screen'}]
+        d = [{'app': 'manatee', 'type': 'LOUNGE_SCREEN', 'name': 'Manatee', 'id': 'screen'}]
         if self.phone:
             d.append(PHONE)
         return json.dumps(d)

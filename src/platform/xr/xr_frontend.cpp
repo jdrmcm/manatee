@@ -56,9 +56,9 @@ XrPosef toXr(const Pose& p) {
 // GPU had not finished could be shown with its old content, a picture from
 // a few frames earlier, unless the runtime's GL to Vulkan sync holds the
 // compositor back, which is not relied on.
-// MATINEE_XR_RELEASE=now releases at once instead, to compare.
+// MANATEE_XR_RELEASE=now releases at once instead, to compare.
 const bool kReleaseNextFrame = [] {
-  const char* v = std::getenv("MATINEE_XR_RELEASE");
+  const char* v = std::getenv("MANATEE_XR_RELEASE");
   return !(v && std::strcmp(v, "now") == 0);
 }();
 
@@ -332,10 +332,10 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   // The runtime's frame period, when it disagrees with the rate it reports.
   int periodMismatch_ = 0;
   bool ratesWrong_ = false;  // then the offered list is not trusted either
-  // MATINEE_XR_RENDER=always: draw and submit even when the runtime says
+  // MANATEE_XR_RENDER=always: draw and submit even when the runtime says
   // shouldRender is false (headset idle), so test runs take the worn path.
   bool renderAlways_ = [] {
-    const char* v = std::getenv("MATINEE_XR_RENDER");
+    const char* v = std::getenv("MANATEE_XR_RENDER");
     return v && std::strcmp(v, "always") == 0;
   }();
   XrTime firstTime_ = 0;
@@ -389,9 +389,9 @@ bool XrFrontend::createInstance() {
   std::vector<const char*> names;
   for (auto& e : want) names.push_back(e.c_str());
   XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
-  std::strncpy(ci.applicationInfo.applicationName, "matinee", XR_MAX_APPLICATION_NAME_SIZE - 1);
+  std::strncpy(ci.applicationInfo.applicationName, "manatee", XR_MAX_APPLICATION_NAME_SIZE - 1);
   ci.applicationInfo.applicationVersion = 1;
-  std::strncpy(ci.applicationInfo.engineName, "matinee", XR_MAX_ENGINE_NAME_SIZE - 1);
+  std::strncpy(ci.applicationInfo.engineName, "manatee", XR_MAX_ENGINE_NAME_SIZE - 1);
   ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
   ci.enabledExtensionCount = uint32_t(names.size());
   ci.enabledExtensionNames = names.data();
@@ -1253,7 +1253,7 @@ bool XrFrontend::startAll(const ResumeState& resume) {
   if (resume.valid()) o.media.clear();
   if (!app_->init(o, this, gfx_->procLoader(), [] {})) return false;
   if (rate_ > 0) app_->setDisplayRate(rate_);
-  if (renderAlways_) LOGI("drawing every frame, whatever the runtime says (MATINEE_XR_RENDER)");
+  if (renderAlways_) LOGI("drawing every frame, whatever the runtime says (MANATEE_XR_RENDER)");
   return true;
 }
 

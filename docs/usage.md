@@ -1,4 +1,4 @@
-# Using matinee
+# Using Manatee
 
 ## Sign-in
 
@@ -15,8 +15,8 @@ library's default languages.
 ## Downloads
 
 Paste media URL on the Downloads tab plays or downloads a video by its
-address. Downloads carry on after matinee closes, in
-`matinee --download-service` (Settings, Downloads turns it off).
+address. Downloads carry on after Manatee closes, in
+`manatee --download-service` (Settings, Downloads turns it off).
 
 ## Desktop controls
 
@@ -37,7 +37,7 @@ place; for six seconds after, the same tile undoes it.
 
 ## Logs
 
-The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
+The log goes to `$XDG_STATE_HOME/manatee/manatee.log` (the last five runs
 are kept), the download service's to `downloads.log` beside it, and
 UxPlay's output to `airplay.log`.
 

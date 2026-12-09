@@ -3,7 +3,7 @@
 
 namespace mt::browse::licences {
 
-inline constexpr const char* kLicense = R"mt_licence(@MATINEE_LICENSE_TEXT@)mt_licence";
-inline constexpr const char* kNotice = R"mt_licence(@MATINEE_NOTICE_TEXT@)mt_licence";
+inline constexpr const char* kLicense = R"mt_licence(@MANATEE_LICENSE_TEXT@)mt_licence";
+inline constexpr const char* kNotice = R"mt_licence(@MANATEE_NOTICE_TEXT@)mt_licence";
 
 }  // namespace mt::browse::licences

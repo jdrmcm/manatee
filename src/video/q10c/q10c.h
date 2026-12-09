@@ -4,11 +4,11 @@
  * Q10C, its UBWC-compressed TP10, which the CPU cannot read. This library
  * reads a capture buffer through Vulkan on the same GPU and writes P010 into
  * host memory. The patched libavcodec (patches/ffmpeg/0005) loads it with
- * dlopen("libmatinee_q10c.so") and calls mt_q10c_api(); the app calls the
+ * dlopen("libmanatee_q10c.so") and calls mt_q10c_api(); the app calls the
  * same to learn whether 10-bit HEVC can go to the hardware. The patch keeps
  * its own copy of these structs: change MT_Q10C_API_VERSION with them. */
-#ifndef MATINEE_Q10C_H
-#define MATINEE_Q10C_H
+#ifndef MANATEE_Q10C_H
+#define MANATEE_Q10C_H
 
 #include <stddef.h>
 #include <stdint.h>

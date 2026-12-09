@@ -1,7 +1,7 @@
 // AirPlay from an iPhone or iPad, through UxPlay (https://github.com/FDH2/UxPlay).
 //
 // UxPlay is GPL-3, so it runs as a separate program that the app starts
-// and stops; none of its code is built into matinee. It answers the phone
+// and stops; none of its code is built into manatee. It answers the phone
 // (Bonjour, pairing, decryption) and forwards what it gets to the app
 // instead of showing it: the mirror stream's H.264 pictures as RTP
 // (-vrtp), and the sound, decoded, as 16-bit stereo RTP (-artp).
@@ -115,7 +115,7 @@ class SoundFill {
   bool silent_ = false;
 };
 
-// The UxPlay to run: `override` (MATINEE_UXPLAY) if set, else
+// The UxPlay to run: `override` (MANATEE_UXPLAY) if set, else
 // <exe>/../libexec/uxplay (the headset bundle), <exe>/uxplay (a build
 // folder), then each folder on `path`. Empty when there is none.
 std::string findUxplay(const std::string& override, const std::string& exeDir, const std::string& path);
@@ -221,7 +221,7 @@ class AirplayReceiver {
  public:
   struct Options {
     std::string program;     // UxPlay; empty when not installed
-    std::string name = "matinee";
+    std::string name = "Manatee";
     std::string logDir;      // airplay.log goes here (none if empty)
     std::string sdpPath;     // written once the ports are known
     std::vector<std::string> env;

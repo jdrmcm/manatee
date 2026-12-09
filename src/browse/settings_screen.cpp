@@ -1,7 +1,7 @@
 // Settings: the accent, the screen (placement, plane mode, ray tilt), the
 // surroundings (environment, dimming, passthrough), YouTube (the account,
 // linked phones and casting, yt-dlp, the cookies fallback; only with
-// MATINEE_YOUTUBE), about (the source code and licences), the server
+// MANATEE_YOUTUBE), about (the source code and licences), the server
 // (addresses, Seerr, sign out, casting from the Jellyfin apps), playback
 // (each library's default audio and subtitles), downloads after the app
 // closes, and AirPlay screen mirroring. Grouped lists in two columns, as
@@ -14,7 +14,7 @@
 #include "browse/screens.h"
 #include "browse/track_choice.h"
 #include "media/tracks.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "browse/youtube_look.h"
 #include "media/media_tools.h"
 #endif
@@ -115,7 +115,7 @@ class SettingsScreen : public Screen {
     Node* right = column();
     buildAppearance(left);
     buildScreen(left);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     buildYoutube(left);
 #endif
     buildAbout(left);
@@ -162,7 +162,7 @@ class SettingsScreen : public Screen {
       addressesShown_ = v;
       syncServer();
     }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     if (auto* t = b_.host().mediaTools(); t && t->version() != toolsShown_) syncTools();
     if (auto* y = yt::youtube(repo()); y && y->version() != ytShown_) syncAccount();
     if (b_.host().castVersion() != castShown_) syncCast();
@@ -269,7 +269,7 @@ class SettingsScreen : public Screen {
   // AirPlay from an iPhone or iPad, through UxPlay (media/airplay.h).
   void buildAirplay(Node* col) {
     Group* g = group(col, "AirPlay",
-                    "Mirror an iPhone or iPad from Control Center, Screen Mirroring, matinee. Apps with DRM show black.");
+                    "Mirror an iPhone or iPad from Control Center, Screen Mirroring, Manatee. Apps with DRM show black.");
     airplay_ = row(g, "Screen mirroring", Row::Kind::Toggle);
     airplay_->onActivate = [this] { b_.host().setAirplay(!airplay_->on()); };
     syncAirplay();
@@ -338,9 +338,9 @@ class SettingsScreen : public Screen {
   // includes (the page behind Licences).
   void buildAbout(Node* col) {
     Group* g = group(col, "About",
-                     "matinee " MATINEE_VERSION " is free software under the MIT License. The headset build also "
+                     "manatee " MANATEE_VERSION " is free software under the MIT License. The headset build also "
                      "includes FFmpeg and UxPlay under the GPL; Licences says where their source is.");
-    std::string shown = MATINEE_SOURCE_URL;
+    std::string shown = MANATEE_SOURCE_URL;
     for (const char* scheme : {"https://", "http://"})
       if (shown.rfind(scheme, 0) == 0) shown = shown.substr(std::char_traits<char>::length(scheme));
     Row* src = row(g, "Source code");
@@ -350,7 +350,7 @@ class SettingsScreen : public Screen {
     lic->onActivate = [this] { b_.openLicences(); };
   }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // The YouTube account (sign in or out), yt-dlp and Deno (versions,
   // Update), and the cookies fallback for videos that need an account.
   void buildYoutube(Node* col) {
@@ -453,7 +453,7 @@ class SettingsScreen : public Screen {
     jfCast_->setOn(c.allowed);
   }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   void syncAccount() {
     auto* y = yt::youtube(repo());
     media::YoutubeAuth* auth = y ? y->auth() : nullptr;
@@ -530,7 +530,7 @@ class SettingsScreen : public Screen {
     }
     afterClosing_->setValue(!p.backgroundDownloads ? "Off" : p.finishOnCharger ? "Finish on charger" : "On");
     afterIndex_ = !p.backgroundDownloads ? 0 : p.finishOnCharger ? 2 : 1;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     cookies_->setOn(p.youtubeCookies);
 #endif
   }
@@ -638,7 +638,7 @@ class SettingsScreen : public Screen {
   void openAfterClosing() {
     LanguageChoice c;
     c.options = {"Off", "On", "Finish on charger"};
-    c.details = {"Downloads stop when matinee closes", "Downloads carry on after matinee closes",
+    c.details = {"Downloads stop when Manatee closes", "Downloads carry on after Manatee closes",
                  "Also keeps the headset awake on the charger until they finish"};
     c.selected = afterIndex_;
     openPopup("After closing", c, afterClosing_, [this](int pick) {

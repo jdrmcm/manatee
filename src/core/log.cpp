@@ -157,7 +157,7 @@ void logf(LogLevel level, const char* fmt, ...) {
   va_end(ap);
   if (n < 0) return;
   std::lock_guard<std::mutex> lock(g_mu);
-  std::fprintf(stderr, "[matinee %s] %s\n", tags[int(level)], buf);
+  std::fprintf(stderr, "[manatee %s] %s\n", tags[int(level)], buf);
   if (g_file && g_fileBytes < kFileCap) {
     int w = std::fprintf(g_file, "%9.3f %-5s %s\n", uptimeMs() / 1000.0, tags[int(level)], buf);
     if (w > 0) g_fileBytes += w;

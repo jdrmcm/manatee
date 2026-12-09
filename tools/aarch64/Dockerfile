@@ -1,7 +1,7 @@
-# Cross-compiles matinee for Linux aarch64 (the Steam Frame) on an x86_64
+# Cross-compiles manatee for Linux aarch64 (the Steam Frame) on an x86_64
 # host: Debian's cross compiler plus arm64 development packages. gcc, make,
 # curl and dav1d are for the patched libavcodec (see build-aarch64.sh); the
-# Vulkan headers and glslang for libmatinee_q10c. libplist, OpenSSL, the
+# Vulkan headers and glslang for libmanatee_q10c. libplist, OpenSSL, the
 # Avahi dns_sd layer and GStreamer (with the plugins it bundles) are for
 # UxPlay, the AirPlay receiver the app runs as a separate program.
 FROM debian:trixie

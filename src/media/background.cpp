@@ -26,7 +26,7 @@
 #include "core/tasks.h"
 #include "media/cache_store.h"
 #include "media/library_repository.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/media_tools.h"
 #endif
 #include "media/offline_store.h"
@@ -216,7 +216,7 @@ QueueLock::Take QueueLock::takeOver(int termMs, int killMs, std::function<bool(i
   }
   if (pid <= 0 || !isService(pid)) {
     if (tryLock()) return Take::Taken;
-    LOGW("downloads: another matinee holds the queue; this one leaves it alone");
+    LOGW("downloads: another Manatee holds the queue; this one leaves it alone");
     return Take::OtherApp;
   }
   int64_t t0 = steadyMs();
@@ -318,9 +318,9 @@ void SleepInhibitor::release() {
 // ---------------------------------------------------------------- start
 
 std::string unitText(const std::string& execStart) {
-  return "# Written by matinee: downloads that carry on after the app closes.\n"
+  return "# Written by Manatee: downloads that carry on after the app closes.\n"
          "[Unit]\n"
-         "Description=matinee background downloads\n"
+         "Description=Manatee background downloads\n"
          "\n"
          "[Service]\n"
          "Type=exec\n"
@@ -342,17 +342,20 @@ std::string ownExe() {
 // The launcher script next to bin/ in a bundle (it sets LD_LIBRARY_PATH),
 // else the program itself.
 std::string launcher(const std::string& exe) {
-  fs::path sh = fs::path(exe).parent_path().parent_path() / "matinee.sh";
+  fs::path sh = fs::path(exe).parent_path().parent_path() / "manatee.sh";
   if (::access(sh.c_str(), X_OK) == 0) return sh.string();
   return exe;
 }
 
-bool viaSystemd(const std::string& exe) {
-  if (!onPath("systemctl") || !std::getenv("XDG_RUNTIME_DIR")) return false;
+std::string userUnitDir() {
   const char* xdg = std::getenv("XDG_CONFIG_HOME");
   const char* home = std::getenv("HOME");
-  std::string dir = xdg && *xdg ? std::string(xdg) + "/systemd/user"
-                                : std::string(home ? home : ".") + "/.config/systemd/user";
+  return xdg && *xdg ? std::string(xdg) + "/systemd/user" : std::string(home ? home : ".") + "/.config/systemd/user";
+}
+
+bool viaSystemd(const std::string& exe) {
+  if (!onPath("systemctl") || !std::getenv("XDG_RUNTIME_DIR")) return false;
+  std::string dir = userUnitDir();
   std::string path = dir + "/" + kUnitName;
   std::string text = unitText(launcher(exe));
   ProcessOptions po;
@@ -413,6 +416,37 @@ bool spawnDetached(const std::string& exe, const LaunchOptions& o) {
 }
 
 }  // namespace
+
+bool retireOldName(std::vector<std::string>& notes, std::string unitDir, std::string oldData) {
+  if (unitDir.empty()) unitDir = userUnitDir();
+  if (oldData.empty()) oldData = mt::oldDataDir();
+  const std::string oldUnit = "matinee-downloads.service";
+  std::string unitPath = unitDir + "/" + oldUnit;
+  if (readAll(unitPath).rfind("# Written by matinee", 0) == 0) {
+    ProcessOptions po;
+    po.timeoutMs = 25000;  // the old unit gives the service 20 s to stop
+    bool systemd = onPath("systemctl") && std::getenv("XDG_RUNTIME_DIR");
+    if (systemd) {
+      runProcess({"/usr/bin/env", "systemctl", "--user", "stop", oldUnit}, po);
+      runProcess({"/usr/bin/env", "systemctl", "--user", "disable", oldUnit}, po);
+    }
+    std::error_code ec;
+    fs::remove(unitPath, ec);
+    if (systemd) runProcess({"/usr/bin/env", "systemctl", "--user", "daemon-reload"}, po);
+    notes.push_back(ec ? "could not remove " + unitPath : "removed the old unit " + unitPath);
+  }
+  std::error_code ec;
+  std::string lockPath = oldData + "/downloads.lock";
+  if (!fs::exists(lockPath, ec)) return true;
+  QueueLock old(lockPath);
+  QueueLock::Take t = old.takeOver();
+  old.release();
+  if (t == QueueLock::Take::OtherApp) {
+    notes.push_back("the old app is running (it holds " + lockPath + ")");
+    return false;
+  }
+  return true;
+}
 
 bool startService(const LaunchOptions& o) {
   std::string exe = ownExe();
@@ -514,7 +548,7 @@ int runService(const LaunchOptions& o) {
     store.open(dir + "/meta.db");
     SystemVolumes volumeSource;
     VolumeList volumes(&volumeSource, d.data + "/downloads");
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     MediaTools tools(d.data + "/tools", &transport, true);
     tools.refresh();
     tools.waitIdle(15000);
@@ -523,7 +557,7 @@ int runService(const LaunchOptions& o) {
     LibraryRepository::Options ro;
     ro.session = loadAnySession(d, o.devSession);
     ro.networkAllowed = true;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     ro.tools = &tools;
 #endif
     ro.artDir = dir + "/offline-art";
@@ -534,8 +568,8 @@ int runService(const LaunchOptions& o) {
     auto repo = std::make_unique<LibraryRepository>(ro, &store, &transport, &main, &volumes);
     repo->start();
     SleepInhibitor inhibitor;
-    // MATINEE_POWER_SUPPLY stands in for /sys/class/power_supply (tests).
-    const char* ps = std::getenv("MATINEE_POWER_SUPPLY");
+    // MANATEE_POWER_SUPPLY stands in for /sys/class/power_supply (tests).
+    const char* ps = std::getenv("MANATEE_POWER_SUPPLY");
     std::string powerDir = ps && *ps ? ps : "/sys/class/power_supply";
 
     int64_t lastMove = steadyMs(), noRouteSince = 0;

@@ -21,7 +21,7 @@ class VolumeSource {
   virtual bool space(const std::string& path, int64_t& total, int64_t& free) = 0;
 };
 
-// /proc/mounts and statvfs. MATINEE_MOUNTS names another file to read
+// /proc/mounts and statvfs. MANATEE_MOUNTS names another file to read
 // instead (testing).
 class SystemVolumes : public VolumeSource {
  public:
@@ -38,14 +38,19 @@ std::vector<MountEntry> parseMounts(const std::string& text);
 class VolumeList {
  public:
   static constexpr const char* kInternal = "internal";
-  static constexpr const char* kFolder = "matinee";              // on a card
-  static constexpr const char* kMarker = ".matinee-volume";
+  static constexpr const char* kFolder = "manatee";              // on a card
+  static constexpr const char* kMarker = ".manatee-volume";
+  // The same under the app's old name. A card's old folder is renamed when
+  // it is first seen; if that fails it stays in use, and an old marker is
+  // read as well as a new one, so a card keeps its id and its downloads.
+  static constexpr const char* kOldFolder = "matinee";
+  static constexpr const char* kOldMarker = ".matinee-volume";
 
   // `internalRoot`: the downloads folder on internal storage.
   VolumeList(VolumeSource* source, std::string internalRoot);
 
   // Mount points under these count as removable. Default: /run/media/,
-  // /media/, /mnt/ (MATINEE_REMOVABLE_PREFIX adds one).
+  // /media/, /mnt/ (MANATEE_REMOVABLE_PREFIX adds one).
   std::vector<std::string> removablePrefixes;
 
   // Internal storage first, then every removable mount, with free space.
@@ -61,6 +66,7 @@ class VolumeList {
 
  private:
   bool removable(const MountEntry& m) const;
+  std::string cardFolder(const std::string& mountPath);
   Volume internal();
 
   VolumeSource* source_;

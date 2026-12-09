@@ -32,7 +32,7 @@ std::unique_ptr<Screen> makeMediaUrlScreen(Browser& b);
 std::unique_ptr<Screen> makeSettingsScreen(Browser& b);
 // The licence texts and the address of the source code.
 std::unique_ptr<Screen> makeLicencesScreen(Browser& b);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // YouTube (see media/youtube_repository.h): the tab, search, a video's
 // page and a channel's page. Offline they show downloads only.
 std::unique_ptr<Screen> makeYoutubeScreen(Browser& b);

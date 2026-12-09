@@ -292,7 +292,7 @@ void DownloadManager::kick() {
 
 // Waits for the earliest retry, a kick, or a change in the mount table.
 void DownloadManager::control() {
-  int mountsFd = std::getenv("MATINEE_MOUNTS") ? -1 : ::open("/proc/self/mounts", O_RDONLY | O_CLOEXEC);
+  int mountsFd = std::getenv("MANATEE_MOUNTS") ? -1 : ::open("/proc/self/mounts", O_RDONLY | O_CLOEXEC);
   while (true) {
     int timeoutMs = -1;
     {
@@ -1093,7 +1093,7 @@ DownloadManager::Transfer DownloadManager::fetchWeb(DownloadRow& row, Job& job, 
       row.item.sources.push_back(src);
     }
     row.files.extrasDone = true;
-    Transfer t = fetchMedia(row, job, row.sourceUrl, {"User-Agent: matinee"}, dir, fat, error);
+    Transfer t = fetchMedia(row, job, row.sourceUrl, {"User-Agent: manatee"}, dir, fat, error);
     if (t == Transfer::Done) writeFileAtomic(dir + "/item.json", serialize(row.item));
     return t;
   }

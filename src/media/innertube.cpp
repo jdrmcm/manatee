@@ -831,7 +831,7 @@ json tvContext() {
 
 const std::string& base() {
   static const std::string b = [] {
-    const char* e = std::getenv("MATINEE_YOUTUBE_URL");
+    const char* e = std::getenv("MANATEE_YOUTUBE_URL");
     std::string s = e && *e ? e : "https://www.youtube.com";
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;

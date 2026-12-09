@@ -79,7 +79,7 @@ class SignInScreen : public Screen {
     find_ = more->add<ActionButton>(Icon::Search, "Find", ActionButton::Kind::Secondary);
     find_->onActivate = [this] { findLocal(); };
     find_->setVisible(false);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     // YouTube works without a server.
     youtube_ = more->add<ActionButton>(Icon::Play, "YouTube", ActionButton::Kind::Secondary);
     youtube_->onActivate = [this] { b_.openYoutube(); };

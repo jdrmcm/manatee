@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(matinee VERSION 0.1.0 LANGUAGES C CXX)
+project(manatee VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,15 +14,15 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-option(MATINEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
-option(MATINEE_XR "Build the OpenXR front end" ON)
-option(MATINEE_TESTS "Build unit tests" ON)
+option(MANATEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
+option(MANATEE_XR "Build the OpenXR front end" ON)
+option(MANATEE_TESTS "Build unit tests" ON)
 # OFF leaves out everything that talks to YouTube or runs yt-dlp: the
 # YouTube tab and its pages, comments, sign-in, the Lounge cast target,
 # InnerTube and the yt-dlp and Deno tools. Paste media URL then takes media
 # files and HLS or DASH playlists only. The Steam build turns it off.
-option(MATINEE_YOUTUBE "Build the YouTube features (InnerTube, yt-dlp, casting from the YouTube app)" ON)
-option(MATINEE_Q10C "Build libmatinee_q10c, the Steam Frame's 10-bit decode helper (Vulkan)" OFF)
+option(MANATEE_YOUTUBE "Build the YouTube features (InnerTube, yt-dlp, casting from the YouTube app)" ON)
+option(MANATEE_Q10C "Build libmanatee_q10c, the Steam Frame's 10-bit decode helper (Vulkan)" OFF)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
@@ -44,7 +44,7 @@ find_package(Threads REQUIRED)
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 
 # Server, cache and data code: no GL, OpenXR or UI includes.
-add_library(matinee_media STATIC
+add_library(manatee_media STATIC
   src/core/config.cpp
   src/core/log.cpp
   src/core/paths.cpp
@@ -76,8 +76,8 @@ add_library(matinee_media STATIC
   src/media/airplay.cpp
   src/media/background.cpp
 )
-if(MATINEE_YOUTUBE)
-  target_sources(matinee_media PRIVATE
+if(MANATEE_YOUTUBE)
+  target_sources(manatee_media PRIVATE
     src/media/media_tools.cpp
     src/media/ytdlp.cpp
     src/media/innertube.cpp
@@ -85,14 +85,14 @@ if(MATINEE_YOUTUBE)
     src/media/youtube_auth.cpp
     src/media/lounge.cpp)
 endif()
-target_include_directories(matinee_media PUBLIC src)
-target_compile_definitions(matinee_media PUBLIC MATINEE_YOUTUBE=$<BOOL:${MATINEE_YOUTUBE}>)
-target_compile_definitions(matinee_media PUBLIC MATINEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
-target_link_libraries(matinee_media PUBLIC
+target_include_directories(manatee_media PUBLIC src)
+target_compile_definitions(manatee_media PUBLIC MANATEE_YOUTUBE=$<BOOL:${MANATEE_YOUTUBE}>)
+target_compile_definitions(manatee_media PUBLIC MANATEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
+target_link_libraries(manatee_media PUBLIC
   PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG PkgConfig::ZLIB
   nlohmann_json::nlohmann_json Threads::Threads)
 
-add_library(matinee_core STATIC
+add_library(manatee_core STATIC
   src/gfx/gl.cpp
   src/gfx/shader.cpp
   src/gfx/painter.cpp
@@ -143,8 +143,8 @@ add_library(matinee_core STATIC
   src/browse/media_url_screen.cpp
   src/browse/licences_screen.cpp
 )
-if(MATINEE_YOUTUBE)
-  target_sources(matinee_core PRIVATE
+if(MANATEE_YOUTUBE)
+  target_sources(manatee_core PRIVATE
     src/browse/youtube_look.cpp
     src/browse/youtube_screen.cpp
     src/browse/youtube_signin_screen.cpp
@@ -156,51 +156,51 @@ if(MATINEE_YOUTUBE)
     src/browse/youtube_comments.cpp
     src/browse/youtube_comments_screen.cpp)
 endif()
-target_include_directories(matinee_core PUBLIC src)
+target_include_directories(manatee_core PUBLIC src)
 
 # The licence texts, built in so the Licences page always has them.
-set(MATINEE_SOURCE_URL "https://github.com/jdrmcm/matinee" CACHE STRING
+set(MANATEE_SOURCE_URL "https://github.com/jdrmcm/manatee" CACHE STRING
   "Where the source code is published (shown in Settings and on the Licences page)")
-file(READ ${CMAKE_SOURCE_DIR}/LICENSE MATINEE_LICENSE_TEXT)
-file(READ ${CMAKE_SOURCE_DIR}/NOTICE MATINEE_NOTICE_TEXT)
+file(READ ${CMAKE_SOURCE_DIR}/LICENSE MANATEE_LICENSE_TEXT)
+file(READ ${CMAKE_SOURCE_DIR}/NOTICE MANATEE_NOTICE_TEXT)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS LICENSE NOTICE)
 configure_file(src/browse/licences_text.h.in ${CMAKE_BINARY_DIR}/generated/licences_text.h @ONLY)
-target_include_directories(matinee_core PRIVATE ${CMAKE_BINARY_DIR}/generated)
-target_compile_definitions(matinee_core PUBLIC
-  MATINEE_VERSION="${PROJECT_VERSION}" MATINEE_SOURCE_URL="${MATINEE_SOURCE_URL}")
+target_include_directories(manatee_core PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_compile_definitions(manatee_core PUBLIC
+  MANATEE_VERSION="${PROJECT_VERSION}" MANATEE_SOURCE_URL="${MANATEE_SOURCE_URL}")
 
-target_link_libraries(matinee_core PUBLIC
-  matinee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
+target_link_libraries(manatee_core PUBLIC
+  manatee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
   ${CMAKE_DL_LIBS})
 
-set(MATINEE_SOURCES src/main.cpp src/platform/egl_context.cpp)
-set(MATINEE_LIBS matinee_core)
+set(MANATEE_SOURCES src/main.cpp src/platform/egl_context.cpp)
+set(MANATEE_LIBS manatee_core)
 
-if(MATINEE_DESKTOP)
+if(MANATEE_DESKTOP)
   pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
   # Also provides --headless (offscreen through EGL, for scripted runs).
-  list(APPEND MATINEE_SOURCES src/platform/desktop/desktop_frontend.cpp)
-  list(APPEND MATINEE_LIBS PkgConfig::SDL3)
+  list(APPEND MANATEE_SOURCES src/platform/desktop/desktop_frontend.cpp)
+  list(APPEND MANATEE_LIBS PkgConfig::SDL3)
 endif()
 
-if(MATINEE_XR)
+if(MANATEE_XR)
   pkg_check_modules(OPENXR REQUIRED IMPORTED_TARGET openxr)
-  list(APPEND MATINEE_SOURCES
+  list(APPEND MANATEE_SOURCES
     src/platform/xr/xr_frontend.cpp
     src/platform/xr/egl_binding.cpp)
-  list(APPEND MATINEE_LIBS PkgConfig::OPENXR)
+  list(APPEND MANATEE_LIBS PkgConfig::OPENXR)
 endif()
 
-add_executable(matinee ${MATINEE_SOURCES})
-target_link_libraries(matinee PRIVATE ${MATINEE_LIBS})
-target_compile_definitions(matinee PRIVATE
-  MATINEE_HAS_DESKTOP=$<BOOL:${MATINEE_DESKTOP}>
-  MATINEE_HAS_XR=$<BOOL:${MATINEE_XR}>)
+add_executable(manatee ${MANATEE_SOURCES})
+target_link_libraries(manatee PRIVATE ${MANATEE_LIBS})
+target_compile_definitions(manatee PRIVATE
+  MANATEE_HAS_DESKTOP=$<BOOL:${MANATEE_DESKTOP}>
+  MANATEE_HAS_XR=$<BOOL:${MANATEE_XR}>)
 
-install(TARGETS matinee RUNTIME DESTINATION bin)
-install(DIRECTORY assets/ DESTINATION share/matinee)
+install(TARGETS manatee RUNTIME DESTINATION bin)
+install(DIRECTORY assets/ DESTINATION share/manatee)
 
-if(MATINEE_Q10C)
+if(MANATEE_Q10C)
   # Loaded by the patched libavcodec (patches/ffmpeg/0005) and by the app,
   # both with dlopen; see src/video/q10c/q10c.h.
   pkg_check_modules(VULKAN REQUIRED IMPORTED_TARGET vulkan)
@@ -209,17 +209,17 @@ if(MATINEE_Q10C)
   add_custom_command(OUTPUT ${Q10C_SPV}
     COMMAND ${GLSLANG} -V --target-env vulkan1.3 --vn q10c_spv -o ${Q10C_SPV} ${CMAKE_SOURCE_DIR}/src/video/q10c/q10c.comp
     DEPENDS src/video/q10c/q10c.comp VERBATIM)
-  add_library(matinee_q10c SHARED src/video/q10c/q10c.cpp ${Q10C_SPV})
-  target_include_directories(matinee_q10c PRIVATE src ${CMAKE_BINARY_DIR}/generated)
-  target_link_libraries(matinee_q10c PRIVATE PkgConfig::VULKAN)
-  set_target_properties(matinee_q10c PROPERTIES CXX_VISIBILITY_PRESET hidden)
+  add_library(manatee_q10c SHARED src/video/q10c/q10c.cpp ${Q10C_SPV})
+  target_include_directories(manatee_q10c PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+  target_link_libraries(manatee_q10c PRIVATE PkgConfig::VULKAN)
+  set_target_properties(manatee_q10c PROPERTIES CXX_VISIBILITY_PRESET hidden)
 endif()
 
-if(MATINEE_TESTS)
+if(MANATEE_TESTS)
   enable_testing()
-  add_executable(matinee_tests tests/tests.cpp)
-  target_link_libraries(matinee_tests PRIVATE matinee_core)
+  add_executable(manatee_tests tests/tests.cpp)
+  target_link_libraries(manatee_tests PRIVATE manatee_core)
   # Trimmed InnerTube answers the YouTube parsers are tested on.
-  target_compile_definitions(matinee_tests PRIVATE MATINEE_TEST_DATA="${CMAKE_SOURCE_DIR}/tests")
-  add_test(NAME matinee_tests COMMAND matinee_tests)
+  target_compile_definitions(manatee_tests PRIVATE MANATEE_TEST_DATA="${CMAKE_SOURCE_DIR}/tests")
+  add_test(NAME manatee_tests COMMAND manatee_tests)
 endif()

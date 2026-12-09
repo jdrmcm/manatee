@@ -107,8 +107,8 @@ std::string sendBody(int64_t ofs, const std::vector<Out>& msgs);
 // What the bind URLs carry besides the session.
 struct ScreenInfo {
   std::string deviceId;      // a UUID of this install
-  std::string name = "matinee";
-  std::string app = "matinee";
+  std::string name = "Manatee";
+  std::string app = "manatee";
   std::string brand = "Valve", model = "Steam Frame";
 };
 enum class BindKind { Open, Send, Poll };

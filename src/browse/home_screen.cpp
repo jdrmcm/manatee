@@ -80,7 +80,7 @@ class HomeScreen : public Screen {
     libTabs_ = tabs_->add<Node>();
     libTabs_->axis = Axis::Row;
     libTabs_->gap = 10;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     youtubeTab_ = tabs_->add<ActionButton>(Icon::None, "YouTube", ActionButton::Kind::Tab);
     youtubeTab_->onActivate = [this] { b_.openYoutube(); };
 #endif

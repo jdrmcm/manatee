@@ -1,6 +1,6 @@
 # Architecture
 
-matinee is one C++20 program with no engine. A shared core (`App`) owns
+Manatee is one C++20 program with no engine. A shared core (`App`) owns
 playback, the screen, the UI, the library browser and input handling. Front
 ends feed it input and show what it draws.
 
@@ -31,7 +31,7 @@ src/
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
                         hardware decode policy
-    q10c/               libmatinee_q10c: the Steam Frame decoder's 10-bit
+    q10c/               libmanatee_q10c: the Steam Frame decoder's 10-bit
                         pictures to P010 on the GPU (Vulkan), for libavcodec
   platform/
     egl_context.*       windowless EGL context (headless, OpenXR)
@@ -63,10 +63,10 @@ patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
 NOTICE                  the Apache-2.0 method adapted in video/q10c/
 ```
 
-Two static libraries split the code: `matinee_media` (core, net, media) has
+Two static libraries split the code: `manatee_media` (core, net, media) has
 no GL, OpenXR or UI include and links only libcurl, SQLite, nlohmann-json,
 libjpeg-turbo, libwebp, libpng and zlib, so another front end can reuse it.
-`matinee_core` adds graphics, UI, video and the app.
+`manatee_core` adds graphics, UI, video and the app.
 
 ## Frame flow
 
@@ -142,7 +142,7 @@ keeps showing the last image with no copy.
   before it was finished could be shown with its old content, a picture
   from three frames earlier, then the right one: the picture jumping back
   and forth. The runtime's GL to Vulkan sync is not relied on for that. Released a frame late, the GPU wait at release is 0.03 ms
-  (median) and never above 8 ms. `MATINEE_XR_RELEASE=now` releases at
+  (median) and never above 8 ms. `MANATEE_XR_RELEASE=now` releases at
   once, to compare.
 - **Each picture on the display frame nearest its time.** The XR front
   end tells mpv when a picture drawn now reaches the display
@@ -202,7 +202,7 @@ are made after the stream's format is known, pictures the driver fails go
 back to it, HDR10 transfer and metadata reach the frames, 10-bit pictures
 come out as P010, an HEVC keyframe keeps its own parameter sets, and frames
 carry the visible size from the driver's compose rectangle, not the padded
-one. `MATINEE_V4L2_FAIL_AFTER=N` makes the decoder fail after N frames, for
+one. `MANATEE_V4L2_FAIL_AFTER=N` makes the decoder fail after N frames, for
 testing the move to software.
 
 ### 10-bit on the Steam Frame
@@ -210,7 +210,7 @@ testing the move to software.
 The Iris decoder gives a 10-bit stream only as Q10C, its UBWC-compressed
 TP10, which the CPU cannot read. When a driver offers P010 for a 10-bit
 stream, libavcodec takes it as it is. Otherwise libavcodec takes Q10C and
-hands each picture to `libmatinee_q10c.so` (`video/q10c/`, loaded with
+hands each picture to `libmanatee_q10c.so` (`video/q10c/`, loaded with
 `dlopen`), which converts it on the GPU and returns P010 in host memory
 that the frame then owns. mpv sees ordinary P010 frames, so its tone
 mapping, subtitles and timing are unchanged.
@@ -239,7 +239,7 @@ first five pictures of each decoder must look like pictures (neighbouring
 samples close, not noise); and any Vulkan error (device lost, a fence
 that does not signal in 2 s) turns the converter off. A failed conversion
 fails the decode, mpv moves to software, and the decode policy keeps
-`hevc/deep` in software for the session. `MATINEE_Q10C=0` turns it off.
+`hevc/deep` in software for the session. `MANATEE_Q10C=0` turns it off.
 
 The app asks the same library whether it works (on a background thread at
 start, about 20 ms) and only then lets 10-bit HEVC go to the hardware.
@@ -255,7 +255,7 @@ render thread must never make a synchronous mpv call: the core can be
 waiting on that thread (hardware decoder setup does), and a
 `mpv_get_property` or `mpv_set_property` from it then blocks for good.
 Statistics are observed properties, cached as they change, and every
-property write is `mpv_set_property_async`. `MATINEE_MPV_LOG=v` (or
+property write is `mpv_set_property_async`. `MANATEE_MPV_LOG=v` (or
 `debug`) passes more of mpv's log through.
 
 ## The screen
@@ -281,7 +281,7 @@ than it is tall. A portrait picture (a phone held upright, mirrored over
 AirPlay, or a phone video) keeps the height a 16:9 screen of that width
 would have and narrows, so it never grows taller than the room; turning the
 phone changes the picture's size and the screen follows. Placement and subtitle settings save to
-`$XDG_CONFIG_HOME/matinee/settings.conf` a second after a change.
+`$XDG_CONFIG_HOME/manatee/settings.conf` a second after a change.
 
 Curved screens use `XR_KHR_composition_layer_cylinder` where the runtime has
 it (the Steam Frame lists it, although the Khronos inventory says no).
@@ -804,9 +804,9 @@ works the same for both.
 - Requests use 3 s connect and 15 s total timeouts and abort when the
   repository is destroyed. Nothing on the main thread waits on the network:
   the UI comes up first and fills in.
-- The client sends `Authorization: MediaBrowser Client="matinee", ...`
-  with `Device="matinee (Steam Frame)"` on the headset build and
-  `"matinee (Linux)"` on the desktop one; the server shows that name in
+- The client sends `Authorization: MediaBrowser Client="Manatee", ...`
+  with `Device="Manatee (Steam Frame)"` on the headset build and
+  `"Manatee (Linux)"` on the desktop one; the server shows that name in
   its device list and in the phone's cast menu.
 - Sign-in: `probeServer` tries https, then http, then port 8096 when those
   were not typed, and keeps the address after redirects. Quick Connect
@@ -953,9 +953,9 @@ added `track_prefs`; version 4 added `source` and `source_url` to
 | `user_state` | position and played state saved on this device, `dirty` until the server has it |
 | `track_prefs` | audio and subtitle choice per library, show or movie |
 
-Media files live on the chosen volume, under `matinee/<library key>/` on
+Media files live on the chosen volume, under `manatee/<library key>/` on
 a card or `<data>/downloads/<library key>/` on internal storage
-(`<data>` is `$XDG_DATA_HOME/matinee`, or `<config-dir>/data`). Each
+(`<data>` is `$XDG_DATA_HOME/manatee`, or `<config-dir>/data`). Each
 download has its own folder (`<item id>.<n>`) with `media.<container>`,
 `subs/<index>.<ext>`, `trickplay/<n>.jpg` and `item.json`, a copy of the
 metadata. Artwork (posters, backdrops, logos, stills, cast photos) goes
@@ -1012,7 +1012,7 @@ Jellyfin). Downloads and the YouTube tab work either way.
 ### Background downloads
 
 With the setting on (Settings, Downloads, After closing), downloads go on
-after the app closes. `matinee --download-service` runs the same
+after the app closes. `manatee --download-service` runs the same
 `LibraryRepository` with its `DownloadManager`, yt-dlp source and progress
 sync, and nothing else: no window, GPU, OpenXR or mpv. It is part of
 `main.cpp`, so the headset build (no desktop front end) has it. It opens
@@ -1041,9 +1041,9 @@ and the setting on, it notes the time in `downloads.background_since` and
 starts the service:
 
 - With the default folders, through systemd: it writes
-  `~/.config/systemd/user/matinee-downloads.service` (when missing or
+  `~/.config/systemd/user/manatee-downloads.service` (when missing or
   different; then `systemctl --user daemon-reload`) with `ExecStart`
-  pointing at `matinee.sh` beside `bin/` (so `LD_LIBRARY_PATH` is right),
+  pointing at `manatee.sh` beside `bin/` (so `LD_LIBRARY_PATH` is right),
   else the program itself, and runs `systemctl --user start --no-block`.
   `tools/deploy-frame.sh` writes the same unit. The unit has no
   `[Install]` section: nothing starts it but the app. It runs at `Nice=10`
@@ -1068,12 +1068,12 @@ it: when the queue is done, when the charger goes, or when the service
 dies. Charging means a `Mains`, `USB` or `Wireless` supply in
 `/sys/class/power_supply` with `online` 1, or a `Battery` that is
 `Charging`, `Full` or `Not charging`; supplies with `scope` `Device`
-(controllers) do not count. `MATINEE_POWER_SUPPLY` points at a fake
+(controllers) do not count. `MANATEE_POWER_SUPPLY` points at a fake
 folder for tests.
 
 The next app run reads `downloads.background_since` and sets it to 0; the
 Downloads tab counts rows completed since that time ("2 finished while
-matinee was closed") until the page closes.
+Manatee was closed") until the page closes.
 
 Gaps: a process killed with SIGKILL (or the runtime tearing it down without
 a signal) does not start the service; the queue waits for the next run. The
@@ -1086,7 +1086,7 @@ wakes. There is no watchdog.
 table under `/run/media/`, `/media/` or `/mnt/` with a disk filesystem
 (vfat, exfat, ext4, btrfs, f2fs, ntfs, xfs). `/dev/mmcblk*` devices are
 "microSD card", others "USB drive", with the volume label. The first
-download to a card writes `matinee/.matinee-volume` with a random id;
+download to a card writes `manatee/.manatee-volume` with a random id;
 downloads remember that id, so a card is found again if it mounts at
 another path. A card that is not in the mount table is absent, even if
 its old mount folder still exists (writing there would fill internal
@@ -1095,9 +1095,15 @@ pages, "Card not found" on the button, "Insert the card to play" on the
 page) and nothing is deleted. Removing such a download only forgets it;
 its files stay on the card.
 
+A card used under the app's old name has `matinee/.matinee-volume`. The
+first time the card is listed, its `matinee` folder is renamed to
+`manatee` and the marker to `.manatee-volume`. If the rename fails (a
+card mounted read-only, say), the old folder stays in use and the old
+marker is read, so the card keeps its id and its downloads either way.
+
 The mount table and free space come through `VolumeSource`, so tests feed
-fake ones. `MATINEE_MOUNTS` (a file in mount table format) and
-`MATINEE_REMOVABLE_PREFIX` do the same for whole-app runs.
+fake ones. `MANATEE_MOUNTS` (a file in mount table format) and
+`MANATEE_REMOVABLE_PREFIX` do the same for whole-app runs.
 
 ### Online and offline
 
@@ -1293,11 +1299,11 @@ tells the `Lounge` when the app is hidden, and it closes the session
 after five minutes of that. The design, comments, sign-in and the cast
 target are in [youtube.md](youtube.md).
 
-All of this sits behind the CMake option `MATINEE_YOUTUBE` (on by
+All of this sits behind the CMake option `MANATEE_YOUTUBE` (on by
 default; the Steam build turns it off). Off, CMake leaves out
 `media/innertube`, `youtube_repository`, `youtube_auth`, `lounge`,
 `ytdlp`, `media_tools` and every `browse/youtube_*` file, and
-`#if MATINEE_YOUTUBE` blocks drop the code that uses them (the app's
+`#if MANATEE_YOUTUBE` blocks drop the code that uses them (the app's
 comments panel and cast target, the tab and Settings rows, the script
 commands, the tests). Paste media URL then plays and downloads media
 files and HLS or DASH playlists only; `LibraryRepository::lookupUrl`
@@ -1396,13 +1402,13 @@ screen; no music library shows in the browser.
 
 ## AirPlay
 
-An iPhone or iPad mirrors its screen to matinee (Control Center, Screen
-Mirroring, "matinee"). The AirPlay side is UxPlay
-(https://github.com/FDH2/UxPlay, 1.73.7). It is GPL-3 and matinee is MIT,
+An iPhone or iPad mirrors its screen to Manatee (Control Center, Screen
+Mirroring, "Manatee"). The AirPlay side is UxPlay
+(https://github.com/FDH2/UxPlay, 1.73.7). It is GPL-3 and Manatee is MIT,
 so UxPlay runs as a separate program that the app starts and stops; none of
-its code is in matinee. The headset build carries it in `libexec/uxplay`
+its code is in manatee. The headset build carries it in `libexec/uxplay`
 (see steam-frame-deploy.md). On a desktop the app looks for `uxplay` beside
-the program, then on `PATH`; `MATINEE_UXPLAY` names one.
+the program, then on `PATH`; `MANATEE_UXPLAY` names one.
 
 ```
 iPhone ──AirPlay──▶ UxPlay ──RTP H.264 (-vrtp)──▶ relay ──▶ mpv (airplay.sdp)
@@ -1412,7 +1418,7 @@ iPhone ──AirPlay──▶ UxPlay ──RTP H.264 (-vrtp)──▶ relay ─�
 
 `media/airplay.*` has the parts:
 
-- `airplay::uxplayArgs`: `-n matinee -nh -nohold -fps 60`, and the two
+- `airplay::uxplayArgs`: `-n Manatee -nh -nohold -fps 60`, and the two
   forwarding options. `-vrtp` makes UxPlay skip its own decoder and window
   and send the decrypted H.264 as RTP to a port; `-artp` sends the sound,
   which UxPlay decodes (AAC-ELD while mirroring), as 16-bit stereo at
@@ -1436,7 +1442,7 @@ iPhone ──AirPlay──▶ UxPlay ──RTP H.264 (-vrtp)──▶ relay ─�
   it dies, after 1, 2, 4 ... up to 60 s (a run that lasted a minute starts
   the count again), stops it when AirPlay is turned off, when the app has
   been hidden for five minutes (as the cast sessions do;
-  `MATINEE_CAST_HIDDEN_S` changes it) and with the app, and starts it
+  `MANATEE_CAST_HIDDEN_S` changes it) and with the app, and starts it
   again when shown. Every line goes to `airplay.log` (see Logs).
   `--offline` never makes one, and the background download service has no
   app, so it never runs UxPlay.
@@ -1512,7 +1518,7 @@ and the headset's own decoder come on top.
   UxPlay supports it only for the YouTube app (`-hls`), plays it in its
   own GStreamer player and does not pass the address on. YouTube already
   casts with Link with TV code, so `-hls` stays off.
-- Sound only (matinee as a speaker): the sound reaches the relay, but
+- Sound only (Manatee as a speaker): the sound reaches the relay, but
   nothing opens a player for it.
 - H.265 (`-h265`, up to 4K) and a PIN or password for new phones.
 - DRM: apps such as Netflix or Apple TV show black when mirrored.
@@ -1837,8 +1843,8 @@ second.
 `panorama.jpg` (equirectangular, 2:1, the middle of the picture ahead),
 an optional `info.json` (name, `dim` 0.2 to 1, `yaw` in degrees, `order`,
 author, source, licence) and an optional `thumb.jpg`, in
-`share/matinee/environments/` (bundled) or
-`$XDG_DATA_HOME/matinee/environments/` (added by hand; later Steam
+`share/manatee/environments/` (bundled) or
+`$XDG_DATA_HOME/manatee/environments/` (added by hand; later Steam
 Workshop items, in the same layout). A user folder with a bundled one's
 id takes its place. Files in user folders are untrusted: the panorama is
 only decoded as a JPEG (turbojpeg; under 64 MB, about 2:1, at most
@@ -1916,18 +1922,18 @@ Presenting frames in XR).
 
 ## Logs
 
-Every run writes its log to `$XDG_STATE_HOME/matinee/matinee.log`
+Every run writes its log to `$XDG_STATE_HOME/manatee/manatee.log`
 (the download service to `downloads.log` beside it, UxPlay's output to
 `airplay.log`, kept the same way)
-(`~/.local/state/matinee/`; `<config-dir>/logs` with `--config-dir`), at
+(`~/.local/state/manatee/`; `<config-dir>/logs` with `--config-dir`), at
 info level, also when started from the Steam bar where stderr goes to the
-journal. The last four runs stay as `matinee.1.log` to `matinee.4.log`; a
+journal. The last four runs stay as `manatee.1.log` to `manatee.4.log`; a
 file stops at 8 MB. Lines carry seconds since start. The log names no
 media titles, tokens or addresses. `airplay.log` is UxPlay's own output as
 it prints it, which does include the phone's name, its device id and
 addresses on the home network.
 
-`MATINEE_FRAMELOG=1`, or `debug.framelog = true` in the settings file,
+`MANATEE_FRAMELOG=1`, or `debug.framelog = true` in the settings file,
 adds `frames.log` next to it (the previous run's in `frames.1.log`, up to
 256 MB): one `F` line per XR frame with the display time and period,
 shouldRender, time in `xrWaitFrame` and in the frame's own work, what was
@@ -1940,6 +1946,27 @@ later with a checksum of two rows and, for the test clip
 coded in its top rows (read back through a pixel buffer, so the log does
 not stall the frame), and when it was drawn (`ms`, CLOCK_MONOTONIC).
 `tools/framecheck.py` reads it (see testing.md).
+
+## The old name
+
+The app was called matinee. Before it touches its folders, every start
+with the default folders (and `--migrate-only`, which then exits):
+
+1. Stops, disables and removes the old unit `matinee-downloads.service`,
+   if the old app wrote it, and stops an old download service that holds
+   `$XDG_DATA_HOME/matinee/downloads.lock` (`background::retireOldName`).
+2. Renames `$XDG_CONFIG_HOME/matinee`, `$XDG_STATE_HOME/matinee`,
+   `$XDG_CACHE_HOME/matinee` and `$XDG_DATA_HOME/matinee` to `manatee`
+   where only the old folder exists (`migrateOldDirs`, rename(2)). The
+   folders hold everything: settings, the Jellyfin session and device id
+   (so the server sees the same device), the Seerr link, the YouTube
+   sign-in and Lounge pairing, the download store (in the cache folder),
+   downloads on internal storage and the user's environments. A rename
+   that fails (another file system) leaves that folder in use where it
+   is, and the log says so. While an old app holds the old queue lock,
+   nothing moves and its folders are used as they are for that run.
+
+What happened goes in the log. Cards follow the same rule (see Volumes).
 
 ## Sleep and wake
 

@@ -409,8 +409,8 @@ class DownloadsScreen : public Screen {
       if (since > 0)
         for (auto& e : entries_) n += e.state == DownloadState::Done && e.completed >= since ? 1 : 0;
       if (n > 0) backgroundShown_ = n;
-      background_->setText(n == 1 ? "1 finished while matinee was closed"
-                                  : std::to_string(n) + " finished while matinee was closed");
+      background_->setText(n == 1 ? "1 finished while Manatee was closed"
+                                  : std::to_string(n) + " finished while Manatee was closed");
       background_->setVisible(n > 0);
     }
 

@@ -5,8 +5,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
+#include <set>
 #include <sstream>
+
+#include "core/log.h"
+#include "core/paths.h"
 
 namespace fs = std::filesystem;
 
@@ -56,10 +61,17 @@ std::string trim(std::string s) {
   return s;
 }
 
+// The card's id: the marker, else the one written under the old name.
+std::string readMarker(const std::string& folder) {
+  std::string id = trim(readText(folder + "/" + VolumeList::kMarker));
+  if (id.empty()) id = trim(readText(folder + "/" + VolumeList::kOldMarker));
+  return id;
+}
+
 }  // namespace
 
 std::string SystemVolumes::mounts() {
-  const char* alt = std::getenv("MATINEE_MOUNTS");
+  const char* alt = std::getenv("MANATEE_MOUNTS");
   return readText(alt && *alt ? alt : "/proc/mounts");
 }
 
@@ -89,7 +101,7 @@ std::vector<MountEntry> parseMounts(const std::string& text) {
 VolumeList::VolumeList(VolumeSource* source, std::string internalRoot)
     : source_(source), internalRoot_(std::move(internalRoot)) {
   removablePrefixes = {"/run/media/", "/media/", "/mnt/"};
-  if (const char* p = std::getenv("MATINEE_REMOVABLE_PREFIX"); p && *p) removablePrefixes.push_back(p);
+  if (const char* p = std::getenv("MANATEE_REMOVABLE_PREFIX"); p && *p) removablePrefixes.push_back(p);
 }
 
 bool VolumeList::removable(const MountEntry& m) const {
@@ -97,6 +109,22 @@ bool VolumeList::removable(const MountEntry& m) const {
   for (auto& p : removablePrefixes)
     if (m.path.size() > p.size() && m.path.compare(0, p.size(), p) == 0) return true;
   return false;
+}
+
+std::string VolumeList::cardFolder(const std::string& mountPath) {
+  std::string note;
+  std::string folder = adoptOldDir(mountPath + "/" + kOldFolder, mountPath + "/" + kFolder, true, note);
+  if (!note.empty()) {
+    static std::mutex m;
+    static std::set<std::string> told;
+    std::lock_guard<std::mutex> lock(m);
+    if (told.insert(note).second) LOGI("downloads: %s", note.c_str());
+  }
+  // The marker under its new name too, when it can be written.
+  std::error_code ec;
+  std::string oldMarker = folder + "/" + kOldMarker, marker = folder + "/" + kMarker;
+  if (!fs::exists(marker, ec) && fs::exists(oldMarker, ec)) fs::rename(oldMarker, marker, ec);
+  return folder;
 }
 
 Volume VolumeList::internal() {
@@ -116,8 +144,8 @@ std::vector<Volume> VolumeList::list() {
   for (auto& m : parseMounts(source_->mounts())) {
     if (!removable(m)) continue;
     Volume v;
-    v.path = m.path + "/" + kFolder;
-    std::string marker = trim(readText(v.path + "/" + kMarker));
+    v.path = cardFolder(m.path);
+    std::string marker = readMarker(v.path);
     v.id = marker.empty() ? "mount:" + m.path : marker;
     std::string name = fs::path(m.path).filename().string();
     bool sd = m.device.rfind("/dev/mmcblk", 0) == 0;
@@ -154,7 +182,7 @@ bool VolumeList::prepare(Volume& v) {
   if (ec) return false;
   if (!v.removable) return true;
   std::string marker = v.path + "/" + kMarker;
-  std::string id = trim(readText(marker));
+  std::string id = readMarker(v.path);
   if (id.empty()) {
     id = newId();
     std::string tmp = marker + ".tmp";

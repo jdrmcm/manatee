@@ -561,7 +561,7 @@ int64_t nowMs() {
 
 AirplayReceiver::AirplayReceiver(Options o) : opts_(std::move(o)) {
   status_.installed = !opts_.program.empty();
-  if (const char* s = std::getenv("MATINEE_CAST_HIDDEN_S"); s && *s) opts_.hiddenStopS = std::atoi(s);
+  if (const char* s = std::getenv("MANATEE_CAST_HIDDEN_S"); s && *s) opts_.hiddenStopS = std::atoi(s);
   thread_ = std::thread([this] { run(); });
 }
 
@@ -634,7 +634,7 @@ void AirplayReceiver::run() {
     e.kind = airplay::Kind::Exited;
     e.code = code;
     emit(e);
-    if (log.isOpen()) log.line(byUs ? "-- stopped by matinee" : "-- exited with status " + std::to_string(code));
+    if (log.isOpen()) log.line(byUs ? "-- stopped by Manatee" : "-- exited with status " + std::to_string(code));
   };
 
   for (;;) {

@@ -277,7 +277,7 @@ int jellyfinStream(const MediaSource& src, int64_t trackId, bool audio, const st
 
 JellyfinRemote::JellyfinRemote(net::Transport* transport, SocketFactory sockets, bool networkAllowed)
     : transport_(transport), sockets_(std::move(sockets)), network_(networkAllowed) {
-  if (const char* s = std::getenv("MATINEE_CAST_HIDDEN_S"); s && *s) hiddenStop = std::atof(s);
+  if (const char* s = std::getenv("MANATEE_CAST_HIDDEN_S"); s && *s) hiddenStop = std::atof(s);
   thread_ = std::thread([this] { run(); });
 }
 

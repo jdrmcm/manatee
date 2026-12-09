@@ -14,7 +14,7 @@
 #include "app/panel_host.h"
 #include "app/player_ui.h"
 #include "browse/browser.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "browse/youtube_comments.h"
 #endif
 #include "core/config.h"
@@ -194,7 +194,7 @@ class App : public browse::BrowserHost {
   // Scripts: pick a track as the player's lists do; open a list.
   void scriptPickTrack(bool audio, int64_t id);
   void scriptOpenPicker(bool audio);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Scripts: press the player's Comments button (a YouTube video playing).
   void scriptComments();
 #endif
@@ -228,7 +228,7 @@ class App : public browse::BrowserHost {
   Addresses addresses() const override;
   uint64_t addressesVersion() const override { return addressesVersion_; }
   void setAddresses(const Addresses& a, std::function<void(const std::string&)> done) override;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   media::MediaTools* mediaTools() override { return tools_.get(); }
 #endif
   std::string clipboardText() override { return opts_.clipboard ? opts_.clipboard() : std::string(); }
@@ -246,12 +246,12 @@ class App : public browse::BrowserHost {
   void backgroundSeen() override;
   uint64_t castVersion() const override {
     uint64_t v = castVersion_ + (jfRemote_ ? jfRemote_->version() : 0) + (airplay_ ? airplay_->version() : 0);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     v += lounge_ ? lounge_->version() : 0;
 #endif
     return v;
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   void setYoutubeCookies(bool on) override;
   CastStatus castStatus() const override;
   media::Lounge* lounge() override { return lounge_.get(); }
@@ -362,9 +362,9 @@ class App : public browse::BrowserHost {
   void closeComments(bool byUser);
   bool focusInComments() const;
   // The YouTube id of the video playing, else empty (always empty without
-  // MATINEE_YOUTUBE; the comment calls above then do nothing).
+  // MANATEE_YOUTUBE; the comment calls above then do nothing).
   std::string youtubePlaying() const;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Casting from a phone (media/lounge.h): messages from the bind channel,
   // what they ask of the player, the player as the phone sees it, and the
   // state reports.
@@ -407,7 +407,7 @@ class App : public browse::BrowserHost {
   PanelHost panels_;
   HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
   HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr, *noticeH_ = nullptr;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   std::unique_ptr<browse::yt::CommentsPanel> comments_;
   HostedPanel* commentsH_ = nullptr;
   bool commentsOver_ = false;  // over the screen, not beside it (fitSidePanel)
@@ -472,12 +472,12 @@ class App : public browse::BrowserHost {
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<media::SystemVolumes> volumeSource_;
   std::unique_ptr<media::VolumeList> volumes_;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   std::unique_ptr<media::MediaTools> tools_;  // before repo_: the repository uses it
   std::unique_ptr<media::YoutubeAuth> youtubeAuth_;  // before repo_: the repository uses it
 #endif
   std::unique_ptr<media::LibraryRepository> repo_;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   std::unique_ptr<media::Lounge> lounge_;  // none with --offline
   media::lounge::Cast cast_;
   bool castAllowed_ = true;     // youtube.cast

@@ -202,7 +202,7 @@ void Browser::showHome() { reset(makeHomeScreen(*this)); }
 void Browser::showSignIn() { reset(makeSignInScreen(*this)); }
 void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (media::isYoutubeId(item.id)) return openVideo(item);
   if (media::isYoutubeChannelId(item.id)) return openChannel(item);
   if (media::isYoutubePlaylistId(item.id)) return openPlaylist(item);
@@ -250,7 +250,7 @@ void Browser::openMediaUrl() { push(makeMediaUrlScreen(*this)); }
 void Browser::openServer() { push(makeServerScreen(*this)); }
 void Browser::openSettings() { push(makeSettingsScreen(*this)); }
 void Browser::openLicences() { push(makeLicencesScreen(*this)); }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 void Browser::openYoutube() { push(makeYoutubeScreen(*this)); }
 void Browser::openYoutubeSearch() { push(makeYoutubeSearchScreen(*this)); }
 void Browser::openVideo(const media::Item& v) { push(makeYoutubeVideoScreen(*this, v)); }

@@ -96,7 +96,7 @@ META
     $out/tracks.mkv
 fi
 
-# For the frame log (MATINEE_FRAMELOG, tools/framecheck.py): every picture
+# For the frame log (MANATEE_FRAMELOG, tools/framecheck.py): every picture
 # carries its frame number as 16 black or white cells, 120x40 px each, in
 # the top rows (bit 0 at the left). English subtitles change every 2 s.
 if [ ! -f $out/frames-1080p.mkv ]; then

@@ -1,16 +1,16 @@
 # Cross build for the Steam Frame (Linux, aarch64).
 #   cmake -S . -B build-arm64 -G Ninja \
-#     -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux.cmake -DMATINEE_SYSROOT=/path/to/sysroot
+#     -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux.cmake -DMANATEE_SYSROOT=/path/to/sysroot
 # The sysroot needs the aarch64 builds of mpv, FreeType, HarfBuzz, libpng,
 # EGL/GLES, OpenXR loader and SDL3 (for the desktop and headless modes).
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 
-set(MATINEE_SYSROOT "" CACHE PATH "aarch64 sysroot")
-if(MATINEE_SYSROOT)
-  set(CMAKE_SYSROOT ${MATINEE_SYSROOT})
-  set(ENV{PKG_CONFIG_SYSROOT_DIR} ${MATINEE_SYSROOT})
-  set(ENV{PKG_CONFIG_LIBDIR} "${MATINEE_SYSROOT}/usr/lib/pkgconfig:${MATINEE_SYSROOT}/usr/share/pkgconfig")
+set(MANATEE_SYSROOT "" CACHE PATH "aarch64 sysroot")
+if(MANATEE_SYSROOT)
+  set(CMAKE_SYSROOT ${MANATEE_SYSROOT})
+  set(ENV{PKG_CONFIG_SYSROOT_DIR} ${MANATEE_SYSROOT})
+  set(ENV{PKG_CONFIG_LIBDIR} "${MANATEE_SYSROOT}/usr/lib/pkgconfig:${MANATEE_SYSROOT}/usr/share/pkgconfig")
 endif()
 
 # Clang cross compiles without a separate toolchain install.

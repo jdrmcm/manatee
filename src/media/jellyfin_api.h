@@ -57,7 +57,7 @@ std::vector<Item> parsePersonItems(const nlohmann::json& j, const std::string& p
 std::string libraryPath(const LibraryQuery& q, const std::string& userId);
 
 // The device name the server shows (in the phone's cast list too):
-// "matinee (Steam Frame)" on the headset build, "matinee (Linux)" on the
+// "Manatee (Steam Frame)" on the headset build, "Manatee (Linux)" on the
 // desktop one.
 std::string deviceName();
 

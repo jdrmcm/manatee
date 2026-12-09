@@ -69,7 +69,7 @@ std::string queryValue(const std::string& query, const std::string& key) {
 
 }  // namespace
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 std::string youtubeVideoId(const std::string& url) {
   Parts p = split(url);
   if (p.host == "youtu.be") return takeId(p.path.size() > 1 ? p.path.substr(1) : "");
@@ -98,7 +98,7 @@ MediaUrl classifyUrl(const std::string& text) {
   for (char c : p.host)
     if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return m;
   m.url = s;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   m.youtubeId = youtubeVideoId(s);
 #endif
   std::string path = lower(p.path);
@@ -149,7 +149,7 @@ int64_t streamExpiry(const std::string& url, int64_t now) {
   return now + 6 * 3600;
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 std::string youtubeWatchUrl(const std::string& videoId) { return "https://www.youtube.com/watch?v=" + videoId; }
 
 std::string webItemId(const std::string& extractor, const std::string& id) {

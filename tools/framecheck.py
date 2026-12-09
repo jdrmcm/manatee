@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks a frame log (MATINEE_FRAMELOG=1, frames.log) from an XR run.
+"""Checks a frame log (MANATEE_FRAMELOG=1, frames.log) from an XR run.
 
 Each submitted frame shows the video swapchain image released last. The
 script tracks what was drawn into each image and reports:

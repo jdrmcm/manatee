@@ -29,7 +29,7 @@
 #include "media/server_address.h"
 #include "media/sync.h"
 #include "media/volumes.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/media_tools.h"
 #include "media/youtube_repository.h"
 #include "media/ytdlp.h"
@@ -47,7 +47,7 @@ class LibraryRepository : public Repository {
     std::string volume;           // where new downloads go
     SubtitlePrefs prefs;          // last known; the server's replace them
     SeerrSession seerr;           // may be invalid: Seerr not linked
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     MediaTools* tools = nullptr;  // yt-dlp for videos by address; may be null
     YoutubeAuth* youtubeAuth = nullptr;  // the YouTube account; may be null
 #endif
@@ -119,7 +119,7 @@ class LibraryRepository : public Repository {
   void forgetResolve(const std::string& id);
   // Downloads of library items (not videos by address).
   bool hasLibraryDownloads() const;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   YoutubeRepository* youtube() override { return youtube_.get(); }
 #endif
   ImageRequest image(const ImageRef& ref, int maxWidth) const override;
@@ -191,7 +191,7 @@ class LibraryRepository : public Repository {
   void overlay(Item& it) const { states_->apply(it, true); }
   void finishPlayable(Playable& p, bool fromServer);
   void webPlayable(const Item& item, Callback<Playable> cb);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   void waitStreamReady(const WebVideo& v);  // worker thread
   // A video yt-dlp resolved in the last few minutes, so Play after a
   // lookup does not ask again.
@@ -212,7 +212,7 @@ class LibraryRepository : public Repository {
   std::unique_ptr<OfflineRepository> offlineRepo_;
   std::unique_ptr<JellyfinRepository> online_;
   std::unique_ptr<SeerrRepository> seerr_;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   std::unique_ptr<YtdlpSource> ytdlp_;
   std::unique_ptr<YoutubeRepository> youtube_;  // after downloads_ and states_: its hooks use them
   std::mutex webMu_;

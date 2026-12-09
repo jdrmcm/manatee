@@ -317,9 +317,9 @@ std::string libraryPath(const LibraryQuery& q, const std::string& userId) {
 
 std::string deviceName() {
 #if defined(__aarch64__)
-  return "matinee (Steam Frame)";
+  return "Manatee (Steam Frame)";
 #else
-  return "matinee (Linux)";
+  return "Manatee (Linux)";
 #endif
 }
 
@@ -339,7 +339,7 @@ void addPlayerReport(json& body, const PlayerReport& r) {
 
 std::string authHeader(const std::string& deviceName, const std::string& deviceId, const std::string& version,
                        const std::string& token) {
-  std::string h = "Authorization: MediaBrowser Client=\"matinee\", Device=\"" + deviceName + "\", DeviceId=\"" +
+  std::string h = "Authorization: MediaBrowser Client=\"Manatee\", Device=\"" + deviceName + "\", DeviceId=\"" +
                   deviceId + "\", Version=\"" + version + "\"";
   if (!token.empty()) h += ", Token=\"" + token + "\"";
   return h;

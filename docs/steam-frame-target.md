@@ -41,19 +41,19 @@ From the [Khronos runtime extension matrix][matrix], column "SteamVR (Steam Fram
 Notes:
 
 - **GL is accepted (tested).** An EGL context binds through `XrGraphicsBindingEGLMNDX`, GL (runtime wants 4.3 to 4.6) or GLES. The context runs on Zink.
-- **Cylinder layers (tested).** The device runtime lists `XR_KHR_composition_layer_cylinder` although the inventory says no, and a curved screen shows as a cylinder layer. matinee still draws a mesh in the projection layer when a runtime lacks it.
+- **Cylinder layers (tested).** The device runtime lists `XR_KHR_composition_layer_cylinder` although the inventory says no, and a curved screen shows as a cylinder layer. Manatee still draws a mesh in the projection layer when a runtime lacks it.
 - **Passthrough** comes through the `ALPHA_BLEND` environment blend mode, not `XR_FB_passthrough` (tested: two blend modes offered, alpha blend among them, and the room shows). SteamOS 0.5.8 beta notes describe alpha blend for streamed OpenXR apps, and the matrix lists it for the device runtime. A later beta adds chroma key passthrough. The built-in cameras give monochrome passthrough. [vr.org on 0.5.8][passthrough]
-- Desktop SteamVR 2.19.6 on Linux x64 lists `XR_KHR_composition_layer_cylinder`, `XR_EXT_hand_interaction` and `XR_VALVE_frame_controller_interaction` when asked directly, although the inventory says no cylinder layers for Linux x64. The inventory may be out of date for the Frame too. matinee checks at run time and uses cylinder layers when listed.
-- **Hand tracking**: `XR_EXT_hand_tracking` and `XR_EXT_hand_interaction` are listed. `XR_EXT_hand_interaction` gives a pinch pose and pinch value, which matinee uses for the pinch ray.
+- Desktop SteamVR 2.19.6 on Linux x64 lists `XR_KHR_composition_layer_cylinder`, `XR_EXT_hand_interaction` and `XR_VALVE_frame_controller_interaction` when asked directly, although the inventory says no cylinder layers for Linux x64. The inventory may be out of date for the Frame too. Manatee checks at run time and uses cylinder layers when listed.
+- **Hand tracking**: `XR_EXT_hand_tracking` and `XR_EXT_hand_interaction` are listed. `XR_EXT_hand_interaction` gives a pinch pose and pinch value, which Manatee uses for the pinch ray.
 
 ## Controller
 
 - Interaction profile: `/interaction_profiles/valve/frame_controller_valve`, enabled by `XR_VALVE_frame_controller_interaction`. (Confirmed, [Valve input page][input]. Tested: the runtime lists the extension and binds this profile on both hands; the per-button bindings are not yet checked.)
 - Right hand: `a`, `b`, `menu`, `system`, `bumper`, `squeeze` (click, value), `trigger` (click, value), `thumbstick` (click, x, y), `grip/pose`, `aim/pose`, `output/haptic`.
 - Left hand: `dpad_up/down/left/right` (click), `view`, `system`, `bumper`, `squeeze`, `trigger`, `thumbstick`, `grip/pose`, `aim/pose`, `output/haptic`.
-- The page also lists `x` and `y` under the right hand, and SteamVR's `frame_controller_profile.json` has them too (A bottom, B right, X left, Y top). matinee binds `y`; if the runtime refuses it, matinee suggests the profile again without it.
-- Without a Frame binding, SteamVR falls back to a generic controller binding, then Oculus Touch, and remaps it. matinee suggests bindings for Frame, Index, Touch and the KHR simple controller.
-- The extension is not in the Khronos matrix, so matinee enables it only when the runtime lists it.
+- The page also lists `x` and `y` under the right hand, and SteamVR's `frame_controller_profile.json` has them too (A bottom, B right, X left, Y top). Manatee binds `y`; if the runtime refuses it, Manatee suggests the profile again without it.
+- Without a Frame binding, SteamVR falls back to a generic controller binding, then Oculus Touch, and remaps it. Manatee suggests bindings for Frame, Index, Touch and the KHR simple controller.
+- The extension is not in the Khronos matrix, so Manatee enables it only when the runtime lists it.
 
 ## Hardware video decode
 
@@ -61,13 +61,13 @@ Notes:
 |---|---|---|
 | Decoder hardware | Reported | Qualcomm video block, exposed on the SteamOS host as a V4L2 memory-to-memory node `/dev/video-dec0` (Iris driver). HEVC Main and Main10 decode in hardware worked in a modified container. [mixed-news][decode] |
 | Android apps (Lepton) | Reported | The stock Lepton container does not pass the decoder through. Valve tracks the work item. [mixed-news][decode] |
-| Native Linux apps | Tested | The `video` group can open `/dev/video-dec0` (`iris_driver`). It takes H.264, HEVC and VP9. 8-bit HEVC and H.264 play in hardware in matinee (patched libavcodec, `v4l2m2m-copy`) at 16 to 18% of a core. Details in `steam-frame-deploy.md`. |
-| 10-bit output | Tested: Q10C only, read on the GPU | For a 10-bit stream the decoder lists only Q10C (UBWC-compressed TP10); NV12 is accepted but gets clipped 10-bit values, and there is no P010 on this kernel (SteamOS 0.5.9). GL through Zink cannot import Q10C, but Turnip's Vulkan reads it through TP10 texture descriptors (the FramePlayerX method). matinee converts each picture to P010 that way: HEVC Main10 plays in hardware at about 19% of a core at 4K and 16% at 1080p (software: 199% and 65%), bit-exact against software decoding. Decoded pictures are padded (1920x1088 for 1080p); the patched libavcodec crops them to the driver's compose rectangle. [SteamOS#2946][p010] tracks P010 output; mainline Linux 7.2 Iris has it. |
+| Native Linux apps | Tested | The `video` group can open `/dev/video-dec0` (`iris_driver`). It takes H.264, HEVC and VP9. 8-bit HEVC and H.264 play in hardware in Manatee (patched libavcodec, `v4l2m2m-copy`) at 16 to 18% of a core. Details in `steam-frame-deploy.md`. |
+| 10-bit output | Tested: Q10C only, read on the GPU | For a 10-bit stream the decoder lists only Q10C (UBWC-compressed TP10); NV12 is accepted but gets clipped 10-bit values, and there is no P010 on this kernel (SteamOS 0.5.9). GL through Zink cannot import Q10C, but Turnip's Vulkan reads it through TP10 texture descriptors (the FramePlayerX method). Manatee converts each picture to P010 that way: HEVC Main10 plays in hardware at about 19% of a core at 4K and 16% at 1080p (software: 199% and 65%), bit-exact against software decoding. Decoded pictures are padded (1920x1088 for 1080p); the patched libavcodec crops them to the driver's compose rectangle. [SteamOS#2946][p010] tracks P010 output; mainline Linux 7.2 Iris has it. |
 | Vulkan Video | Tested: no | Turnip does not offer `VK_KHR_video_decode_queue`. |
 | VA-API | Unknown | Not expected on Qualcomm. |
 | AV1 | Tested: no hardware | The decoder node lists no AV1. Software (dav1d) plays 1080p 10-bit at 40% of one core. |
 
-## What this means for matinee
+## What this means for Manatee
 
 GL plus libmpv is not ruled out:
 

@@ -350,7 +350,7 @@ bool latestRelease(net::Transport& t, const std::string& repo, const std::shared
                    Release& out) {
   net::Request r;
   r.url = "https://api.github.com/repos/" + repo + "/releases/latest";
-  r.headers = {"Accept: application/vnd.github+json", "User-Agent: matinee"};
+  r.headers = {"Accept: application/vnd.github+json", "User-Agent: manatee"};
   r.connectTimeoutMs = 8000;
   r.timeoutMs = 20000;
   r.cancel = cancel;
@@ -372,7 +372,7 @@ bool fetchText(net::Transport& t, const std::string& url, const std::shared_ptr<
                std::string& out) {
   net::Request r;
   r.url = url;
-  r.headers = {"User-Agent: matinee"};
+  r.headers = {"User-Agent: manatee"};
   r.connectTimeoutMs = 8000;
   r.timeoutMs = 30000;
   r.cancel = cancel;
@@ -390,7 +390,7 @@ bool fetchFile(net::Transport& t, const std::string& url, const std::string& pat
   tools::Sha256 h;
   net::Request r;
   r.url = url;
-  r.headers = {"User-Agent: matinee"};
+  r.headers = {"User-Agent: manatee"};
   r.connectTimeoutMs = 8000;
   r.timeoutMs = 0;
   r.lowSpeedBytes = 1;

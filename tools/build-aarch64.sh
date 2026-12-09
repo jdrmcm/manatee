@@ -1,45 +1,45 @@
 #!/bin/sh
-# Builds matinee for Linux aarch64 (the Steam Frame) in a Debian 13
+# Builds manatee for Linux aarch64 (the Steam Frame) in a Debian 13
 # container: the cross compiler and arm64 libraries come from Debian, so the
 # host needs only Docker. Output:
 #   build-aarch64/            the build tree
-#   dist-aarch64/bin/matinee  the program
+#   dist-aarch64/bin/manatee  the program
 #   dist-aarch64/share/       fonts
 #   dist-aarch64/lib/         the libraries it needs beyond glibc and the
 #                             graphics driver (with BUNDLE=1), libavcodec
 #                             rebuilt with patches/ffmpeg (V4L2 decoding)
-#                             and libmatinee_q10c (10-bit decoding)
-#   dist-aarch64/matinee.sh   runs it with those libraries
+#                             and libmanatee_q10c (10-bit decoding)
+#   dist-aarch64/manatee.sh   runs it with those libraries
 #   dist-aarch64/libexec/uxplay  UxPlay, the AirPlay receiver (GPL-3, run
 #                             as a separate program), built from its
 #                             release; with BUNDLE=1 its libraries and the
 #                             GStreamer plugins it uses go to lib/ and
 #                             lib/gstreamer-1.0/
-#   dist-aarch64/share/matinee/licenses/  the licences of all of the above;
+#   dist-aarch64/share/manatee/licenses/  the licences of all of the above;
 #                             with BUNDLE=1 also FFmpeg's and, under debian/,
 #                             the copyright file of each Debian package the
 #                             libraries come from (debian/packages.txt)
-# YOUTUBE=0 builds without the YouTube features (-DMATINEE_YOUTUBE=OFF) and
+# YOUTUBE=0 builds without the YouTube features (-DMANATEE_YOUTUBE=OFF) and
 # strips the program: the Steam build. The default, YOUTUBE=1, keeps them.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
-docker build -q -t matinee-aarch64 "$here/tools/aarch64" >/dev/null
-docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="${YOUTUBE:-1}" -v "$here:/src" -w /src matinee-aarch64 sh -c '
+docker build -q -t manatee-aarch64 "$here/tools/aarch64" >/dev/null
+docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="${YOUTUBE:-1}" -v "$here:/src" -w /src manatee-aarch64 sh -c '
   set -e
   cmake -S . -B build-aarch64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=/opt/aarch64-toolchain.cmake \
-    -DMATINEE_DESKTOP=OFF -DMATINEE_TESTS=OFF -DMATINEE_Q10C=ON \
-    -DMATINEE_YOUTUBE=$([ "$YOUTUBE" = 0 ] && echo OFF || echo ON) >/dev/null
+    -DMANATEE_DESKTOP=OFF -DMANATEE_TESTS=OFF -DMANATEE_Q10C=ON \
+    -DMANATEE_YOUTUBE=$([ "$YOUTUBE" = 0 ] && echo OFF || echo ON) >/dev/null
   ninja -C build-aarch64
-  rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/matinee dist-aarch64/lib
+  rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/manatee dist-aarch64/lib
   if [ "$YOUTUBE" = 0 ]; then
-    aarch64-linux-gnu-strip -o dist-aarch64/bin/matinee build-aarch64/matinee
+    aarch64-linux-gnu-strip -o dist-aarch64/bin/manatee build-aarch64/manatee
   else
-    cp -p build-aarch64/matinee dist-aarch64/bin/
+    cp -p build-aarch64/manatee dist-aarch64/bin/
   fi
-  cp -rp assets/. dist-aarch64/share/matinee/
-  mkdir -p dist-aarch64/share/matinee/licenses
-  cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/matinee/licenses/
+  cp -rp assets/. dist-aarch64/share/manatee/
+  mkdir -p dist-aarch64/share/manatee/licenses
+  cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/manatee/licenses/
   # UxPlay from its release, unchanged (NOTICE says where its source is).
   uxv=1.73.7
   uxsum=65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f
@@ -60,14 +60,14 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="
   fi
   mkdir -p dist-aarch64/libexec
   aarch64-linux-gnu-strip -o dist-aarch64/libexec/uxplay "$ux/build/uxplay"
-  cp -p "$ux/LICENSE" dist-aarch64/share/matinee/licenses/LICENSE-UXPLAY
-  cp -p "$ux/lib/llhttp/LICENSE-MIT" dist-aarch64/share/matinee/licenses/LICENSE-UXPLAY-LLHTTP
-  cat > dist-aarch64/matinee.sh <<"SH"
+  cp -p "$ux/LICENSE" dist-aarch64/share/manatee/licenses/LICENSE-UXPLAY
+  cp -p "$ux/lib/llhttp/LICENSE-MIT" dist-aarch64/share/manatee/licenses/LICENSE-UXPLAY-LLHTTP
+  cat > dist-aarch64/manatee.sh <<"SH"
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
-LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/bin/matinee" "$@"
+LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/bin/manatee" "$@"
 SH
-  chmod +x dist-aarch64/matinee.sh
+  chmod +x dist-aarch64/manatee.sh
   if [ "$BUNDLE" = 1 ]; then
     # Every library the program needs, found by walking DT_NEEDED, except
     # glibc and the graphics driver stack, which must come from the device.
@@ -84,7 +84,7 @@ SH
     done
     : >build-aarch64/bundled.txt
     for f in dist-aarch64/lib/gstreamer-1.0/*.so; do echo "$gst/$(basename "$f")" >>build-aarch64/bundled.txt; done
-    todo="dist-aarch64/bin/matinee dist-aarch64/libexec/uxplay $(ls dist-aarch64/lib/gstreamer-1.0/*.so)"
+    todo="dist-aarch64/bin/manatee dist-aarch64/libexec/uxplay $(ls dist-aarch64/lib/gstreamer-1.0/*.so)"
     while [ -n "$todo" ]; do
       next=""
       for f in $todo; do
@@ -119,12 +119,12 @@ SH
       touch "$ff/.built-$sum"
     fi
     aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libavcodec.so.61 "$ff/libavcodec/libavcodec.so.61"
-    cp -p "$ff/COPYING.GPLv2" dist-aarch64/share/matinee/licenses/COPYING-FFMPEG-GPLv2
-    cp -p "$ff/LICENSE.md" dist-aarch64/share/matinee/licenses/LICENSE-FFMPEG.md
+    cp -p "$ff/COPYING.GPLv2" dist-aarch64/share/manatee/licenses/COPYING-FFMPEG-GPLv2
+    cp -p "$ff/LICENSE.md" dist-aarch64/share/manatee/licenses/LICENSE-FFMPEG.md
     # The Debian packages the other libraries come from, with versions and
     # source package names (their source is on sources.debian.org), and
     # each one'"'"'s copyright file.
-    lic=dist-aarch64/share/matinee/licenses/debian
+    lic=dist-aarch64/share/manatee/licenses/debian
     mkdir -p "$lic"
     pkgs=$(dpkg -S $(sort -u build-aarch64/bundled.txt) 2>/dev/null | cut -d: -f1,2 | tr -d " " | tr "," "\n" | sort -u)
     dpkg-query -W -f="\${binary:Package} \${Version} source: \${source:Package}\n" $pkgs >"$lic/packages.txt"
@@ -133,9 +133,9 @@ SH
       [ -f "$d" ] && cp -pL "$d" "$lic/${p%%:*}.copyright"
     done
     # The 10-bit converter libavcodec loads (it uses the device Vulkan).
-    aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libmatinee_q10c.so build-aarch64/libmatinee_q10c.so
+    aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libmanatee_q10c.so build-aarch64/libmanatee_q10c.so
     echo "libavcodec: FFmpeg $ver with $(ls patches/ffmpeg | wc -l) patches"
   fi
-  file dist-aarch64/bin/matinee
+  file dist-aarch64/bin/manatee
   file dist-aarch64/libexec/uxplay
   echo "libraries bundled: $(ls dist-aarch64/lib | wc -l), $(du -sh dist-aarch64 | cut -f1) in all"'

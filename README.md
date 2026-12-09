@@ -1,4 +1,4 @@
-# matinee
+# Manatee
 
 A VR media player for the Steam Frame. Browse and play your Jellyfin
 library on a big screen you can move, resize and curve, download films for
@@ -15,19 +15,19 @@ nlohmann-json, EGL, SDL3 and the OpenXR loader.
 ```sh
 cmake -S . -B build -G Ninja
 ninja -C build
-./build/matinee_tests
+./build/manatee_tests
 ```
 
-Add `-DMATINEE_YOUTUBE=OFF` to build without YouTube, as the Steam build
+Add `-DMANATEE_YOUTUBE=OFF` to build without YouTube, as the Steam build
 does.
 
 ## Run
 
 ```sh
-./build/matinee              # library
-./build/matinee movie.mkv    # play a file
-./build/matinee --xr         # in VR
-./build/matinee --help
+./build/manatee              # library
+./build/manatee movie.mkv    # play a file
+./build/manatee --xr         # in VR
+./build/manatee --help
 ```
 
 Without `--xr` it runs in a desktop window, with the mouse as the

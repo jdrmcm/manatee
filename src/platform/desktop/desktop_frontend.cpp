@@ -196,7 +196,7 @@ bool DesktopFrontend::initWindow() {
   }
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-  window_ = SDL_CreateWindow("matinee", opts_.width, opts_.height,
+  window_ = SDL_CreateWindow("Manatee", opts_.width, opts_.height,
                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window_) {
     LOGE("SDL_CreateWindow: %s", SDL_GetError());
@@ -533,7 +533,7 @@ bool DesktopFrontend::startApp(const ResumeState& resume) {
       SDL_free(t);
       return s;
     };
-  else if (const char* clip = std::getenv("MATINEE_CLIPBOARD"))
+  else if (const char* clip = std::getenv("MANATEE_CLIPBOARD"))
     o.clipboard = [text = std::string(clip)] { return text; };  // scripted runs
   auto proc = opts_.headless ? EglContext::getProc : [](const char* n) {
     return reinterpret_cast<void*>(SDL_GL_GetProcAddress(n));

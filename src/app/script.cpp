@@ -12,7 +12,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "media/media_url.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/youtube_repository.h"
 #endif
 
@@ -105,7 +105,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       return;
     }
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (waitingTools_) {
     media::MediaTools* t = app.mediaTools();
     media::ToolsStatus st = t ? t->status() : media::ToolsStatus{};
@@ -191,7 +191,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openSearch();
     } else if (c.op == "open-requests") {
       if (app.browser()) app.browser()->openRequests();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     } else if (c.op == "tools") {
       media::ToolsStatus st = app.mediaTools() ? app.mediaTools()->status() : media::ToolsStatus{};
       std::printf("TOOLS ytdlp=%s ytdlp_own=%d deno=%s deno_own=%d deno_ok=%d message=%s\n",
@@ -207,7 +207,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
 #endif
     } else if (c.op == "play-url" || c.op == "download-url") {
       if (!c.args.empty()) app.scriptUrl(c.args[0], c.op == "download-url");
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     } else if (c.op == "open-youtube") {
       if (app.browser()) app.browser()->openYoutube();
     } else if (c.op == "open-youtube-search") {
@@ -237,7 +237,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
 #endif
     } else if (c.op == "sign-in") {
       app.signIn();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     } else if (c.op == "youtube") {
       media::YoutubeRepository* y = app.library() ? app.library()->youtube() : nullptr;
       if (y)
@@ -273,7 +273,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       castDeadline_ = now + f(1, 60);
     } else if (c.op == "cast-remote") {
       // A message from the fake phone (tools/fake_lounge.py): name, then key=value pairs.
-      const char* base = std::getenv("MATINEE_LOUNGE_URL");
+      const char* base = std::getenv("MANATEE_LOUNGE_URL");
       if (base && *base && !c.args.empty()) {
         nlohmann::json j = {{"name", c.args[0]}, {"args", nlohmann::json::object()}};
         for (size_t i = 1; i < c.args.size(); ++i) {
@@ -288,7 +288,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
         net::Response res = app.transport().send(r);
         if (!res.ok()) LOGW("script: cast-remote answered %d", res.status);
       } else {
-        LOGW("script: cast-remote needs MATINEE_LOUNGE_URL");
+        LOGW("script: cast-remote needs MANATEE_LOUNGE_URL");
       }
 #endif
     } else if (c.op == "jf-cast") {
@@ -332,7 +332,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "airplay-remote") {
       // An order for the fake phone (tools/fake_airplay.py): name, then
       // key=value pairs.
-      const char* base = std::getenv("MATINEE_AIRPLAY_FAKE_URL");
+      const char* base = std::getenv("MANATEE_AIRPLAY_FAKE_URL");
       if (base && *base && !c.args.empty()) {
         nlohmann::json j = {{"name", c.args[0]}, {"args", nlohmann::json::object()}};
         for (size_t i = 1; i < c.args.size(); ++i) {
@@ -347,9 +347,9 @@ void ScriptRunner::step(double now, ScriptHost& host) {
         net::Response res = app.transport().send(r);
         if (!res.ok()) LOGW("script: airplay-remote answered %d", res.status);
       } else {
-        LOGW("script: airplay-remote needs MATINEE_AIRPLAY_FAKE_URL");
+        LOGW("script: airplay-remote needs MANATEE_AIRPLAY_FAKE_URL");
       }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     } else if (c.op == "youtube-sign-in") {
       if (app.browser()) app.browser()->openYoutubeSignIn();
     } else if (c.op == "youtube-sign-out") {
@@ -438,7 +438,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "head") {
       host.scriptHead(f(0), f(1));
     } else if (c.op == "shot") {
-      host.scriptScreenshot(c.args.empty() ? "matinee.png" : c.args[0]);
+      host.scriptScreenshot(c.args.empty() ? "manatee.png" : c.args[0]);
       waitUntil_ = now + 0.1;  // let the frame with the shot render first
     } else if (c.op == "seek") {
       app.video().seek(f(0), true);
@@ -493,7 +493,7 @@ void ScriptRunner::step(double now, ScriptHost& host) {
     } else if (c.op == "pick" && c.args.size() >= 2) {
       // As if picked in the player's audio or subtitle list (0: subtitles off).
       app.scriptPickTrack(c.args[0] == "audio", std::atoll(c.args[1].c_str()));
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     } else if (c.op == "comments") {
       // The player's Comments button (a YouTube video playing).
       app.scriptComments();

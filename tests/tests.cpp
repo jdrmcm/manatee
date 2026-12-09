@@ -42,12 +42,13 @@
 #include <nlohmann/json.hpp>
 
 #include "core/config.h"
+#include "core/paths.h"
 #include "core/tasks.h"
 #include "core/process.h"
 #include "media/jellyfin_api.h"
 #include "media/item_facts.h"
 #include "media/media_url.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "media/media_tools.h"
 #include "media/ytdlp.h"
 #include "media/innertube.h"
@@ -69,7 +70,7 @@
 #include "media/sync.h"
 #include "media/tracks.h"
 #include "browse/browser.h"
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 #include "browse/youtube_comments.h"
 #endif
 #include "net/http.h"
@@ -372,7 +373,7 @@ static void testRecenter() {
 }
 
 static void testConfig() {
-  std::string dir = (std::filesystem::temp_directory_path() / "matinee-test").string();
+  std::string dir = (std::filesystem::temp_directory_path() / "manatee-test").string();
   std::filesystem::create_directories(dir);
   std::string path = dir + "/settings.conf";
   ScreenPlacement p;
@@ -900,7 +901,7 @@ static void testRepositoryCache() {
   CHECK(!repo.reachable());
 
   // Sessions are saved owner-only.
-  std::string dir = (std::filesystem::temp_directory_path() / "matinee-test-session").string();
+  std::string dir = (std::filesystem::temp_directory_path() / "manatee-test-session").string();
   std::filesystem::create_directories(dir);
   CHECK(saveSession(dir + "/session.json", s));
   struct stat st {};
@@ -983,7 +984,7 @@ static std::string findFile(const std::string& dir, const std::string& name) {
 
 static void testStoreMigration() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-migrate");
+  std::string dir = tempDir("manatee-test-migrate");
   std::string path = dir + "/meta.db";
   sqlite3* db = nullptr;
   sqlite3_open(path.c_str(), &db);
@@ -1032,7 +1033,7 @@ class FakeVolumes : public media::VolumeSource {
 
 static void testVolumes() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-volumes");
+  std::string dir = tempDir("manatee-test-volumes");
   std::string sd = dir + "/run/media/deck/MY CARD", usb = dir + "/run/media/deck/sda1";
   std::filesystem::create_directories(sd);
   std::filesystem::create_directories(usb);
@@ -1047,18 +1048,108 @@ static void testVolumes() {
   vols.removablePrefixes = {dir + "/run/media/"};
   auto list = vols.list();
   CHECK(list.size() == 3 && list[0].id == VolumeList::kInternal && list[0].available);
-  CHECK(list.size() == 3 && list[1].label == "microSD card \xC2\xB7 MY CARD" && list[1].path == sd + "/matinee");
+  CHECK(list.size() == 3 && list[1].label == "microSD card \xC2\xB7 MY CARD" && list[1].path == sd + "/manatee");
   CHECK(list.size() == 3 && list[2].label == "USB drive" && list[2].removable);
   // Preparing a card writes a marker; it keeps its id wherever it mounts.
   Volume card = list[1];
   CHECK(vols.prepare(card) && card.id.rfind("card-", 0) == 0);
   Volume found;
-  CHECK(vols.find(card.id, found) && found.path == sd + "/matinee");
+  CHECK(vols.find(card.id, found) && found.path == sd + "/manatee");
   // Card out: its folder is still there, but it is not mounted.
   src.table = "/dev/sda1 " + usb + " vfat rw 0 0\n";
   CHECK(!vols.find(card.id, found));
   CHECK(vols.list().size() == 2);
   std::filesystem::remove_all(dir);
+}
+
+// The app was called matinee: its folders move to the new name once, a
+// card keeps its downloads and id, and the old unit goes.
+static void testOldName() {
+  namespace fs = std::filesystem;
+  std::string dir = tempDir("manatee-test-oldname");
+  auto write = [](const std::string& path, const std::string& text) {
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream(path) << text;
+  };
+  std::string note;
+  // Nothing there: the new folder, nothing done.
+  CHECK(adoptOldDir(dir + "/a/matinee", dir + "/a/manatee", true, note) == dir + "/a/manatee" && note.empty());
+  // Only the old one: moved with what is in it.
+  write(dir + "/b/matinee/device-id", "dev-1\n");
+  write(dir + "/b/matinee/downloads/m1/film.mkv", "x");
+  CHECK(adoptOldDir(dir + "/b/matinee", dir + "/b/manatee", true, note) == dir + "/b/manatee");
+  CHECK(!note.empty() && !fs::exists(dir + "/b/matinee"));
+  CHECK(readFile(dir + "/b/manatee/device-id") == "dev-1\n" && fs::exists(dir + "/b/manatee/downloads/m1/film.mkv"));
+  // Both: the new one wins and the old one is left alone.
+  write(dir + "/c/matinee/settings.conf", "old");
+  write(dir + "/c/manatee/settings.conf", "new");
+  note.clear();
+  CHECK(adoptOldDir(dir + "/c/matinee", dir + "/c/manatee", true, note) == dir + "/c/manatee" && note.empty());
+  CHECK(readFile(dir + "/c/matinee/settings.conf") == "old");
+  // An old app still runs: its folder is used as it is.
+  write(dir + "/d/matinee/session.json", "{}");
+  CHECK(adoptOldDir(dir + "/d/matinee", dir + "/d/manatee", false, note) == dir + "/d/matinee");
+  CHECK(fs::exists(dir + "/d/matinee/session.json") && !fs::exists(dir + "/d/manatee"));
+  // The move fails (the new place is under a file): the old folder stays in use.
+  write(dir + "/e/matinee/session.json", "{}");
+  write(dir + "/e/file", "");
+  note.clear();
+  CHECK(adoptOldDir(dir + "/e/matinee", dir + "/e/file/manatee", true, note) == dir + "/e/matinee");
+  CHECK(note.find("could not move") != std::string::npos && fs::exists(dir + "/e/matinee/session.json"));
+
+  // A card with downloads under the old name: the folder moves, the id
+  // comes from the old marker, and the marker gets the new name.
+  {
+    using namespace media;
+    std::string sd = dir + "/run/media/deck/SD";
+    write(sd + "/matinee/.matinee-volume", "card-0123456789ab\n");
+    write(sd + "/matinee/e4e2/m1/film.mkv", "x");
+    FakeVolumes src;
+    src.table = "/dev/mmcblk0p1 " + sd + " ext4 rw 0 0\n";
+    VolumeList vols(&src, dir + "/internal");
+    vols.removablePrefixes = {dir + "/run/media/"};
+    auto list = vols.list();
+    CHECK(list.size() == 2 && list[1].path == sd + "/manatee" && list[1].id == "card-0123456789ab");
+    CHECK(fs::exists(sd + "/manatee/e4e2/m1/film.mkv") && !fs::exists(sd + "/matinee"));
+    CHECK(readFile(sd + "/manatee/.manatee-volume") == "card-0123456789ab\n");
+    Volume card = list[1];
+    CHECK(vols.prepare(card) && card.id == "card-0123456789ab");
+    // A card the old folder cannot leave (here its top folder is read
+    // only) keeps using it, old marker and all.
+    std::string sd2 = dir + "/run/media/deck/SD2";
+    write(sd2 + "/matinee/.matinee-volume", "card-ba9876543210\n");
+    fs::permissions(sd2, fs::perms::owner_read | fs::perms::owner_exec);
+    src.table = "/dev/mmcblk1p1 " + sd2 + " ext4 rw 0 0\n";
+    list = vols.list();
+    if (geteuid() != 0)
+      CHECK(list.size() == 2 && list[1].path == sd2 + "/matinee" && list[1].id == "card-ba9876543210");
+    fs::permissions(sd2, fs::perms::owner_all);
+  }
+
+  // The old unit, written by the old app, goes; someone else's is left.
+  {
+    std::string units = dir + "/units", data = dir + "/olddata";
+    const char* rt = std::getenv("XDG_RUNTIME_DIR");
+    std::string keepRt = rt ? rt : "";
+    unsetenv("XDG_RUNTIME_DIR");  // no systemctl calls from a test
+    write(units + "/matinee-downloads.service", "# Written by matinee: downloads\n[Unit]\n");
+    std::vector<std::string> notes;
+    CHECK(media::background::retireOldName(notes, units, data));
+    CHECK(!fs::exists(units + "/matinee-downloads.service") && notes.size() == 1);
+    write(units + "/matinee-downloads.service", "[Unit]\nDescription=mine\n");
+    notes.clear();
+    CHECK(media::background::retireOldName(notes, units, data) && notes.empty());
+    CHECK(fs::exists(units + "/matinee-downloads.service"));
+    // An old app holding the old queue lock: its folders stay put.
+    fs::create_directories(data);
+    media::background::QueueLock held(data + "/downloads.lock");
+    CHECK(held.tryLock());
+    CHECK(!media::background::retireOldName(notes, units, data));
+    held.release();
+    CHECK(media::background::retireOldName(notes, units, data));
+    if (!keepRt.empty()) setenv("XDG_RUNTIME_DIR", keepRt.c_str(), 1);
+  }
+  fs::remove_all(dir);
 }
 
 // Serves one movie: metadata, art, a subtitle and the file, with ranges.
@@ -1141,7 +1232,7 @@ class FakeMedia : public net::Transport {
 
 static void testDownloads() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-downloads");
+  std::string dir = tempDir("manatee-test-downloads");
   CacheStore store;
   CHECK(store.open(dir + "/meta.db"));
   FakeVolumes src;
@@ -1246,7 +1337,7 @@ static void testSync() {
   CHECK(isoFromMs(parseIsoMs("2026-12-04T20:12:33.1234567Z")) == "2026-12-04T20:12:33.123Z");
 
   // Local progress survives closing the store, dirty until synced.
-  std::string dir = tempDir("matinee-test-sync");
+  std::string dir = tempDir("manatee-test-sync");
   {
     CacheStore store;
     store.open(dir + "/meta.db");
@@ -1679,7 +1770,7 @@ static void testServerAddresses() {
 
 // ---------------------------------------------------------------- web media
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // A one-file zip, deflated, for the Deno unpacker.
 static std::string makeZip(const std::string& name, const std::string& data) {
   std::string comp(compressBound(uLong(data.size())) + 64, '\0');
@@ -1714,7 +1805,7 @@ static void testWebMedia() {
   using namespace media;
   // Addresses.
   MediaUrl u = classifyUrl("  https://www.youtube.com/watch?v=jNQXAC9IVRw&t=10s ");
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   CHECK(u.kind == UrlKind::Page && u.youtubeId == "jNQXAC9IVRw" && u.url.find(' ') == std::string::npos);
   CHECK(classifyUrl("youtu.be/jNQXAC9IVRw?si=abc").youtubeId == "jNQXAC9IVRw");
   CHECK(classifyUrl("youtu.be/jNQXAC9IVRw").url == "https://youtu.be/jNQXAC9IVRw");
@@ -1734,7 +1825,7 @@ static void testWebMedia() {
   CHECK(!classifyUrl("").valid() && !classifyUrl("hello").valid() && !classifyUrl("ftp://x.org/a.mp4").valid());
   CHECK(!classifyUrl("https://exa mple.com/a").valid() && !classifyUrl("file:///etc/passwd").valid());
   // Ids.
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   CHECK(webItemId("Youtube", "jNQXAC9IVRw") == "yt:jNQXAC9IVRw" && webItemId("Vimeo", "7") == "web:vimeo:7");
 #endif
   std::string d1 = directItemId("https://a.example/x.mp4");
@@ -1742,7 +1833,7 @@ static void testWebMedia() {
   CHECK(d1.rfind("web:url:", 0) == 0 && d1.size() == 24);
   CHECK(isWebId("yt:x") && isWebId(d1) && !isWebId("0a1b2c") && !isWebId("tmdb:movie:1"));
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Versions and sums.
   CHECK(tools::parseYtdlpVersion("2026.12.06\n") == "2026.12.06");
   CHECK(tools::parseYtdlpVersion("Traceback (most recent call last):").empty());
@@ -1771,7 +1862,7 @@ static void testWebMedia() {
   CHECK(!tools::unzipFile(zip, "other", out) && !tools::unzipFile("not a zip", "deno", out));
 #endif
   {
-    std::string dir = tempDir("matinee-test-path");
+    std::string dir = tempDir("manatee-test-path");
     std::string bin = dir + "/b/yt-dlp";
     std::filesystem::create_directories(dir + "/b");
     std::ofstream(bin) << "#!/bin/sh\n";
@@ -1782,7 +1873,7 @@ static void testWebMedia() {
     std::filesystem::remove_all(dir);
   }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // yt-dlp command lines: argument vectors, the address after "--".
   std::vector<std::string> base = {"/data/tools/yt-dlp", "--ignore-config"};
   auto args = ytdlp::resolveArgs(base, "https://youtu.be/jNQXAC9IVRw", 720);
@@ -1855,7 +1946,7 @@ static void testWebMedia() {
 // Version 3 stores gain the source columns; web rows keep theirs.
 static void testWebStore() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-webstore");
+  std::string dir = tempDir("manatee-test-webstore");
   std::string path = dir + "/meta.db";
   sqlite3* db = nullptr;
   sqlite3_open(path.c_str(), &db);
@@ -1910,7 +2001,7 @@ static void testWebStore() {
 // plain reason, since nothing could read it.
 static void testLookupUrl() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-lookup");
+  std::string dir = tempDir("manatee-test-lookup");
   CacheStore store;
   CHECK(store.open(dir + "/meta.db"));
   FakeVolumes src;
@@ -1942,7 +2033,7 @@ static void testLookupUrl() {
     Result<Item> hls = look("https://cdn.example/live/index.m3u8?t=1");
     CHECK(hls.ok && hls.value.webUrl == "https://cdn.example/live/index.m3u8?t=1");
     CHECK(!look("not an address").ok);
-#if !MATINEE_YOUTUBE
+#if !MANATEE_YOUTUBE
     Result<Item> page = look("https://www.youtube.com/watch?v=jNQXAC9IVRw");
     CHECK(!page.ok && page.error.find("media file") != std::string::npos);
 #endif
@@ -1953,7 +2044,7 @@ static void testLookupUrl() {
 
 static void testDirectDownload() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-direct");
+  std::string dir = tempDir("manatee-test-direct");
   CacheStore store;
   CHECK(store.open(dir + "/meta.db"));
   FakeVolumes src;
@@ -2337,7 +2428,7 @@ static void testEnvironments() {
   parseEnvironmentInfo(R"({"name":")" + std::string(500, 'x') + R"(","dim":0.01})", f);
   CHECK(f.name.size() <= 120 && f.dim == 0.2f);
 
-  std::string root = tempDir("matinee-test-envs");
+  std::string root = tempDir("manatee-test-envs");
   std::string bundled = root + "/assets", user = root + "/user";
   std::string jpeg = testJpeg(512, 256);
   auto put = [](const std::string& path, const std::string& bytes) {
@@ -2437,10 +2528,10 @@ static void testStyles() {
 // ---------------------------------------------------------------- YouTube
 
 static std::string fixture(const char* name) {
-  return readFile(std::string(MATINEE_TEST_DATA) + "/innertube/" + name);
+  return readFile(std::string(MANATEE_TEST_DATA) + "/innertube/" + name);
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // InnerTube answers, trimmed from real ones (December 2026): search with a
 // channel card and a shorts shelf, a video page, a channel's videos with
 // its sorts, and continuations.
@@ -2539,7 +2630,7 @@ static void testInnertube() {
 }
 #endif
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // Comments: where they start in a video's answer, a page of threads with
 // its entities, a page of replies, the older commentRenderer shape, and
 // the stored copy.
@@ -2612,7 +2703,7 @@ static void testComments() {
 }
 #endif
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // yt-dlp's format list to the sizes offered, and the height a download
 // row asks for.
 static void testVideoQualities() {
@@ -2686,12 +2777,12 @@ class FakeWebSource : public media::WebSource {
   }
 };
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // YouTube downloads run one at a time with a pause between them; library
 // rules (two at once) do not apply to them.
 static void testYoutubeQueue() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-ytqueue");
+  std::string dir = tempDir("manatee-test-ytqueue");
   CacheStore store;
   CHECK(store.open(dir + "/meta.db"));
   FakeVolumes src;
@@ -2758,7 +2849,7 @@ class HeldWebSource : public media::WebSource {
 // progress rather than done.
 static void testWebDownloadSize() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-websize");
+  std::string dir = tempDir("manatee-test-websize");
   CacheStore store;
   CHECK(store.open(dir + "/meta.db"));
   FakeVolumes src;
@@ -2821,7 +2912,7 @@ class FakeYoutube : public net::Transport {
   }
 };
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The YouTube pages' data: store first then InnerTube online; offline only
 // downloads, grouped by channel, and no request at all.
 static void testYoutubeRepository() {
@@ -2964,12 +3055,12 @@ static void testYoutubeRepository() {
 }
 #endif
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The first page of comments kept with a download, with its pictures,
 // and read back offline with no request.
 static void testSavedComments() {
   using namespace media;
-  std::string dir = tempDir("matinee-test-comments");
+  std::string dir = tempDir("manatee-test-comments");
   CacheStore store;
   CHECK(store.open(":memory:"));
   MainQueue main;
@@ -3060,7 +3151,7 @@ static void testBackground() {
   namespace bg = media::background;
   namespace fs = std::filesystem;
   using media::DownloadState;
-  std::string dir = (fs::temp_directory_path() / "matinee-test-bg").string();
+  std::string dir = (fs::temp_directory_path() / "manatee-test-bg").string();
   fs::remove_all(dir);
   fs::create_directories(dir);
 
@@ -3224,8 +3315,8 @@ static void testBackground() {
     CHECK(!missing.hold("test") && !missing.held());
   }
 
-  std::string unit = bg::unitText("/home/u/matinee/app/matinee.sh");
-  CHECK(unit.find("ExecStart=\"/home/u/matinee/app/matinee.sh\" --download-service\n") != std::string::npos);
+  std::string unit = bg::unitText("/home/u/manatee/app/manatee.sh");
+  CHECK(unit.find("ExecStart=\"/home/u/manatee/app/manatee.sh\" --download-service\n") != std::string::npos);
   fs::remove_all(dir);
 }
 
@@ -3233,7 +3324,7 @@ static void testBackground() {
 // out (scene/side_panel.h).
 static void testSidePanel() {
   const Vec2 px{640, 1040};  // the comments panel
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   CHECK(px.x == browse::yt::CommentsPanel::kWidth && px.y == browse::yt::CommentsPanel::kHeight);
 #endif
   auto mppAt = [](float d) { return d * std::tan(radians(1.0f)) / 26.0f; };
@@ -3352,7 +3443,7 @@ static void testSidePanel() {
     CHECK(seenOver);
     CHECK(monotonic);
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   // Comment text: emoji go, the words and their spacing stay.
   CHECK(browse::yt::withoutEmoji("Great video \xF0\x9F\x98\x82\xF0\x9F\x91\x8D so good") == "Great video so good");
   CHECK(browse::yt::withoutEmoji("caf\xC3\xA9 \xE2\x9D\xA4\xEF\xB8\x8F") == "caf\xC3\xA9");
@@ -3360,7 +3451,7 @@ static void testSidePanel() {
 #endif
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The TV client's layouts: tiles in shelves, grids and playlists; ads and
 // Shorts left out; the list's own continuation, not a shelf's.
 static void testTvLayouts() {
@@ -3543,7 +3634,7 @@ class FakeGoogle : public net::Transport {
   }
 };
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // OAuth helpers, and the whole sign-in against the fake: the client id
 // from the TV page, polling until approved, the account's name, the file
 // kept private, refresh before expiry and after a refused token, a revoked
@@ -3586,7 +3677,7 @@ static void testYoutubeAuth() {
   CHECK(oauth::accountFrom(oauth::accountJson(a), back) && back.refreshToken == "R" && back.client.secret == "SEC");
   CHECK(back.name == "N" && !oauth::accountFrom("{}", back));
 
-  std::string dir = "/tmp/matinee-test-ytauth";
+  std::string dir = "/tmp/manatee-test-ytauth";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   std::string path = dir + "/youtube.json";
@@ -3697,12 +3788,12 @@ static void testYoutubeAuth() {
 }
 #endif
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // Signed in, the YouTube tab gains the account's rows from the TV client;
 // a refused token is refreshed and the call made again; sign-out drops them.
 static void testYoutubeSignedIn() {
   using namespace media;
-  std::string dir = "/tmp/matinee-test-ytsigned";
+  std::string dir = "/tmp/manatee-test-ytsigned";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   FakeGoogle g;
@@ -3847,7 +3938,7 @@ static void testQr() {
   CHECK(qr::formatBits(0) == 0x5412);  // level M, mask 0: only the XOR pattern
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The cookies fallback: which errors try again, and the Firefox profile.
 static void testCookiesFallback() {
   using namespace media;
@@ -3856,7 +3947,7 @@ static void testCookiesFallback() {
   CHECK(ytdlp::needsAccount("ERROR: [youtube] x: Private video. Sign in if you've been granted access"));
   CHECK(!ytdlp::needsAccount("ERROR: [youtube] x: Sign in to confirm you're not a bot"));
   CHECK(!ytdlp::needsAccount("ERROR: [youtube] x: Video unavailable"));
-  std::string home = "/tmp/matinee-test-cookies";
+  std::string home = "/tmp/manatee-test-cookies";
   std::filesystem::remove_all(home);
   CHECK((ytdlp::cookiesArgs(home) == std::vector<std::string>{"--cookies-from-browser", "firefox"}));
   std::filesystem::create_directories(home + "/.var/app/org.mozilla.firefox/.mozilla/firefox");
@@ -3864,7 +3955,7 @@ static void testCookiesFallback() {
          std::vector<std::string>{"--cookies-from-browser",
                                   "firefox:" + home + "/.var/app/org.mozilla.firefox/.mozilla/firefox"}));
   std::filesystem::remove_all(home);
-  MediaTools tools("/tmp/matinee-test-cookies-tools", nullptr, false);
+  MediaTools tools("/tmp/manatee-test-cookies-tools", nullptr, false);
   CHECK(!tools.cookiesFallback());
   tools.setCookiesFallback(true);
   CHECK(tools.cookiesFallback());
@@ -3873,9 +3964,9 @@ static void testCookiesFallback() {
 
 // ---------------------------------------------------------------- casting
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 static std::string loungeFixture(const char* name) {
-  return readFile(std::string(MATINEE_TEST_DATA) + "/lounge/" + name);
+  return readFile(std::string(MANATEE_TEST_DATA) + "/lounge/" + name);
 }
 
 static bool hasField(const media::lounge::Out& o, const std::string& k, const std::string& v) {
@@ -3967,7 +4058,7 @@ static void testLoungeMessages() {
   CHECK(oq.find("device=LOUNGE_SCREEN") != std::string::npos && oq.find("loungeIdToken=TOK") != std::string::npos);
   CHECK(oq.find("RID=41000") != std::string::npos && oq.find("CVER=1") != std::string::npos &&
         oq.find("deviceInfo=") != std::string::npos && oq.find("SID=") == std::string::npos);
-  CHECK(oq.find("name=matinee") != std::string::npos && oq.find("theme=cl") != std::string::npos);
+  CHECK(oq.find("name=Manatee") != std::string::npos && oq.find("theme=cl") != std::string::npos);
   b.sid = "SID1";
   b.gsessionid = "GS1";
   b.aid = 9;
@@ -4213,14 +4304,14 @@ static bool waitFor(const std::function<bool()>& f, int ms = 3000) {
   return f();
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 // The Lounge against the fake: a pairing code and the file it leaves, the
 // token refreshed before it ends, the session and the phone's messages,
 // the screen's messages in order, a session YouTube forgot, the hidden
 // app closing the session and opening it again, Forget, and goodbye.
 static void testLoungeSession() {
   using namespace media;
-  std::string dir = "/tmp/matinee-test-lounge";
+  std::string dir = "/tmp/manatee-test-lounge";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   std::string path = dir + "/lounge.json";
@@ -4247,7 +4338,7 @@ static void testLoungeSession() {
     };
     std::string code, error;
     CHECK(l.pairingCode(code, error) && code == "987654321098");
-    CHECK(f.sentHas("screen_id=screen1") && f.sentHas("screen_name=matinee") && f.sentHas("lounge_token=LT1") &&
+    CHECK(f.sentHas("screen_id=screen1") && f.sentHas("screen_name=Manatee") && f.sentHas("lounge_token=LT1") &&
           f.sentHas("access_type=permanent"));
     struct stat st{};
     CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -4398,8 +4489,8 @@ static void testJellyfinRemoteMessages() {
         has("SetSubtitleStreamIndex") && has("DisplayMessage") && has("ToggleMute") && has("Mute") &&
         has("Unmute") && has("GoHome") && has("Back") && has("MoveUp") && has("MoveRight"));
   CHECK(nlohmann::json::parse(capabilitiesBody(false))["SupportsMediaControl"] == false);
-  CHECK(jf::deviceName().rfind("matinee (", 0) == 0);
-  CHECK(jf::authHeader(jf::deviceName(), "d", "1", "t").find("Device=\"matinee (") != std::string::npos);
+  CHECK(jf::deviceName().rfind("Manatee (", 0) == 0);
+  CHECK(jf::authHeader(jf::deviceName(), "d", "1", "t").find("Device=\"Manatee (") != std::string::npos);
 
   CHECK(socketUrl("https://jf.example.com/jellyfin/", "t k", "dev") ==
         "wss://jf.example.com/jellyfin/socket?api_key=t%20k&deviceId=dev");
@@ -4623,7 +4714,7 @@ static void testJellyfinRemoteSession() {
     {
       std::lock_guard<std::mutex> lock(sh->mu);
       CHECK(sh->urls.back() == "ws://main.example:8096/socket?api_key=tok&deviceId=dev1");
-      CHECK(sh->headers.back().find("Client=\"matinee\"") != std::string::npos);
+      CHECK(sh->headers.back().find("Client=\"Manatee\"") != std::string::npos);
     }
     // Keep-alive: answered at once, then every half period, never passed on.
     push(R"({"MessageType":"ForceKeepAlive","Data":2})");
@@ -4770,9 +4861,9 @@ static std::vector<std::vector<uint8_t>> udpRead(int s, int waitMs, size_t want 
 static void testAirplay() {
   using namespace media::airplay;
   Ports ports{5000, 5002, 6000, 6002};
-  std::vector<std::string> args = uxplayArgs("/x/uxplay", "matinee", ports);
+  std::vector<std::string> args = uxplayArgs("/x/uxplay", "manatee", ports);
   CHECK(args.size() == 11 && args[0] == "/x/uxplay");
-  CHECK(args[1] == "-n" && args[2] == "matinee" && args[3] == "-nh" && args[4] == "-nohold");
+  CHECK(args[1] == "-n" && args[2] == "manatee" && args[3] == "-nh" && args[4] == "-nohold");
   CHECK(args[5] == "-fps" && args[6] == "60");
   CHECK(args[7] == "-vrtp" && args[8] == "config-interval=-1 pt=96 ! udpsink host=127.0.0.1 port=5000 sync=false");
   CHECK(args[9] == "-artp" && args[10] == "pt=97 ! udpsink host=127.0.0.1 port=5002 sync=false");
@@ -4826,7 +4917,7 @@ static void testAirplay() {
 
   // Where UxPlay is found.
   {
-    std::string dir = tempDir("matinee-test-airplay-find");
+    std::string dir = tempDir("manatee-test-airplay-find");
     std::filesystem::create_directories(dir + "/app/bin");
     std::filesystem::create_directories(dir + "/app/libexec");
     std::filesystem::create_directories(dir + "/path");
@@ -4989,7 +5080,7 @@ static void testAirplay() {
   // ports, its lines as events and in airplay.log, restarted when it
   // dies, restarted at once on drop, stopped when not wanted.
   {
-    std::string dir = tempDir("matinee-test-airplay-rx");
+    std::string dir = tempDir("manatee-test-airplay-rx");
     std::string prog = dir + "/uxplay";
     std::ofstream(prog) << "#!/bin/sh\n"
                            "echo \"$@\" > \"$(dirname \"$0\")/args.$$\"\n"
@@ -5060,7 +5151,7 @@ static void testAirplay() {
     std::string log = readFile(dir + "/airplay.log");
     CHECK(log.find("raop_rtp_mirror starting mirroring") != std::string::npos);
     CHECK(log.find("-- exited with status 5") != std::string::npos);
-    CHECK(log.find("-- stopped by matinee") != std::string::npos);
+    CHECK(log.find("-- stopped by Manatee") != std::string::npos);
     // Not installed: never runs.
     o.program.clear();
     media::AirplayReceiver none(o);
@@ -5097,6 +5188,7 @@ int main() {
   testVirtualList();
   testStoreMigration();
   testVolumes();
+  testOldName();
   testDownloads();
   testSync();
   testSeerrMapping();
@@ -5109,42 +5201,42 @@ int main() {
   testDirectDownload();
   testLookupUrl();
   testBackground();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testInnertube();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testVideoQualities();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testComments();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testYoutubeQueue();
 #endif
   testWebDownloadSize();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testYoutubeRepository();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testSavedComments();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testTvLayouts();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testYoutubeAuth();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testYoutubeSignedIn();
 #endif
   testQr();
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testCookiesFallback();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testLoungeMessages();
 #endif
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   testLoungeSession();
 #endif
   testJellyfinRemoteMessages();

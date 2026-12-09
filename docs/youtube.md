@@ -8,7 +8,7 @@ Jellyfin downloads. Offline, the section shows only what is downloaded.
 The app is also a "Link with TV code" target, so the YouTube app on a
 phone can send videos to the headset and control them.
 
-All of it can be left out at build time with `-DMATINEE_YOUTUBE=OFF`,
+All of it can be left out at build time with `-DMANATEE_YOUTUBE=OFF`,
 which the Steam build does (see steam-frame-deploy.md, The Steam build).
 Builds from source keep it.
 
@@ -90,7 +90,7 @@ files the app can replace.
 Where the app looks, first match wins:
 
 1. `<data>/tools/yt-dlp` and `<data>/tools/deno`, put there by an update
-   (`<data>` is `$XDG_DATA_HOME/matinee`, or `<config-dir>/data`).
+   (`<data>` is `$XDG_DATA_HOME/manatee`, or `<config-dir>/data`).
 2. `yt-dlp` and `deno` on `PATH`.
 
 A program counts as found only if `--version` runs and prints a version.
@@ -184,7 +184,7 @@ path of googlevideo addresses; six hours when there is none). Ten minutes
 before it, a paused video is resolved again and opened at the same
 position, still paused; a playing one is resolved again once it fails or
 has buffered for 5 s past that time. A failed resolve tries again two
-minutes later. `MATINEE_WEB_EXPIRE_S=N` pretends addresses last N
+minutes later. `MANATEE_WEB_EXPIRE_S=N` pretends addresses last N
 seconds, to test this.
 
 ### Downloading and merging
@@ -579,7 +579,7 @@ in and from Settings, YouTube, Account.
    the file and the stored answers, and sends
    `POST /o/oauth2/revoke?token=<refresh token>` in the background.
 
-`--offline` blocks all of it. `MATINEE_YOUTUBE_URL` points every OAuth
+`--offline` blocks all of it. `MANATEE_YOUTUBE_URL` points every OAuth
 and InnerTube request at another server (`tools/fake_youtube.py`).
 
 ### Signed-in pages
@@ -708,14 +708,14 @@ All on `https://www.youtube.com/api/lounge/pairing/`, no account:
    refresh time comes, a day before the end at the latest, or when
    YouTube refuses the token (401, or 400 and 404 on opening a session).
 3. `POST get_pairing_code?ctx=pair` with `access_type=permanent`,
-   `app=matinee`, `lounge_token`, `screen_id`, `screen_name=matinee` and
+   `app=manatee`, `lounge_token`, `screen_id`, `screen_name=Manatee` and
    `device_id` answers 12 digits as plain text. The page shows them in
    groups of three, as the YouTube TV app does (`123 456 789 012`; a
    13th digit would join the last group). A new code comes every five
    minutes while the page is open, and with New code.
 
 The user enters the code in the phone's YouTube app (their picture,
-Settings, Watch on TV, Enter TV code). The phone then lists "matinee"
+Settings, Watch on TV, Enter TV code). The phone then lists "Manatee"
 among its TVs and joins the screen's session; the app takes the first
 phone it sees as proof of the link (`linked` in the file). The screen id,
 the token with its times, a device id (a UUID of this install) and
@@ -819,7 +819,7 @@ When the phone leaves, playback goes on, and so does its list.
 
 ### When it runs
 
-Only while matinee runs: the download service never binds. The session
+Only while Manatee runs: the download service never binds. The session
 runs while casting is allowed (Settings, YouTube, Casting: Allow phones,
 the default) and a phone has linked, or while the Link with TV code page
 is open. Not with `--offline`.
@@ -831,7 +831,7 @@ closes the session, and opens it again when shown. An idle long poll is
 one connection woken by a noop about every 30 s, which costs little, but
 over a night it would keep Wi-Fi from sleeping for nothing. While hidden,
 a video from the phone opens paused, and `play` is ignored until the
-headset is back on. (`MATINEE_CAST_HIDDEN_S` changes the five minutes,
+headset is back on. (`MANATEE_CAST_HIDDEN_S` changes the five minutes,
 for tests.)
 
 ### Settings and pages
@@ -881,7 +881,7 @@ joins. The fake's messages follow the shapes yt-cast-receiver, pyytlounge
 and kodi-yt-caster handle, so these may differ from what a phone sends
 today:
 
-- that the phone accepts `app=matinee` and shows "matinee", and that
+- that the phone accepts `app=manatee` and shows "Manatee", and that
   entering the code links it;
 - the phone's remote showing the right video, position and play or pause
   from `nowPlaying` and `onStateChange`, and its seek bar following the
@@ -993,7 +993,7 @@ video ending and the second opening by itself, previous, next, volume
 replaced at once; in a second run, the saved pairing bound at start, a
 `setVideo` at 5 s opened from Settings (Back returned there), hidden:
 paused, the phone's play ignored, the session closed after 3 s
-(`MATINEE_CAST_HIDDEN_S=3`) and opened again when shown with the paused
+(`MANATEE_CAST_HIDDEN_S=3`) and opened again when shown with the paused
 state sent; casting off and on.
 
 Phase 4, checked on x86_64 in December 2026, headless: against Google, a
@@ -1013,7 +1013,7 @@ Jellyfin session: search ("veritasium": a channel card and 20 videos),
 the pages of "Me at the zoo" and "Veritasium Trailer" with related
 videos, the Marques Brownlee channel page with its sorts, playing both
 (the trailer as 1080p H.264 with separate sound, after the 403 wait), the
-trailer paused with `MATINEE_WEB_EXPIRE_S=605` (resolved again and opened
+trailer paused with `MANATEE_WEB_EXPIRE_S=605` (resolved again and opened
 at 3.0 s, still paused, then played on to 6.0 s), downloading both from
 their pages (240p, 0.7 MB; 720p, 3.7 MB; one after the other), and then
 `--offline`: the tab with Continue watching, Recently added and a row per

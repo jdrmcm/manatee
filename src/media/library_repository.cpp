@@ -26,7 +26,7 @@ using nlohmann::json;
 namespace {
 
 constexpr int kProbeConnectMs = 2000, kProbeTotalMs = 3000;
-#if !MATINEE_YOUTUBE
+#if !MANATEE_YOUTUBE
 // This build plays media files and playlists by address, not web pages.
 constexpr const char* kNoPages = "Only links to a media file or an HLS or DASH playlist work here";
 #endif
@@ -108,7 +108,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
   if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
   offlineRepo_ = std::make_unique<OfflineRepository>(downloads_.get(), states_.get(), main_);
   downloads_->setWebAllowed(opts_.networkAllowed);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (opts_.tools) {
     ytdlp_ = std::make_unique<YtdlpSource>(opts_.tools);
     downloads_->setWebSource(ytdlp_.get());
@@ -156,7 +156,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
 }
 
 LibraryRepository::~LibraryRepository() {
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   youtube_->stop();
   downloads_->setWebExtras(nullptr);
   youtube_.reset();
@@ -789,7 +789,7 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
     if (!offline_ && online_) local.item.user = item.user;
     local.playSessionId = randomHex(32);
     finishPlayable(local, false);
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     // YouTube videos played here make the YouTube tab's Watched row.
     if (isYoutubeId(item.id) && youtube_) youtube_->remember(local.item);
 #endif
@@ -808,13 +808,13 @@ void LibraryRepository::playable(const Item& item, Callback<Playable> cb) {
 }
 
 void LibraryRepository::forgetResolve(const std::string& id) {
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   std::lock_guard<std::mutex> lock(webMu_);
   webCache_.erase(id);
 #endif
 }
 
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
 
 bool LibraryRepository::cachedWeb(const std::string& id, WebVideo& out) {
   std::lock_guard<std::mutex> lock(webMu_);
@@ -850,12 +850,12 @@ void LibraryRepository::waitStreamReady(const WebVideo& v) {
   LOGW("yt-dlp: the stream still refuses after %lld ms", (long long)(steadyMs() - t0));
 }
 
-#endif  // MATINEE_YOUTUBE
+#endif  // MANATEE_YOUTUBE
 
 void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
   bool direct = item.id.rfind("web:url:", 0) == 0;
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (!direct && !ytdlp_) return fail(cb, "yt-dlp is not installed");
 #else
   if (!direct) return fail(cb, kNoPages);
@@ -869,7 +869,7 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
       p.url = item.webUrl;
       r.ok = !p.url.empty();
     }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
     else {
       WebVideo v;
       std::string error;
@@ -945,7 +945,7 @@ void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
     });
     return;
   }
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
   if (!ytdlp_ || !opts_.tools->ready()) return fail(cb, "yt-dlp is not installed");
   std::weak_ptr<bool> alive = alive_;
@@ -972,7 +972,7 @@ void LibraryRepository::lookupUrl(const std::string& text, Callback<Item> cb) {
 }
 
 void LibraryRepository::videoQualities(const Item& item, Callback<std::vector<VideoQuality>> cb) {
-#if !MATINEE_YOUTUBE
+#if !MANATEE_YOUTUBE
   return fail(cb, "No sizes for this address");
 #else
   if (!opts_.networkAllowed) return fail(cb, "Network is off");
@@ -1074,7 +1074,7 @@ uint64_t LibraryRepository::userDataVersion() const {
 bool LibraryRepository::reachable() const { return !offline_ && online_ && online_->reachable(); }
 
 bool LibraryRepository::busy() const {
-#if MATINEE_YOUTUBE
+#if MANATEE_YOUTUBE
   if (youtube_ && youtube_->busy()) return true;
 #endif
   return (online_ && online_->busy()) || (seerr_ && seerr_->busy()) || !bg_.idle();

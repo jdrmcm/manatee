@@ -57,11 +57,11 @@ double nodeDouble(const mpv_node* n) {
 }
 bool nodeFlag(const mpv_node* n) { return n && n->format == MPV_FORMAT_FLAG && n->u.flag; }
 
-// Whether the Q10C converter (libmatinee_q10c.so, bundled for the Steam
+// Whether the Q10C converter (libmanatee_q10c.so, bundled for the Steam
 // Frame) loads and works on this GPU. The patched libavcodec loads the same
 // library; never closed.
 bool q10cAvailable() {
-  void* lib = dlopen("libmatinee_q10c.so", RTLD_NOW | RTLD_LOCAL);
+  void* lib = dlopen("libmanatee_q10c.so", RTLD_NOW | RTLD_LOCAL);
   if (!lib) return false;
   auto get = reinterpret_cast<const MtQ10cApi* (*)()>(dlsym(lib, "mt_q10c_api"));
   const MtQ10cApi* api = get ? get() : nullptr;
@@ -164,8 +164,8 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
       if (eq != std::string::npos) set(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str());
     }
   }
-  // MATINEE_MPV_LOG=v (or debug) shows more of mpv's log, for bring-up.
-  const char* level = std::getenv("MATINEE_MPV_LOG");
+  // MANATEE_MPV_LOG=v (or debug) shows more of mpv's log, for bring-up.
+  const char* level = std::getenv("MANATEE_MPV_LOG");
   mpv_request_log_messages(m, level && *level ? level : "warn");
   if (mpv_initialize(m) < 0) {
     LOGE("mpv_initialize failed");
