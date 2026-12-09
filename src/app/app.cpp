@@ -39,7 +39,14 @@ int64_t webStreamExpiry(const std::string& url) {
   return media::streamExpiry(url, now);
 }
 
-constexpr float kPxPerDegree = 26.0f;     // UI texel density at the panel
+// Pixels per degree of view: the player's panels keep their size in view
+// whatever the screen's size or distance. The comments panel reads like a
+// page and keeps a coarser density, so it comes out larger.
+constexpr float kPanelPxPerDegree = 32.0f;
+constexpr float kPxPerDegree = 26.0f;
+// The controls' bottom edge goes no further below the screen's middle
+// than this, seen from the eyes.
+constexpr float kControlsLowestDeg = 22.0f;
 constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
 constexpr double kCursorIdle = 1.6;       // cursor and handles fade after this
 constexpr float kClickSlopDeg = 1.5f;     // a press that turns further than this is a drag, not a click
@@ -257,6 +264,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     if (!planeMode_ && next == Placement::Lock) next = followOn_ ? Placement::Follow : Placement::Lock;
     setPlacement(next);
   };
+  a.resetScreen = [this] { resetOrUndoScreen(); };
   a.back = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Back) : handleBrowseKey(NavKey::Back); }); };
   a.menu = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Menu) : handleBrowseKey(NavKey::Menu); }); };
   ui_ = std::make_unique<PlayerUI>(std::move(a));
@@ -508,6 +516,62 @@ void App::recenter(bool fromRuntime) {
   touchActivity();
 }
 
+void App::resetScreen() {
+  resetUndo_.placement = placement_;
+  resetUndo_.anchors = anchors_;
+  resetUndo_.until = time_ + kResetUndoS;
+  ScreenPlacement def;
+  def.curved = placement_.curved;
+  def.face();
+  placement_ = def;
+  anchors_.recenter(head_);
+  ui_->setResetUndo(true);
+  configDirty_ = true;
+  touchActivity();
+  LOGI("screen reset");
+}
+
+void App::undoResetScreen() {
+  if (!resetUndoable()) return;
+  // Where the screen shows now, in the world, before the anchor goes back.
+  Pose before = anchors_.anchor();
+  anchors_.restore(resetUndo_.anchors);
+  Pose after = anchors_.anchor();
+  if (manipPointer_ < 0) {
+    // A pinned anchor is back at once: start the shown screen where it is
+    // now, seen from the restored anchor, so it glides back too.
+    Pose rel = after.inverse() * before;
+    shownPlacement_.center = rel.transform(shownPlacement_.center);
+    shownPlacement_.orientation = (rel.orientation * shownPlacement_.orientation).normalized();
+  }
+  bool curved = placement_.curved;
+  placement_ = resetUndo_.placement;
+  placement_.curved = curved;
+  resetUndo_.until = -1;
+  ui_->setResetUndo(false);
+  configDirty_ = true;
+  touchActivity();
+  LOGI("screen reset undone");
+}
+
+void App::placeScreen(Vec3 center, float rollDeg) {
+  placement_.center = center;
+  placement_.roll = radians(rollDeg);
+  placement_.face();
+  configDirty_ = true;
+  touchActivity();
+}
+
+void App::printScreen() {
+  Vec3 c = geom_.pose.position - head_.position;
+  Vec3 f = head_.forward();
+  float off = degrees(std::acos(clampf(dot(normalize(c), normalize(f)), -1, 1)));
+  std::printf("SCREEN center=%.2f,%.2f,%.2f width=%.2f roll=%.0f curved=%d distance=%.2f off=%.1f undo=%d\n",
+              placement_.center.x, placement_.center.y, placement_.center.z, placement_.width,
+              degrees(placement_.roll), int(placement_.curved), length(c), off, int(resetUndoable()));
+  std::fflush(stdout);
+}
+
 void App::showControls(bool show) {
   if (show) touchActivity();
   if (show == controlsShown_) return;
@@ -569,6 +633,11 @@ void App::setPlacement(Placement p) {
   // Follow and Lock are remembered apart from Pinned, so leaving Pinned
   // returns to the one chosen before.
   if (p != Placement::Pinned) followOn_ = p == Placement::Follow;
+  // The saved anchor was in the other mode: no undo across a mode change.
+  if (resetUndoable()) {
+    resetUndo_.until = -1;
+    ui_->setResetUndo(false);
+  }
   anchors_.setMode(p == Placement::Pinned ? Placement::Pinned : followOn_ ? Placement::Follow : Placement::Lock, head_);
   configDirty_ = true;
   ++prefsVersion_;
@@ -2399,6 +2468,15 @@ void App::update(const InputFrame& in) {
     s.curved = placement_.curved;
   }
   geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
+  // Undo of a reset: offered for a few seconds, gone once the screen is grabbed.
+  if (resetUndo_.until > 0) {
+    if (time_ > resetUndo_.until || manipPointer_ >= 0) {
+      resetUndo_.until = -1;
+      ui_->setResetUndo(false);
+    } else {
+      moving = true;
+    }
+  }
 
   if (inx.userActive && controlsShown_) touchActivity();
   layoutPanels();
@@ -2550,9 +2628,8 @@ void App::update(const InputFrame& in) {
   // Lift subtitles above the controls while they show.
   {
     int pos = subPosUser_;
-    if (controlsShown_ && geom_.height > 0) {
-      float boxH = (ui_->controls.height - PlayerUI::kPreviewHeadroom - 40) * controlsH_->pl.metersPerPx +
-                   geom_.height * 0.03f;
+    if (controlsShown_ && !controlsBelow_ && geom_.height > 0) {
+      float boxH = controlsTop_ + geom_.height * 0.5f;
       int lift = int(std::ceil(boxH / geom_.height * 100.0f)) + 2;
       pos = std::min(pos, 100 - lift);
     }
@@ -3069,7 +3146,7 @@ void App::handleBrowseKey(NavKey k) {
 
 void App::layoutPanels() {
   float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
-  float mpp = dist * std::tan(radians(1.0f)) / kPxPerDegree;
+  float mpp = dist * std::tan(radians(1.0f)) / kPanelPxPerDegree;
   auto curveLift = [&](float halfWidth) {
     if (geom_.flat()) return 0.f;
     float th = std::min(halfWidth / geom_.radius, 1.5f);
@@ -3082,25 +3159,42 @@ void App::layoutPanels() {
     h->pl.height = h->panel->height * mpp;
   };
 
-  // Controls: over the bottom of the picture.
+  // Controls: over the bottom of the picture, or under it when the
+  // picture is too narrow to hold them. On a picture so tall that its
+  // bottom is far below the eyes they stop higher up, and the view menu
+  // hangs under them over the picture.
   PanelPlacement& cpl = controlsH_->pl;
+  float boxW = (ui_->controls.width - 2 * margin) * mpp;
+  float boxH = (PlayerUI::kControlsH - 2 * margin) * mpp;
+  controlsBelow_ = geom_.width < boxW * 1.2f;
+  float overBottom = -geom_.height * 0.5f + geom_.height * 0.03f;
+  float lowest = -dist * std::tan(radians(kControlsLowestDeg));
+  bool raised = !controlsBelow_ && overBottom < lowest;
+  if (raised) overBottom = lowest;
+  float underTop = -geom_.height * 0.5f - 16 * mpp;  // top of what hangs under the screen
+  float underZ = dist * 0.004f;
   {
     size(controlsH_);
-    float y = -geom_.height * 0.5f + cpl.height * 0.5f + geom_.height * 0.03f - margin * mpp * 0.5f;
-    float z = curveLift(cpl.width * 0.5f) + dist * 0.012f;
+    float bottom = controlsBelow_ ? underTop - boxH : overBottom;
+    float y = bottom - margin * mpp + cpl.height * 0.5f;
+    float z = controlsBelow_ ? underZ : curveLift(cpl.width * 0.5f) + dist * 0.012f;
     cpl.pose = geom_.pose * Pose{{0, y, z}, {}};
     cpl.sharedOffset = {-cpl.width * 0.5f, -(y + cpl.height * 0.5f)};
+    if (controlsBelow_ || raised) underTop = bottom - 12 * mpp;
+    if (raised) underZ = z;
   }
   Pose cl = geom_.pose.inverse() * Pose{cpl.pose.position, {}};
   // Top of the visible controls box, screen-local.
   float controlsTop =
       cl.position.y + (ui_->controls.height * 0.5f - margin - PlayerUI::kPreviewHeadroom) * mpp;
-  // Quick bar: just under the screen.
+  controlsTop_ = controlsTop;
+  // Quick bar: just under the screen (and the controls, when they are
+  // under it too).
   {
     PanelPlacement& q = quickH_->pl;
     size(quickH_);
-    float y = -geom_.height * 0.5f - q.height * 0.5f + (margin - 16) * mpp;
-    float z = dist * 0.004f;
+    float y = underTop - q.height * 0.5f + margin * mpp;
+    float z = underZ;
     q.pose = geom_.pose * Pose{{0, y, z}, {}};
     q.sharedOffset = {-q.width * 0.5f, -(y + q.height * 0.5f)};
   }
@@ -3132,7 +3226,7 @@ void App::layoutPanels() {
     size(upNextH_);
     float x = geom_.width * 0.5f - u.width * 0.5f - geom_.width * 0.03f + margin * mpp;
     float low = -geom_.height * 0.5f + geom_.height * 0.06f;
-    float high = controlsTop + 14 * mpp;
+    float high = std::max(low, controlsTop + 14 * mpp);
     float bottom = lerpf(low, high, ui::ease::outCubic(controlsFade_));
     float y = bottom - margin * mpp + u.height * 0.5f;
     float z = curveLift(std::fabs(x) + u.width * 0.5f) + dist * 0.014f;
@@ -3149,7 +3243,8 @@ void App::layoutPanels() {
     PanelPlacement& c = commentsH_->pl;
     Vec2 px{float(comments_->panel.width), float(comments_->panel.height)};
     float overBottom = controlsTop + 16 * mpp;
-    SidePanelFit fit = fitSidePanel(geom_, anchors_.anchor().position, px, mpp, commentsOver_, overBottom);
+    float sideMpp = dist * std::tan(radians(1.0f)) / kPxPerDegree;
+    SidePanelFit fit = fitSidePanel(geom_, anchors_.anchor().position, px, sideMpp, commentsOver_, overBottom);
     if (fit.over != commentsOver_ && comments_->isOpen())
       LOGI("comments: %s the screen (%.0f degrees)", fit.over ? "over" : "beside", fit.besideAngle);
     commentsOver_ = fit.over;
@@ -3163,16 +3258,18 @@ void App::layoutPanels() {
   }
 #endif
 
-  // Hand dock: lower left, under the screen, clear of the quick bar.
+  // Hand dock: lower left, under the screen, clear of the quick bar (and
+  // of the controls when they hang there too).
   float quickHalf = ui_->quickBox() ? ui_->quickBox()->frame.w * 0.5f * mpp : 0;
+  if (controlsBelow_ && controlsH_->shown) quickHalf = std::max(quickHalf, boxW * 0.5f);
   {
     PanelPlacement& d = dockH_->pl;
     size(dockH_);
     float boxHalf = d.width * 0.5f - margin * mpp;
     float x = -geom_.width * 0.5f + boxHalf;
     if (quickH_->shown) x = std::min(x, -quickHalf - 24 * mpp - boxHalf);
-    float y = -geom_.height * 0.5f - d.height * 0.5f + (margin - 16) * mpp;
-    d.pose = geom_.pose * Pose{{x, y, dist * 0.004f + curveLift(std::fabs(x) + boxHalf)}, {}};
+    float y = underTop - d.height * 0.5f + margin * mpp;
+    d.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
     d.sharedOffset = {x - d.width * 0.5f, -(y + d.height * 0.5f)};
   }
   // Tracking badge: lower right, mirrored.
@@ -3182,8 +3279,8 @@ void App::layoutPanels() {
     float boxHalf = b.width * 0.5f - margin * mpp;
     float x = geom_.width * 0.5f - boxHalf;
     if (quickH_->shown) x = std::max(x, quickHalf + 24 * mpp + boxHalf);
-    float y = -geom_.height * 0.5f - b.height * 0.5f + (margin - 16) * mpp;
-    b.pose = geom_.pose * Pose{{x, y, dist * 0.004f + curveLift(std::fabs(x) + boxHalf)}, {}};
+    float y = underTop - b.height * 0.5f + margin * mpp;
+    b.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
     b.sharedOffset = {x - b.width * 0.5f, -(y + b.height * 0.5f)};
   }
 

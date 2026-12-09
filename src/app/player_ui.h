@@ -37,6 +37,7 @@ struct PlayerActions {
   std::function<void()> toggleNight;
   std::function<void()> togglePlane;
   std::function<void()> togglePlacement;  // Follow, Lock, Pinned
+  std::function<void()> resetScreen;      // or undo the last reset, while it offers that
   std::function<void()> back;  // hand dock
   std::function<void()> menu;  // hand dock
 };
@@ -73,14 +74,17 @@ class PlayerUI {
   explicit PlayerUI(PlayerActions actions);
 
   // Transparent room above the controls for scrub previews.
-  static constexpr int kPreviewHeadroom = 200;
-  ui::Panel controls{1280, 244 + kPreviewHeadroom};
-  ui::Panel quickBar{1300, 340};
+  // Panel sizes in pixels; the app shows them at a fixed number of pixels
+  // per degree, so they keep their size in view whatever the screen's.
+  static constexpr int kPreviewHeadroom = 190;
+  static constexpr int kControlsH = 196;  // the controls' texture below the headroom
+  ui::Panel controls{800, kControlsH + kPreviewHeadroom};
+  ui::Panel quickBar{740, 470};
   ui::Panel dock{224, 124};
   ui::Panel badge{150, 150};
   ui::Panel notice{600, 124};
-  ui::Panel picker{880, 720};
-  ui::Panel upNext{780, 260};
+  ui::Panel picker{760, 640};
+  ui::Panel upNext{700, 236};
 
   // The accent changed: colors kept outside the draw calls follow.
   void themeChanged();
@@ -103,6 +107,9 @@ class PlayerUI {
   // The first tile, where focus lands when the quick bar opens.
   ui::Node* quickFirst() const { return env_; }
   ui::Node* planeButton() const { return plane_; }
+  ui::Node* resetButton() const { return reset_; }
+  // The Reset screen tile offers Undo instead.
+  void setResetUndo(bool on);
   ui::Node* environmentButton() const { return env_; }
   ui::Box* pickerBox() const { return pickerBox_; }
   ui::Node* audioButton() const { return audio_; }
@@ -155,6 +162,7 @@ class PlayerUI {
   ui::Tile* night_ = nullptr;
   ui::Tile* plane_ = nullptr;
   ui::Tile* follow_ = nullptr;
+  ui::Tile* reset_ = nullptr;
   ui::Box* dockBox_ = nullptr;
   ui::Button* badgeButton_ = nullptr;
   ui::Box* badgeBox_ = nullptr;

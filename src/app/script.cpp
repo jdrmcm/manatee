@@ -452,6 +452,12 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.toggleCurve();
     } else if (c.op == "recenter") {
       app.recenter();
+    } else if (c.op == "screen-place" && c.args.size() >= 3) {
+      app.placeScreen({f(0), f(1), f(2)}, c.args.size() > 3 ? f(3) : 0);
+    } else if (c.op == "screen-reset") {
+      app.resetOrUndoScreen();
+    } else if (c.op == "screen") {
+      app.printScreen();
     } else if (c.op == "mark") {
       PlaybackStats s = app.video().stats();
       dropMark_ = s.frameDrops;

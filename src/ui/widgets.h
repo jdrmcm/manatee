@@ -177,6 +177,7 @@ class Tile : public Node {
   Tile(Icon icon, std::string title, std::string value = {});
   void setIcon(Icon i) { if (i != icon_) { icon_ = i; invalidate(); } }
   void setValue(const std::string& v);
+  void setTitle(const std::string& t);
   void setOn(bool on) { if (on != on_) { on_ = on; invalidate(); } }
   bool on() const { return on_; }
   bool chevron = false;
@@ -185,7 +186,10 @@ class Tile : public Node {
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
   bool animateSelf(float dt) override;
-  float minWidth = 220;
+  float minWidth = 0;
+  static constexpr float kHeight = 68;
+  static constexpr float kWell = 22;  // the icon well's radius
+  static constexpr float kArtW = 72;  // the picture in place of the well
 
  private:
   Icon icon_;

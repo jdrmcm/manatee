@@ -32,12 +32,12 @@ std::string languageName(const std::string& code) {
 // check and ring.
 class EnvCard : public Node {
  public:
-  static constexpr float kW = 240, kH = 120;
+  static constexpr float kW = 200, kH = 100;
   EnvCard(std::string name, const media::ImageRequest& thumb, bool selected) : selected(selected), name_(std::move(name)) {
     focusable = true;
     slot_.set(thumb);
     width = kW;
-    height = kH + 48;
+    height = kH + 44;
   }
   bool selected;
   bool animateSelf(float dt) override {
@@ -57,13 +57,11 @@ class EnvCard : public Node {
     Rect base{frame.x, frame.y, kW, kH};
     Rect img = liftedRect(base, k, th.liftCard);
     float radius = th.radiusItem * img.w / kW;
-    drawElevation(p, img, radius, k.lift, true);
+    drawCardUnder(p, img, radius, k);
     p.rect(img, radius, Color::hex(0x050608FF));
     if (slot_.req.valid()) slot_.draw(p, img, radius, Color{1, 1, 1, 1});
     else p.rect(img, radius, Color::hex(0x15171CFF), Color::hex(0x030304FF));
-    drawSheen(p, img, radius, k.lift);
-    drawFlash(p, img, radius, k.press);
-    p.stroke(img, radius, 1.5f, Color::hex(0xFFFFFF1A));
+    drawCardOver(p, img, radius, k);
     if (selected) {
       p.stroke(img.inset(-3), radius + 3, 3, th.accent);
       Vec2 bc{img.right() - 20, img.y + 20};
@@ -71,7 +69,7 @@ class EnvCard : public Node {
       drawIcon(p, Icon::Check, bc, 18, th.textOnAccent);
     }
     drawFocusRing(p, selected ? img.inset(-3) : img, radius, k.focus);
-    float baseline = base.bottom() + 16 + text_.ascender + 4 * k.lift;
+    float baseline = base.bottom() + 12 + text_.ascender + 4 * k.lift;
     p.text(text_, {std::round(base.center().x - text_.width * 0.5f), std::round(baseline)},
            selected ? th.text : mix(th.textDim, th.text, k.lift));
   }
@@ -86,10 +84,10 @@ class EnvCard : public Node {
 // An icon in a round well, as on a tile (not pressable).
 class IconWell : public Node {
  public:
-  explicit IconWell(Icon icon) : icon_(icon) { width = height = 56; }
+  explicit IconWell(Icon icon) : icon_(icon) { width = height = 2 * Tile::kWell; }
   void drawSelf(Painter& p) override {
-    p.circle(frame.center(), 28, theme().well);
-    drawIcon(p, icon_, frame.center(), 28, theme().text);
+    p.circle(frame.center(), Tile::kWell, theme().well);
+    drawIcon(p, icon_, frame.center(), 24, theme().text);
   }
 
  private:
@@ -168,12 +166,12 @@ void PlayerUI::buildUpNext() {
   upNextBox_->radius = th.radiusPanel - 8;
   upNextBox_->shadowBlur = 24;
   upNextBox_->axis = Axis::Row;
-  upNextBox_->padding = Insets::all(18);
-  upNextBox_->gap = 24;
+  upNextBox_->padding = Insets::all(16);
+  upNextBox_->gap = 20;
   upNextBox_->align = Align::Center;
   upNextImage_ = upNextBox_->add<Image>();
-  upNextImage_->width = 300;
-  upNextImage_->height = 169;
+  upNextImage_->width = 256;
+  upNextImage_->height = 144;
   upNextImage_->radius = th.radiusItem;
   upNextImage_->placeholder = th.placeholder;
   Node* col = upNextBox_->add<Node>();
@@ -184,9 +182,9 @@ void PlayerUI::buildUpNext() {
   auto* heading = col->add<Label>("Up Next", th.textSmall, FontWeight::SemiBold);
   heading->accentColor = true;
   upNextTitle_ = col->add<Label>("", th.textBody, FontWeight::SemiBold);
-  upNextTitle_->setWrap(380, 1);
+  upNextTitle_->setWrap(340, 1);
   upNextDetail_ = col->add<Label>("", th.textSmall);
-  upNextDetail_->setWrap(380, 2);
+  upNextDetail_->setWrap(340, 2);
   upNextDetail_->color = th.textDim;
   Node* buttons = col->add<Node>();
   buttons->axis = Axis::Row;
@@ -247,36 +245,36 @@ void PlayerUI::buildControls() {
   root.axis = Axis::Column;
   root.justify = Align::End;
   controlsBox_ = root.add<Box>();
-  controlsBox_->height = 244 - 2 * kMargin;
+  controlsBox_->height = kControlsH - 2 * kMargin;
   controlsBox_->frosted = true;
-  controlsBox_->radius = th.radiusPanel;
-  controlsBox_->shadowBlur = 28;
+  controlsBox_->radius = th.radiusPanel - 8;
+  controlsBox_->shadowBlur = 24;
   controlsBox_->axis = Axis::Column;
-  controlsBox_->padding = Insets{32, 4, 32, 16};
+  controlsBox_->padding = Insets{24, 2, 24, 10};
   controlsBox_->align = Align::Stretch;
 
   // The bar, with the time gone and the time left under its ends and the
   // chapter between them.
   scrub_ = controlsBox_->add<ScrubBar>();
-  scrub_->height = 50;
+  scrub_->height = 42;
   scrub_->onSeek = [this](double t, bool final) { if (act_.seek) act_.seek(t, final); };
   Node* times = controlsBox_->add<Node>();
   times->axis = Axis::Row;
   times->align = Align::Center;
-  times->padding = Insets{8, 0, 8, 0};
+  times->padding = Insets{6, 0, 6, 0};
   time_ = times->add<Label>("0:00", th.textSmall, FontWeight::SemiBold);
   time_->color = th.textDim;
-  time_->width = 300;
+  time_->width = 150;
   chapter_ = times->add<Label>("", th.textSmall, FontWeight::Medium);
   chapter_->color = th.textDim;
   chapter_->grow = 1;
   chapter_->textAlign = Align::Center;
-  chapter_->setWrap(560, 1);
+  chapter_->setWrap(380, 1);
   chapter_->visible = false;
   times->add<Node>()->grow = 1;
   remaining_ = times->add<Label>("", th.textSmall, FontWeight::SemiBold);
   remaining_->color = th.textDim;
-  remaining_->width = 300;
+  remaining_->width = 150;
   remaining_->textAlign = Align::End;
 
   Node* row = controlsBox_->add<Node>();
@@ -287,47 +285,54 @@ void PlayerUI::buildControls() {
   // Tracks on the left, the transport in the middle (Play largest), the
   // comments on the right; the side groups have the same width so the
   // transport sits in the middle.
+  constexpr float kSide = 130, kSmall = 56;
   Node* left = row->add<Node>();
   left->axis = Axis::Row;
-  left->width = 300;
+  left->width = kSide;
   left->align = Align::Center;
-  left->gap = th.space2;
+  left->gap = th.space1;
   audio_ = left->add<Button>(Icon::Audio);
   audio_->quiet = true;
+  audio_->width = audio_->height = kSmall;
+  audio_->iconSize = 28;
   subs_ = left->add<Button>(Icon::Subtitles);
   subs_->quiet = true;
+  subs_->width = subs_->height = kSmall;
+  subs_->iconSize = 28;
 
   row->add<Node>()->grow = 1;
   Node* mid = row->add<Node>();
   mid->axis = Axis::Row;
-  mid->gap = th.space5;
+  mid->gap = th.space4;
   mid->align = Align::Center;
   auto* back = skipBack_ = mid->add<Button>(Icon::SkipBack);
   back->quiet = true;
-  back->iconSize = 34;
-  back->width = back->height = 72;
+  back->iconSize = 30;
+  back->width = back->height = 60;
   back->onActivate = [this] { if (act_.skip) act_.skip(-10); };
   play_ = mid->add<Button>(Icon::Pause);
   play_->primary = true;
-  play_->width = play_->height = 88;
-  play_->iconSize = 38;
+  play_->width = play_->height = 74;
+  play_->iconSize = 32;
   play_->onActivate = [this] { if (act_.togglePause) act_.togglePause(); };
   auto* fwd = skipFwd_ = mid->add<Button>(Icon::SkipForward);
   fwd->quiet = true;
-  fwd->iconSize = 34;
-  fwd->width = fwd->height = 72;
+  fwd->iconSize = 30;
+  fwd->width = fwd->height = 60;
   fwd->onActivate = [this] { if (act_.skip) act_.skip(10); };
   row->add<Node>()->grow = 1;
 
   Node* right = row->add<Node>();
   right->axis = Axis::Row;
-  right->width = 300;
+  right->width = kSide;
   right->justify = Align::End;
   right->align = Align::Center;
-  right->gap = th.space2;
+  right->gap = th.space1;
   // YouTube videos only: the comments beside the screen.
   comments_ = right->add<Button>(Icon::Comment);
   comments_->quiet = true;
+  comments_->width = comments_->height = kSmall;
+  comments_->iconSize = 28;
   comments_->visible = false;
   // Down from the bar lands on Play, not the track buttons.
   scrub_->navNext[int(Dir::Down)] = play_;
@@ -337,32 +342,35 @@ void PlayerUI::buildQuickBar() {
   const Theme& th = theme();
   Node& root = quickBar.root;
   root.padding = Insets::all(kMargin);
-  root.justify = Align::Center;
+  root.justify = Align::Start;  // hangs from the top, under the screen
   root.align = Align::Center;
   quickBox_ = root.add<Box>();
   quickBox_->frosted = true;
-  quickBox_->radius = th.radiusPanel;
+  quickBox_->radius = th.radiusPanel - 8;
   quickBox_->shadowBlur = 24;
   quickBox_->axis = Axis::Column;
   quickBox_->align = Align::Start;
-  quickBox_->padding = Insets{20, 14, 20, 20};
+  quickBox_->padding = Insets{14, 6, 14, 14};
   quickBox_->gap = th.space2;
 
+  // Two groups of four tiles, two by two: compact, like a remote.
+  constexpr float kTileW = 320;
   auto caption = [&](const char* text) {
     auto* l = quickBox_->add<Label>(text, th.textSmall, FontWeight::SemiBold);
     l->color = th.textDim;
     l->setRole(TextRole::Caption);
-    l->padding = Insets{10, 4, 0, 0};
+    l->padding = Insets{8, 6, 0, 0};
   };
   auto row = [&] {
     Node* r = quickBox_->add<Node>();
     r->axis = Axis::Row;
-    r->gap = th.space3;
+    r->gap = th.space2 + 2;
     r->align = Align::Center;
     return r;
   };
   auto tile = [&](Node* r, Icon icon, const char* title, std::function<void()> f) {
     auto* t = r->add<Tile>(icon, title, "");
+    t->width = kTileW;
     t->onActivate = std::move(f);
     return t;
   };
@@ -373,45 +381,53 @@ void PlayerUI::buildQuickBar() {
   Node* view = row();
   env_ = tile(view, Icon::Landscape, "Environment", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
   env_->chevron = true;
-  env_->minWidth = 320;
   passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
+  Node* view2 = row();
   // Brightness: a tile that holds its own minus and plus.
-  auto* light = view->add<Box>();
-  light->fill = th.tile;
+  auto* light = view2->add<Box>();
   light->tile = true;
   light->radius = th.radiusCard;
   light->axis = Axis::Row;
   light->align = Align::Center;
-  light->height = 88;
-  light->padding = Insets{16, 0, 12, 0};
+  light->width = kTileW;
+  light->height = Tile::kHeight;
+  light->padding = Insets{12, 0, 10, 0};
   light->gap = th.space2;
   light->add<IconWell>(Icon::Sun);
   Node* words = light->add<Node>();
   words->axis = Axis::Column;
-  words->padding = Insets{8, 0, 4, 0};
-  words->width = 136;
+  words->padding = Insets{4, 0, 0, 0};
+  words->grow = 1;
   words->add<Label>("Brightness", th.textBody, FontWeight::SemiBold);
   level_ = words->add<Label>("100%", th.textSmall, FontWeight::Medium);
   level_->color = th.textDim;
   dimmer_ = light->add<Button>(Icon::Minus);
-  dimmer_->width = dimmer_->height = 56;
-  dimmer_->iconSize = 26;
+  dimmer_->width = dimmer_->height = 48;
+  dimmer_->iconSize = 22;
   dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
   brighter_ = light->add<Button>(Icon::Plus);
-  brighter_->width = brighter_->height = 56;
-  brighter_->iconSize = 26;
+  brighter_->width = brighter_->height = 48;
+  brighter_->iconSize = 22;
   brighter_->onActivate = [this] { if (act_.brightness) act_.brightness(1); };
-  night_ = tile(view, Icon::Moon, "Night", [this] { if (act_.toggleNight) act_.toggleNight(); });
-  night_->minWidth = 190;
+  night_ = tile(view2, Icon::Moon, "Night", [this] { if (act_.toggleNight) act_.toggleNight(); });
 
-  // The screen: curve, placement, plane mode. Size, distance and turn
-  // come from grabbing the screen and its corners.
+  // The screen: curve, placement, plane mode, and back to the default.
+  // Size, distance and turn come from grabbing the screen and its corners.
   caption("Screen");
   Node* screen = row();
   curve_ = tile(screen, Icon::Flat, "Shape", [this] { if (act_.toggleCurve) act_.toggleCurve(); });
   // Follow, Lock or Pinned: one tile that steps through them.
   follow_ = tile(screen, Icon::Follow, "Placement", [this] { if (act_.togglePlacement) act_.togglePlacement(); });
-  plane_ = tile(screen, Icon::Plane, "Plane mode", [this] { if (act_.togglePlane) act_.togglePlane(); });
+  Node* screen2 = row();
+  plane_ = tile(screen2, Icon::Plane, "Plane mode", [this] { if (act_.togglePlane) act_.togglePlane(); });
+  // Last, in the far corner from where focus lands.
+  reset_ = tile(screen2, Icon::Restart, "Reset screen", [this] { if (act_.resetScreen) act_.resetScreen(); });
+  reset_->setValue("Size and place");
+}
+
+void PlayerUI::setResetUndo(bool on) {
+  reset_->setTitle(on ? "Undo reset" : "Reset screen");
+  reset_->setValue(on ? "Put it back" : "Size and place");
 }
 
 void PlayerUI::buildDock() {
@@ -585,31 +601,31 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   pickerBox_->radius = th.radiusPanel - 6;
   pickerBox_->shadowBlur = 32;
   pickerBox_->axis = Axis::Column;
-  pickerBox_->padding = Insets{12, 18, 12, 12};
+  pickerBox_->padding = Insets{10, 14, 10, 10};
   pickerBox_->gap = th.space1;
   pickerBox_->align = Align::Stretch;
-  pickerBox_->width = 540;
+  pickerBox_->width = 480;
 
   if (pickerKind_ == Picker::Environment) {
     // A grid of pictures, three to a row, centered over the view menu.
     root.align = Align::End;
     root.justify = Align::Center;
     pickerBox_->width = -1;
-    pickerBox_->padding = Insets{28, 22, 28, 26};
+    pickerBox_->padding = Insets{22, 18, 22, 22};
     pickerBox_->gap = th.space4;
     auto* header = pickerBox_->add<Label>("Environment", th.textTitle, FontWeight::SemiBold);
     header->padding = Insets{4, 0, 0, 0};
     auto* list = pickerBox_->add<ScrollList>();
     list->align = Align::Start;
-    list->maxHeight = 3 * EnvCard::kH + 3 * 48 + 2 * 22 + 12;
-    list->gap = 22;
+    list->maxHeight = 3 * EnvCard::kH + 3 * 44 + 2 * 18 + 12;
+    list->gap = 18;
     list->padding = Insets{0, 6, 0, 6};  // room for the lift
     Node* line = nullptr;
     for (size_t i = 0; i < envChoices_.size(); ++i) {
       if (i % 3 == 0) {
         line = list->add<Node>();
         line->axis = Axis::Row;
-        line->gap = 22;
+        line->gap = 18;
       }
       auto& e = envChoices_[i];
       auto* item = line->add<EnvCard>(e.name, e.thumb, e.id == envCurrent_);
@@ -626,7 +642,7 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
 
   auto* list = pickerBox_->add<ScrollList>();
   list->align = Align::Stretch;
-  list->maxHeight = audio ? 480 : 330;
+  list->maxHeight = audio ? 420 : 290;
   std::string type = audio ? "audio" : "sub";
   bool anySelected = false;
   for (auto& t : s.tracks)
@@ -659,7 +675,7 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
       r->axis = Axis::Row;
       r->align = Align::Center;
       r->padding = Insets{16, 2, 4, 2};
-      r->height = 72;
+      r->height = 64;
       auto* l = r->add<Label>(name, th.textBody, FontWeight::Medium);
       l->grow = 1;
       return r;

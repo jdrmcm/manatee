@@ -556,3 +556,16 @@ gives the old release for comparison.
    still turning. Tilt the head or look down: the screen stays level.
    Say whether the zone (25 degrees), the wait (0.5 s) and the speed
    (`PinFollow` in `scene/anchor.h`) feel right.
+11. **The player's panels.** Open the controls and the view menu at the
+   default screen, then make the screen small (a corner drag) and huge:
+   the controls and the menu keep their size in view, about a hand's
+   width at arm's length for the menu. Say whether they feel too small
+   or too big, and whether the 20 px captions read without effort. On a
+   small screen the controls hang under it, the menu under them; on a
+   huge one both stay within easy reach of the eyes.
+12. **Reset screen.** Make the screen small, push it far off to one side
+   and turn it, then press Reset screen in the view menu: it glides back
+   in front, level, 2.8 m wide at 2.4 m, flat or curved as it was. The
+   tile reads Undo reset for six seconds; pressing it puts the screen
+   back. Say whether the glide is too quick or too slow and whether the
+   tile is hard to hit by accident.

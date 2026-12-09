@@ -125,6 +125,10 @@ class ScreenAnchor {
   // (home becomes straight ahead). `roomOnly` (the runtime recentered):
   // while pinned, only the room comes round.
   void recenter(const Pose& head, bool roomOnly = false);
+  // Back to an earlier copy of itself (undoing a reset). The room eases
+  // back rather than jumping; a world-placed anchor glides back to where
+  // it was. A pinned one is back at once: the caller hides the step.
+  void restore(const ScreenAnchor& earlier);
 
   // Screen placements are relative to this.
   const Pose& anchor() const { return anchor_; }

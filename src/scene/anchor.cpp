@@ -237,6 +237,18 @@ void ScreenAnchor::setMode(Placement m, const Pose& head) {
   mode_ = m;
 }
 
+void ScreenAnchor::restore(const ScreenAnchor& earlier) {
+  Pose anchor = anchor_, room = room_;
+  *this = earlier;
+  room_ = room;
+  roomEase_ = true;
+  if (mode_ != Placement::Pinned) {
+    anchor_ = anchor;
+    glideT_ = -1;
+    tau_ = 0.12f;
+  }
+}
+
 void ScreenAnchor::recenter(const Pose& head, bool roomOnly) {
   if (!valid_) start(head);
   if (mode_ == Placement::Pinned) {

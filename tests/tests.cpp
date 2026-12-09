@@ -2203,6 +2203,34 @@ static void testPinned() {
     CHECK(a.pinned() && same(a.anchor(), kept) && near(yawDeg(a.room()), 80, 0.01f));
   }
 
+  // Undoing a reset: a recenter, then back to the copy from before it.
+  // Locked, the anchor and room glide back; pinned, the anchor is back at
+  // once and stays pinned.
+  for (Placement m : {Placement::Lock, Placement::Pinned}) {
+    ScreenAnchor a;
+    Pose head = yawHead(0);
+    a.start(head);
+    a.setMode(m, head);
+    for (int i = 0; i < 60; ++i) a.update(head, dt, true);
+    ScreenAnchor saved = a;
+    Pose before = a.anchor(), roomBefore = a.room();
+    head = yawHead(70);
+    a.recenter(head);
+    for (int i = 0; i < 300; ++i) a.update(head, dt, true);
+    CHECK(near(yawDeg(a.anchor()), 70, 0.01f));
+    a.restore(saved);
+    CHECK(a.mode() == m);
+    if (m == Placement::Pinned) {
+      // Back where it was; from there it comes after the head as before.
+      CHECK(a.pinned() && angle(a.anchor().orientation, before.orientation) < 0.01f);
+      continue;
+    }
+    CHECK(near(yawDeg(a.anchor()), 70, 0.01f));  // starts where it is
+    for (int i = 0; i < 300; ++i) a.update(head, dt, true);
+    CHECK(angle(a.anchor().orientation, before.orientation) < 0.01f);
+    CHECK(angle(a.room().orientation, roomBefore.orientation) < 0.05f);
+  }
+
   // Plane mode follow runs only in Follow; Pinned has its own.
   for (Placement m : {Placement::Follow, Placement::Lock, Placement::Pinned}) {
     ScreenAnchor a;

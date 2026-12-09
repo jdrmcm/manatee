@@ -330,7 +330,8 @@ The UI is built to carry the later library browser, not just the player bar.
 - Pointers: `PointerRouter` per pointer gives hover, press, click and
   finger scrolling (see Pointer model).
 - Panel size in the world follows the screen distance so UI keeps the same
-  angular size (26 px per degree).
+  angular size (32 px per degree for the player's panels, 26 for the
+  comments panel).
 
 Back always closes the topmost thing: the picker, then the comments
 panel, then the controls, then the Up Next card; with nothing open it
@@ -485,8 +486,21 @@ and flags the app sets each frame: shown (a layer), focusable (a focus
 scope), interactive (takes pointer hits), modal. `App::layoutPanels` places
 them; the host turns them into layers, focus scopes and hit tests.
 
-The controls panel has 200 px of transparent room above the bar for scrub
-previews; only the box takes hits.
+The controls panel has 190 px of transparent room above the bar for scrub
+previews; only the box takes hits. The panels hang on the screen's
+geometry but keep their angular size; `layoutPanels` puts the controls
+under the screen when the picture is narrower than 1.2 times their
+width, and no lower than 22 degrees below the screen's middle on a tall
+one (ui.md, Player panels).
+
+Reset screen (`App::resetScreen`) sets the placement to the default
+(keeping curved) and recenters the anchor, so the shown placement and the
+anchor ease there together. It keeps a copy of the placement and of the
+`ScreenAnchor` for six seconds; Undo (`undoResetScreen`) puts both back
+(`ScreenAnchor::restore`: the room eases back, a world-placed anchor
+glides back, a pinned one is back at once and the shown placement starts
+where the screen shows, seen from the restored anchor, so it glides
+too).
 
 ### Comments beside the screen
 
@@ -580,7 +594,7 @@ video for the same spot.
 The browser fades to black while a stream opens (a spinner shows), and the
 video replaces it on its first frame. If the stream fails, the page comes
 back. The quick bar (environments, passthrough, brightness, night,
-curve, placement, plane mode) opens with Menu while browsing.
+curve, placement, plane mode, Reset screen) opens with Menu while browsing.
 
 ### Screens
 
@@ -1876,8 +1890,9 @@ remembered (`view.brightness`, `view.night`).
 `XR_KHR_composition_layer_color_scale_bias` could do the same in the
 compositor for free; it is not on the Frame's list, so the pass stays.
 
-Comfort checks against the 26 px per degree rule: UI panels keep that
-density at any screen distance. Browser text sits at 21 to 64 px on a
+Comfort checks against the 26 px per degree rule: UI panels keep at
+least that density at any screen distance (the player's panels 32, so
+their 20 px captions are 0.63 degrees). Browser text sits at 21 to 64 px on a
 1920 px page; at the default screen (2.8 m wide at 2.4 m, about 61
 degrees) that is 31 px per degree, so the smallest text is 0.66 degrees.
 A small near screen (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree

@@ -126,16 +126,34 @@ state the last input left.
 
 ## Player panels
 
+The player's panels keep a fixed size in view, like a remote, whatever
+the screen's size or distance: they are drawn at 32 px per degree
+(`kPanelPxPerDegree` in `app/app.cpp`), so 20 px captions are 0.63
+degrees and 24 px labels 0.75 degrees. The controls are about 23 by 5
+degrees, the view menu about 21 by 12.
+
 The controls over the bottom of the picture hold the bar, the time gone
 and the time left under its ends with the chapter between them, and one
 row: audio and subtitles on the left, back 10 s, Play (largest)
-and forward 10 s in the middle, comments on the right.
+and forward 10 s in the middle, comments on the right. On a picture too
+narrow to hold them (less than 1.2 times their width) they hang under
+the screen instead, with the view menu under them. On a picture so tall
+that its bottom lies more than 22 degrees below its middle they stop at
+22 degrees, and the view menu hangs under them over the picture.
 
-The view menu (the quick bar) under the screen has two captioned rows of
-tiles. View: the environment (its picture and name, opens the picker),
-passthrough, brightness with its own minus and plus, night. Screen:
-shape (flat or curved), placement (Follow, Lock, Pinned in turn) and
-plane mode.
+The view menu (the quick bar) under the screen has two captioned groups
+of four tiles, two by two. View: the environment (its picture and name,
+opens the picker), passthrough, brightness with its own minus and plus,
+night. Screen: shape (flat or curved), placement (Follow, Lock, Pinned
+in turn), plane mode and Reset screen.
+
+Reset screen sits last, in the corner furthest from where focus lands.
+It brings the screen back to the default size and distance (2.8 m wide
+at 2.4 m), centered in front of the head, level and facing it, with no
+roll, keeping its shape and the placement mode. Screen and anchor glide
+there in about half a second. For six seconds after, the tile reads
+Undo reset and puts the screen back where it was; grabbing the screen or
+changing the placement mode ends the offer.
 
 The environment picker is a grid of pictures, three to a row, with the
 name under each and an accent check and ring on the current one.

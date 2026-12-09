@@ -509,6 +509,13 @@ Tile::Tile(Icon icon, std::string title, std::string value)
   focusable = true;
 }
 
+void Tile::setTitle(const std::string& t) {
+  if (t == title_) return;
+  title_ = t;
+  shapedValid_ = false;
+  invalidateLayout();
+}
+
 void Tile::setValue(const std::string& v) {
   if (v == value_) return;
   value_ = v;
@@ -525,9 +532,9 @@ Vec2 Tile::measureContent(FontSystem& fonts) {
   }
   float text = std::max(titleShaped_.width, valueShaped_.width);
   bool art = image_.req.valid();
-  float lead = art ? 112 : 56;
-  float w = 16 + lead + 16 + text + (chevron ? 40 : 22);
-  return {std::ceil(std::max(minWidth, w)), 88};
+  float lead = art ? kArtW : 2 * kWell;
+  float w = 12 + lead + 12 + text + (chevron ? 34 : 16);
+  return {std::ceil(std::max(minWidth, w)), kHeight};
 }
 
 bool Tile::animateSelf(float dt) {
@@ -546,27 +553,26 @@ void Tile::drawSelf(Painter& p) {
   drawTileBack(p, r, radius, k);
 
   Color fg = enabled ? th.text : th.textFaint;
-  float x = r.x + 16 * s;
+  float x = r.x + 12 * s;
   float cy = r.center().y;
   if (image_.req.valid()) {
     // The picture in a rounded frame: what the tile chooses.
-    Rect img{x, cy - 28 * s, 112 * s, 56 * s};
-    p.rect(img, 10 * s, Color::hex(0x050608FF));
-    image_.draw(p, img, 10 * s, Color{1, 1, 1, 1});
-    p.stroke(img, 10 * s, 1.5f, Color::hex(0xFFFFFF1F));
-    x = img.right() + 16 * s;
+    Rect img{x, cy - kArtW * 0.28f * s, kArtW * s, kArtW * 0.56f * s};
+    p.rect(img, 8 * s, Color::hex(0x050608FF));
+    image_.draw(p, img, 8 * s, Color{1, 1, 1, 1});
+    p.stroke(img, 8 * s, 1.5f, Color::hex(0xFFFFFF1F));
+    x = img.right() + 12 * s;
   } else {
     // The icon in a round well: accent when on.
-    Vec2 ic{x + 28 * s, cy};
+    Vec2 ic{x + kWell * s, cy};
     Color well = wellColor(on_, k.lift);
-    p.circle(ic, 28 * s, well);
-    drawIcon(p, icon_, ic, 28 * s, on_ ? th.textOnAccent : fg);
-    x = ic.x + 28 * s + 16 * s;
+    p.circle(ic, kWell * s, well);
+    drawIcon(p, icon_, ic, 24 * s, on_ ? th.textOnAccent : fg);
+    x = ic.x + kWell * s + 12 * s;
   }
-  float mid = cy;
-  p.text(titleShaped_, {std::round(x), std::round(mid - 4 * s)}, fg);
-  p.text(valueShaped_, {std::round(x), std::round(mid + 24 * s)}, on_ ? th.accent : th.textDim);
-  if (chevron) drawChevron(p, {r.right() - 24 * s, cy}, 22 * s, th.textDim);
+  p.text(titleShaped_, {std::round(x), std::round(cy - 3 * s)}, fg);
+  p.text(valueShaped_, {std::round(x), std::round(cy + 21 * s)}, on_ ? th.accent : th.textDim);
+  if (chevron) drawChevron(p, {r.right() - 20 * s, cy}, 20 * s, th.textDim);
 }
 
 // ---------------------------------------------------------------- ListItem
@@ -993,7 +999,7 @@ void ScrubBar::drawSelf(Painter& p) {
     // needs headroom above the bar for it.
     Preview pv;
     if (previewProvider && previewProvider(tt, pv) && pv.texture && pv.width > 0 && pv.height > 0) {
-      float w = 256, h = w * float(pv.height) / float(pv.width);
+      float w = 224, h = w * float(pv.height) / float(pv.width);
       float px = clampf(x - w * 0.5f, frame.x, frame.right() - w);
       Rect img{px, bubble.y - h - 10, w, h};
       p.shadow(img.offset(0, 6), 14, 24, th.shadow);

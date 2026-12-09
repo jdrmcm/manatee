@@ -9,7 +9,8 @@ ninja -C build && ./build/matinee_tests
 They cover screen math (facing, level and roll, a long wobbly drag that
 ends facing the viewer exactly, move, push, resize, the corner handles
 outside the picture, turning in 15 degree steps and back to level,
-curved hit test, recenter, old settings with a saved orientation), the
+curved hit test, recenter, a reset undone with the anchor back, old
+settings with a saved orientation), the
 pinned follow (no motion inside the zone, under tracking noise, a tilted
 head or a lean; no motion on a quick glance or a short stop; a 60 degree
 turn that waits for the head to rest, then arrives with a soft start, no
@@ -229,6 +230,9 @@ Commands, separated by `;` or new lines:
 | `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
 | `seek T`, `pause`, `play` | playback |
 | `curve`, `recenter`, `screen-width M` | screen: curved or flat, back in front, width in meters |
+| `screen-place X Y Z [ROLL]` | put the screen's center there (anchor space, meters) with ROLL degrees |
+| `screen-reset` | the view menu's Reset screen; again within six seconds, Undo |
+| `screen` | print a `SCREEN` line: center, width, roll, curved, distance from the head, degrees off the line of sight, whether Undo is offered |
 | `mark` | start a measurement |
 | `stats` | print a `STATS` line: drops, A/V sync since `mark`, decoder, paused |
 | `env ID` | environment by id (`void`, a folder name such as `lakeside`) |
@@ -534,6 +538,26 @@ only; cards open pages, Play is the only thing that plays):
 Handles under a shaky hand: `pointer hand; jitter 0.6; point 0.81 0.81`
 on a playing file, then shots 0.1 s apart; the hot corner should stay hot
 and still.
+
+## Player panels and Reset screen
+
+The controls and the view menu at a small and a huge screen, then a
+screen put somewhere odd, reset and the reset undone (any file plays;
+`head 0 -22` looks down at the huge screen's controls):
+
+```sh
+./build/matinee --headless --mute --config-dir /tmp/mt --size 1920x1080 media/h264-1080p.mp4 \
+  --script "env lakeside; wait-loaded; pause; point 0.02 0.5; wait 1; shot /tmp/mt/menu.png;
+            screen-width 0.6; wait 1.5; point 0.02 0.3; shot /tmp/mt/menu-small.png;
+            screen-width 9; wait 1.5; head 0 -22; point 0.02 0.3; wait 0.5; shot /tmp/mt/menu-large.png; head 0 0;
+            screen-width 1.2; screen-place 1.4 1.1 -1.6 30; wait 1.5; screen; screen-reset; wait 0.15;
+            shot /tmp/mt/reset-mid.png; wait 1.5; screen; screen-reset; wait 1.5; screen; quit"
+```
+
+The three `SCREEN` lines read the odd place (`off=48`), the default
+(`center=0.00,0.00,-2.40 width=2.80 roll=0 ... off=0.0 undo=1`) and the
+odd place again (`undo=0`). The menu is the same size in all three
+shots; on the small screen the controls hang under it.
 
 ## Tracking faults
 

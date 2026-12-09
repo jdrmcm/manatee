@@ -112,6 +112,18 @@ class App : public browse::BrowserHost {
   // pinned. `fromRuntime`: the runtime moved its origin; a pinned screen
   // stays where it is in view and only the room comes round.
   void recenter(bool fromRuntime = false);
+  // The view menu's Reset screen: the default size and distance, centered
+  // in front of the head, level and facing it, keeping its shape and the
+  // placement mode. It glides there. For a few seconds after, the same
+  // tile undoes it.
+  void resetScreen();
+  void undoResetScreen();
+  void resetOrUndoScreen() { resetUndoable() ? undoResetScreen() : resetScreen(); }
+  // Scripts: the screen's center (anchor space, meters) and roll (degrees).
+  void placeScreen(Vec3 center, float rollDeg);
+  bool resetUndoable() const { return resetUndo_.until > time_; }
+  // Scripts: a SCREEN line with the screen's place and size.
+  void printScreen();
   void saveConfig();
 
   // True while a text field wants typed characters (desktop keyboard).
@@ -523,6 +535,15 @@ class App : public browse::BrowserHost {
 
   ScreenPlacement placement_;
   ScreenPlacement shownPlacement_;  // eases toward placement_
+  bool controlsBelow_ = false;       // the picture is too narrow: the controls hang under it
+  float controlsTop_ = 0;            // top of the controls, screen-local, meters
+  // What Reset screen replaced, while it can still be undone.
+  struct ResetUndo {
+    double until = -1;
+    ScreenPlacement placement;
+    ScreenAnchor anchors;
+  } resetUndo_;
+  static constexpr double kResetUndoS = 6;
   ScreenManipulator manip_;
   int manipPointer_ = -1;
   // Turning: when a press on a ring ended without turning (for the second

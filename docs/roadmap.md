@@ -12,6 +12,9 @@ These exist but have not been proven on real hardware or servers.
   the box set found by its TMDB collection id, chapter pictures, extras,
   people's birth places, and Seerr's ratings, recommendations and person
   answers. Only the fakes have served them.
+- On the Frame: the player's smaller panels (32 px per degree) at a
+  small, the default and a huge screen, and Reset screen with its Undo
+  (steam-frame-deploy.md, Checks 11 and 12).
 - On the Frame: the turn arc's smaller card (a large card used to show
   over the picture near the corners), and rows and pills that grow under
   the ray without losing their sides.
