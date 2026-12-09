@@ -187,6 +187,13 @@ videos.
 - Gaussian splats of real places, if the Frame can draw enough of them in
   stereo. Check licenses of public captures.
 
+## Development
+
+- Work from a Mac: make `tools/build-aarch64.sh` and `tools/deploy-frame.sh`
+  run on macOS with Docker Desktop or OrbStack (native ARM there), and add
+  a Linux container for the unit tests and headless screenshots. The app
+  itself stays Linux only.
+
 ## Maybe
 
 Ideas that may never happen.
