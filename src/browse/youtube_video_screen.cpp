@@ -70,7 +70,7 @@ class YoutubeVideoScreen : public Screen {
     channelRow->gap = 16;
     avatar_ = channelRow->add<Avatar>();
     avatar_->width = avatar_->height = 52;
-    avatar_->placeholder = Color::hex(0x2A2E35FF);
+    avatar_->placeholder = theme().placeholder;
     channelName_ = channelRow->add<Label>("", look::kBody, FontWeight::SemiBold);
     subscribers_ = channelRow->add<Label>("", look::kMeta);
     subscribers_->color = theme().textDim;
@@ -79,7 +79,7 @@ class YoutubeVideoScreen : public Screen {
     overview_ = header_->add<Label>("", look::kBody);
     overview_->setWrap(1100, 4);
     overview_->lineSpacing = 1.42f;
-    overview_->color = Color::hex(0xD2D7DEFF);
+    overview_->color = theme().textCopy;
 
     Node* actions = header_->add<Node>();
     actions->axis = Axis::Row;

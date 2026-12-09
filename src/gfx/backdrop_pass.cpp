@@ -74,7 +74,7 @@ void main() {
   // skies come down most, so white text on it keeps its contrast.
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = max(mix(vec3(l), c, 1.3), 0.0);
-  c *= 0.24 / (l + 0.24);
+  c *= 0.17 / (l + 0.17);
   c = mix(c, vec3(0.06), u_pass);
   if (u_occ == 1) {
     // The screen behind: a dark smoke where the ray meets it.

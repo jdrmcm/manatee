@@ -3185,8 +3185,9 @@ void App::layoutPanels() {
   }
   Pose cl = geom_.pose.inverse() * Pose{cpl.pose.position, {}};
   // Top of the visible controls box, screen-local.
-  float controlsTop =
-      cl.position.y + (ui_->controls.height * 0.5f - margin - PlayerUI::kPreviewHeadroom) * mpp;
+  // From the box as laid out (shorter for a live picture).
+  float boxTop = ui_->controlsBox()->frame.h > 0 ? ui_->controlsBox()->frame.y : margin + PlayerUI::kPreviewHeadroom;
+  float controlsTop = cl.position.y + (ui_->controls.height * 0.5f - boxTop) * mpp;
   controlsTop_ = controlsTop;
   // Quick bar: just under the screen (and the controls, when they are
   // under it too).

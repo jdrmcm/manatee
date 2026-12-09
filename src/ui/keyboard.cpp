@@ -10,15 +10,6 @@ namespace {
 constexpr float kKeyH = 68, kGap = 10;
 constexpr float kKeyRadius = 16;
 
-// Opaque, so they look the same over any page.
-const Color kTray = Color::hex(0x14171CFF);
-const Color kCharKey = Color::hex(0x272B32FF);
-const Color kCharHover = Color::hex(0x3A3F49FF);
-const Color kCharPress = Color::hex(0x474D58FF);
-const Color kActionKey = Color::hex(0x1A1D23FF);
-const Color kActionHover = Color::hex(0x272B33FF);
-const Color kEdge = Color::hex(0xFFFFFF1C);
-const Color kEdgeHover = Color::hex(0xFFFFFF66);  // the ray is on it: easy to see from afar
 }  // namespace
 
 Key::Key(std::string label, Icon icon, float w, float h, KeyRole r) : role(r), label_(std::move(label)), icon_(icon) {
@@ -58,36 +49,34 @@ void Key::drawSelf(Painter& p) {
   float scale = r.w / std::max(1.f, frame.w);
   Vec2 c = r.center();
   float radius = role == KeyRole::Shortcut ? r.h * 0.5f : kKeyRadius * scale;
-  Color fill, edge{0, 0, 0, 0}, fg;
+  // Glass keys on the dark tray: letters a little lighter than the
+  // action keys; under the ray a key glows and its rim lights up, so it
+  // is easy to see from afar. Confirm is the accent.
+  Color fg;
+  drawGlow(p, r, radius, h);
   switch (role) {
     case KeyRole::Char:
-      fill = mix(mix(kCharKey, kCharHover, h), kCharPress, pr);
-      edge = kEdgeHover.withAlpha(h);
+      drawPlatter(p, r, radius, 0.12f + 0.06f * h + 0.08f * pr, 0.45f + 0.6f * h);
       fg = th.text;
       break;
     case KeyRole::Action:
     case KeyRole::Shortcut:
       if (selected) {
         // A toggle that is on: tinted with the accent.
-        fill = mix(th.accentSurface, mix(th.accentSurface, th.accent, 0.15f), h);
-        edge = th.accent.withAlpha(0.75f);
+        p.rect(r, radius, th.accent.withAlpha(0.22f + 0.08f * h));
+        p.stroke(r, radius, 2, th.accent.withAlpha(0.8f));
         fg = th.accent;
       } else {
-        fill = mix(mix(kActionKey, kActionHover, h), kCharHover, pr);
-        edge = mix(kEdge, kEdgeHover, h);
+        drawPlatter(p, r, radius, 0.06f + 0.06f * h + 0.08f * pr, 0.35f + 0.65f * h);
         fg = mix(th.textDim, th.text, std::max(h, pr));
       }
       break;
     case KeyRole::Confirm:
-      fill = mix(mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.18f), h), th.accentPressed, pr);
-      edge = Color::hex(0xFFFFFFFF).withAlpha(0.5f * h);
+      p.rect(r, radius, mix(mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.18f), h), th.accentPressed, pr));
+      drawRim(p, r, radius, 0.4f + 0.5f * h);
       fg = th.textOnAccent;
       break;
   }
-  drawElevation(p, r, radius, h);
-  p.rect(r, radius, fill);
-  if (edge.a > 0.002f) p.stroke(r, radius, 2, edge);
-  drawSheen(p, r, radius, h * 0.7f);
   drawFlash(p, r, radius, pr);
   drawFocusRing(p, r, radius, f);
   if (icon_ != Icon::None && label_.empty()) {
@@ -103,9 +92,8 @@ void Key::drawSelf(Painter& p) {
 }
 
 void Keyboard::drawSelf(Painter& p) {
-  // The keys sit on a tray, a shade lighter than the page.
-  p.rect(frame, kKeyRadius + kTrayPad, kTray);
-  drawRim(p, frame, kKeyRadius + kTrayPad, 0.5f);
+  // The keys sit in a tray sunk into the glass.
+  drawWell(p, frame, kKeyRadius + kTrayPad);
 }
 
 Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit) {
@@ -311,12 +299,14 @@ bool TextField::animateSelf(float dt) {
 
 void TextField::drawSelf(Painter& p) {
   const Theme& th = theme();
-  // The same surface as the keyboard's tray and action keys.
-  p.rect(frame, 18, kActionKey);
-  // Focusable fields (more than one on a page): focus is the solid white
-  // ring, as on buttons; the field the keyboard types into is brighter.
-  Color ring = focused ? th.text : hovered ? Color::hex(0xFFFFFF66) : active ? Color::hex(0xFFFFFF4D) : kEdge;
-  p.stroke(frame, 18, focused ? 3 : 2, ring);
+  // A well like the keyboard's tray. Focusable fields (more than one on a
+  // page): focus is the white ring, as on buttons; the field the keyboard
+  // types into has a lit edge.
+  drawWell(p, frame, 18);
+  if (focused || hovered || active) {
+    Color ring = focused ? th.text : hovered ? Color::hex(0xFFFFFF66) : Color::hex(0xFFFFFF40);
+    p.stroke(frame, 18, focused ? 2.5f : 1.5f, ring);
+  }
   float x = frame.x + 28;
   if (icon != Icon::None) {
     drawIcon(p, icon, {x + 14, frame.center().y}, 30, th.textDim);

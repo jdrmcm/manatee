@@ -59,6 +59,14 @@ Color scrimColor();
 void drawGlass(Painter& p, const Rect& r, float radius, float strength, Color tint);
 // The lit rim of a glass shape: brighter along the top.
 void drawRim(Painter& p, const Rect& r, float radius, float strength);
+// A lighter glass platter on glass: a pale fill (`fill`, alpha at the top)
+// and a lit rim.
+void drawPlatter(Painter& p, const Rect& r, float radius, float fill, float rim);
+// A well sunk into the glass: deep water, darker than the page, with a
+// faint rim (text fields, the keyboard's tray).
+void drawWell(Painter& p, const Rect& r, float radius, float rim = 0.35f);
+// The pale glow round a lifted thing, `k` 0..1.
+void drawGlow(Painter& p, const Rect& r, float radius, float k);
 
 // ---------------------------------------------------------------- controls
 

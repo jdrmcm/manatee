@@ -216,6 +216,9 @@ void PlayerUI::setLive(bool on, const std::string& label) {
   subs_->setVisible(!on);
   chapter_->setVisible(false);
   remaining_->setVisible(!on);
+  // Without the bar the box is shorter: the label and the one button.
+  controlsBox_->height = on ? 128 : kControlsH - 2 * kMargin;
+  controlsBox_->invalidateLayout();
   if (on) {
     time_->setText(label);
     play_->setIcon(Icon::Close);

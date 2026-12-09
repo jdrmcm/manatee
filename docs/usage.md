@@ -31,6 +31,9 @@ The mouse is the controller ray:
 
 Arrow keys navigate, Enter selects, Esc goes back, Space plays or pauses,
 R recenters, M or Tab shows the controls (the quick bar while browsing).
+The view menu under the screen ends with Reset screen, which brings a
+screen made tiny or left somewhere odd back to its default size and
+place; for six seconds after, the same tile undoes it.
 
 ## Logs
 

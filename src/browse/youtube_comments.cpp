@@ -42,14 +42,11 @@ class IconText : public Node {
   Icon icon_;
 };
 
-// A quiet fill, and a ring for keyboard focus, as on a comment.
+// The row highlight of every list, and a ring for keyboard focus.
 void drawRowState(Painter& p, const Node& n, float extra) {
-  const Theme& th = theme();
   Look l = lookOf(n);
-  float k = std::max(l.lift, extra);
-  if (k > 0.001f) p.rect(n.frame, th.radiusItem + 4, th.hover.withAlpha(th.hover.a * k * 1.4f));
-  drawFlash(p, n.frame, th.radiusItem + 4, l.press);
-  drawFocusRing(p, n.frame.inset(4), th.radiusItem, l.focus);
+  l.lift = std::max(l.lift, extra);
+  drawRowHighlight(p, n.frame, theme().radiusItem + 4, l);
 }
 
 // The row at the top of a thread in the panel: back to the comments.

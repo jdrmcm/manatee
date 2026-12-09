@@ -47,7 +47,7 @@ class LinkSeerrScreen : public Screen {
         look::kBody);
     why->setWrap(1000, 2);
     why->textAlign = Align::Center;
-    why->color = Color::hex(0xD2D7DEFF);
+    why->color = theme().textCopy;
 
     // Address (also the API key step: same field, other keyboard).
     formStep_ = root_->add<Node>();
@@ -130,7 +130,7 @@ class LinkSeerrScreen : public Screen {
         look::kBody);
     how->setWrap(900, 3);
     how->textAlign = Align::Center;
-    how->color = Color::hex(0xD2D7DEFF);
+    how->color = theme().textCopy;
     Node* wait = codeStep_->add<Node>();
     wait->axis = Axis::Row;
     wait->gap = 14;

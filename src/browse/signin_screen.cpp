@@ -109,7 +109,7 @@ class SignInScreen : public Screen {
         look::kBody);
     how->setWrap(900, 3);
     how->textAlign = Align::Center;
-    how->color = Color::hex(0xD2D7DEFF);
+    how->color = theme().textCopy;
     Node* wait = codeStep_->add<Node>();
     wait->axis = Axis::Row;
     wait->gap = 14;

@@ -59,7 +59,7 @@ void FactColumn::add(const std::string& label, const std::string& value) {
   if (count_ > 0) l->padding = Insets{0, 10, 0, 0};
   auto* v = Node::add<Label>(value, look::kMeta);
   v->setWrap(width_, 3);
-  v->color = Color::hex(0xD3D8DFFF);
+  v->color = theme().textCopy;
   ++count_;
   setVisible(true);
   invalidateLayout();

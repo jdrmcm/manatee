@@ -127,7 +127,7 @@ class HomeScreen : public Screen {
     heroMeta_ = heroInfo_->add<MetaRow>();
     heroOverview_ = heroInfo_->add<Label>("", look::kBody);
     heroOverview_->setWrap(860, 3);
-    heroOverview_->color = Color::hex(0xD9DDE3FF);
+    heroOverview_->color = theme().textCopy;
     heroOverview_->lineSpacing = 1.4f;
     Node* buttons = heroInfo_->add<Node>();
     buttons->axis = Axis::Row;

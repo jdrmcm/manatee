@@ -66,13 +66,13 @@ class YoutubeChannelScreen : public Screen {
     head->padding = Insets{look::kSide, 96, look::kSide, 0};
     avatar_ = head->add<Avatar>();
     avatar_->width = avatar_->height = 132;
-    avatar_->placeholder = Color::hex(0x2A2E35FF);
+    avatar_->placeholder = theme().placeholder;
     Node* text = head->add<Node>();
     text->axis = Axis::Column;
     text->gap = 8;
     name_ = text->add<Label>("", look::kTitle, FontWeight::SemiBold);
     meta_ = text->add<Label>("", look::kMeta, FontWeight::Medium);
-    meta_->color = Color::hex(0xC4CAD3FF);
+    meta_->color = theme().textDim;
     about_ = text->add<Label>("", look::kBody);
     about_->color = theme().textDim;
     about_->setWrap(1300, 1);

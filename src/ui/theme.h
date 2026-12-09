@@ -74,6 +74,7 @@ struct Theme {
   Color chip = Color::hex(0xFFFFFF24);        // a badge (4K, Dolby Vision)
   Color chipBorder = Color::hex(0xFFFFFF8C);  // the rating's outline
   Color textMeta = Color::hex(0xE3EAEFFF);    // facts on a detail page
+  Color textCopy = Color::hex(0xD3DDE4FF);    // an overview, a biography
   Color textCard = Color::hex(0xE6EDF1FF);    // a card's title at rest
   Color glow = Color::hex(0xA6E8F2FF);        // the light round a lifted item
   // States. Hover (the ray) is the main highlight: a lift and a glow.

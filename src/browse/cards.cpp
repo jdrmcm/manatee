@@ -383,8 +383,10 @@ void Card::drawSelf(Painter& p) {
       p.text(titleShaped_, at(titleShaped_, y), titleCol);
       y += kTitlePx * 1.3f + kSubPx - kTitlePx;
     }
-    p.text(subtitleShaped_, at(subtitleShaped_, y), video && !extra_.empty() ? Color::hex(0xB9C0CAFF) : th.textDim);
-    if (video && !extra_.empty()) p.text(extraShaped_, at(extraShaped_, y + kSubPx * 1.3f), th.textDim);
+    p.text(subtitleShaped_, at(subtitleShaped_, y), th.textDim);
+    // A second line (views and age); up a line when there is no first.
+    if (video && !extra_.empty())
+      p.text(extraShaped_, at(extraShaped_, subtitle_.empty() ? y : y + kSubPx * 1.3f), th.textDim);
   }
 }
 

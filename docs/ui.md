@@ -20,8 +20,14 @@ the values are tokens in `src/ui/theme.h`.
   ring in a glow of the accent. Toggles are switches.
 - **Accent**: only in small places: progress, check marks, a switch that
   is on, the chosen tab's glowing underline and the focus glow.
+- **Wells**: text fields and the keyboard's tray are sunk into the
+  glass, darker than the page, lit along the bottom edge. Keys are
+  lighter glass that glow under the ray; the confirm key is the accent.
+- **Rows** in lists, comments and downloads share one highlight: a glow
+  and a pale platter under the ray.
 - **Type**: group headings and the view menu's captions are small
-  capitals.
+  capitals. Body copy (overviews, biographies) uses a cool light grey
+  token, `textCopy`, like the other text levels.
 - **Artwork** keeps its color: backdrops on detail pages and the home
   hero get a dark scrim from the text side, the top and the bottom, and
   fade into the page only at the very bottom; posters and cards get a
@@ -32,7 +38,9 @@ draws behind them. The glass is faked (`gfx/backdrop_pass.*`): before a
 panel redraws, a small texture (a twelfth of the panel's size) gets the
 panorama looked up in the direction from the eye through each point of
 the panel, from a coarse mip level with 24 taps spread over about 7
-degrees, then darkened so white text keeps its contrast. Where the
+degrees, then darkened, bright parts most, so white text keeps its
+contrast: over the Lakeside sky white text measures 7:1 or better and
+dim text about 4.5:1. Where the
 screen is behind a panel it comes out as dark smoke. The panel draws
 that texture as its background. The app makes it again when the
 environment, the passthrough level, the eye or the panel moves by more

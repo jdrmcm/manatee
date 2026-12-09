@@ -84,10 +84,10 @@ class EntryRow : public Node {
     float f = k.lift;
     Rect r = liftedRect(frame.inset(2), k, th.liftRow);
     float radius = th.radiusCard;
-    // A row of the list on its own surface; the ray lifts and lightens it.
-    drawElevation(p, r, radius, f);
-    p.rect(r, radius, mix(th.group, th.rowHover, f));
-    drawSheen(p, r, radius, f * 0.6f);
+    // A row of the list on its own glass; the ray lifts it and it glows.
+    drawGlow(p, r, radius, f);
+    drawGroupBack(p, r, radius);
+    drawPlatter(p, r, radius, 0.06f * f, 0.7f * f);
     drawFlash(p, r, radius, k.press);
     drawFocusRing(p, r, radius, k.focus);
     Rect img{r.x + 14, r.center().y - kThumb.y * 0.5f, kThumb.x, kThumb.y};
@@ -217,7 +217,7 @@ class DownloadsScreen : public Screen {
       storage->gap = 14;
       bar_ = storage->add<StorageBar>();
       storageText_ = storage->add<Label>("", look::kMeta);
-      storageText_->color = Color::hex(0xC9CED6FF);
+      storageText_->color = theme().textDim;
 
       Node* actions = page_->add<Node>();
       actions->axis = Axis::Row;

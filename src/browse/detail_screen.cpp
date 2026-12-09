@@ -219,17 +219,17 @@ class DetailScreen : public Screen {
     title_->setWrap(kHeroWidth, 2);
     original_ = hero->add<Label>("", look::kRowTitle, FontWeight::Medium);
     original_->setWrap(kHeroWidth, 1);
-    original_->color = Color::hex(0xC4CAD3FF);
+    original_->color = theme().textDim;
     meta_ = hero->add<MetaRow>();
     meta_->dots = true;
     ratings_ = hero->add<MetaRow>();
     tagline_ = hero->add<Label>("", look::kBody, FontWeight::Medium);
     tagline_->setWrap(kHeroWidth, 1);
-    tagline_->color = Color::hex(0xE6E9EEFF);
+    tagline_->color = theme().textMeta;
     overview_ = hero->add<Label>("", look::kBody);
     overview_->setWrap(960, 3);
     overview_->lineSpacing = 1.42f;
-    overview_->color = Color::hex(0xD2D7DEFF);
+    overview_->color = theme().textCopy;
 
     Node* actions = hero->add<Node>();
     actions->axis = Axis::Row;
@@ -273,7 +273,7 @@ class DetailScreen : public Screen {
       if (i == 1) sideHead_[i]->padding = Insets{0, 14, 0, 0};
       sideText_[i] = side_->add<Label>("", look::kMeta);
       sideText_[i]->setWrap(kSideWidth, 2);
-      sideText_[i]->color = Color::hex(0xE1E5EBFF);
+      sideText_[i]->color = theme().textMeta;
     }
 
     // Shows: season tabs, episodes, focused episode synopsis.
@@ -313,7 +313,7 @@ class DetailScreen : public Screen {
     };
     episodeInfo_ = seasonsBox_->add<Label>("", look::kBody);
     episodeInfo_->setWrap(1400, 2);
-    episodeInfo_->color = Color::hex(0xC9CED6FF);
+    episodeInfo_->color = theme().textDim;
     episodeInfo_->lineSpacing = 1.4f;
     episodeInfo_->padding = Insets{look::kSide, 0, 0, 20};
     seasonsBox_->setVisible(false);

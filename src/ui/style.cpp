@@ -22,7 +22,7 @@ const Color kWater = Color::hex(0x0A3352FF);
 constexpr float kWaterPage = 0.6f;
 constexpr float kWaterPanel = 0.58f;
 // How much the frosted world behind is darkened before the water goes in.
-constexpr float kShade = 0.35f;
+constexpr float kShade = 0.42f;
 constexpr float kGrain = 0.014f;
 constexpr float kPageRadius = 44;
 // Light from the surface, faint at the top of the glass.
@@ -31,12 +31,6 @@ const Color kLight = Color::hex(0x7FD4E6FF);
 const Color kScrim = Color::hex(0x01070DFF);
 // Small capitals over groups and the view menu's rows.
 const Color kCapitals = Color::hex(0x9CC9D4FF);
-
-// A light glass platter on top of glass: a pale fill and a lit rim.
-void glassPlatter(Painter& p, const Rect& r, float radius, float fill, float rim) {
-  if (fill > 0.002f) p.rect(r, radius, white(fill * 1.25f), white(fill * 0.8f));
-  drawRim(p, r, radius, rim);
-}
 
 // Light outside a shape only, fading over `spread` pixels: glass is clear,
 // so a shadow under it would tint it from inside.
@@ -50,12 +44,6 @@ void halo(Painter& p, const Rect& r, float radius, float spread, Color c) {
   }
 }
 
-// The light round a lifted thing: a pale glow outside it, no brighter
-// fill.
-void glow(Painter& p, const Rect& r, float radius, float k) {
-  if (k < 0.003f) return;
-  halo(p, r, radius, 22, theme().glow.withAlpha(0.22f * k));
-}
 
 // The backdrop's texture coordinates for `r` on the panel being drawn.
 bool backdropUv(const Painter& p, const Rect& r, Rect& uv) {
@@ -133,6 +121,23 @@ void drawRim(Painter& p, const Rect& r, float radius, float strength) {
   p.stroke(r, radius, 1.5f, white(0.50f * strength), white(0.07f * strength));
 }
 
+void drawPlatter(Painter& p, const Rect& r, float radius, float fill, float rim) {
+  if (fill > 0.002f) p.rect(r, radius, white(fill * 1.25f), white(fill * 0.8f));
+  drawRim(p, r, radius, rim);
+}
+
+void drawWell(Painter& p, const Rect& r, float radius, float rim) {
+  p.rect(r, radius, kScrim.withAlpha(0.62f), kScrim.withAlpha(0.5f));
+  // Lit from above: the rim is brighter along the bottom edge of a well.
+  if (rim > 0.003f) p.stroke(r, radius, 1.5f, white(0.06f * rim / 0.35f), white(0.22f * rim / 0.35f));
+}
+
+void drawGlow(Painter& p, const Rect& r, float radius, float k) {
+  if (k < 0.003f) return;
+  // A pale glow outside it, no brighter fill.
+  halo(p, r, radius, 22, theme().glow.withAlpha(0.22f * k));
+}
+
 void drawPanel(Painter& p, const Rect& r, float radius, float shadowBlur, bool popup) {
   if (shadowBlur > 0) p.shadow(r.offset(0, shadowBlur * 0.45f), radius, shadowBlur * 1.5f, black(0.45f));
   drawGlass(p, r, radius, 1, kWater.withAlpha(popup ? kWaterPanel - 0.06f : kWaterPanel));
@@ -142,7 +147,7 @@ void drawPanel(Painter& p, const Rect& r, float radius, float shadowBlur, bool p
 void drawPage(Painter& p, const Rect& page) {
   drawGlass(p, page, kPageRadius, 1, kWater.withAlpha(kWaterPage));
   // Light from the surface far above, under everything on the page.
-  p.shadow({page.x + page.w * 0.3f, page.y - 460, page.w * 0.6f, 560}, 280, 460, kLight.withAlpha(0.06f));
+  p.shadow({page.x + page.w * 0.3f, page.y - 460, page.w * 0.6f, 560}, 280, 460, kLight.withAlpha(0.035f));
 }
 
 void drawPageOver(Painter& p, const Rect& page) {
@@ -190,7 +195,7 @@ void drawElevation(Painter& p, const Rect& r, float radius, float lift, bool res
   float a = rest ? lerpf(th.restShadow.alpha, th.liftShadow.alpha, lift) : th.liftShadow.alpha * lift;
   float blur = rest ? lerpf(th.restShadow.blur, th.liftShadow.blur, lift) : th.liftShadow.blur;
   float dy = rest ? lerpf(th.restShadow.offsetY, th.liftShadow.offsetY, lift) : th.liftShadow.offsetY * lift;
-  glow(p, r, radius, lift);
+  drawGlow(p, r, radius, lift);
   if (a < 0.003f) return;
   p.shadow(r.offset(0, dy), radius, blur, Color{0, 0, 0, a});
 }
@@ -228,15 +233,15 @@ Color drawControl(Painter& p, const Rect& r, float radius, const Look& k, Contro
   Color fg = enabled ? th.text : th.textFaint;
   float lift = k.lift;
   // Neutral glass, Play included; hover and focus glow round it.
-  if (kind != ControlKind::Tab) glow(p, r, radius, lift);
+  if (kind != ControlKind::Tab) drawGlow(p, r, radius, lift);
   if (kind == ControlKind::Primary || kind == ControlKind::Secondary || kind == ControlKind::Chosen)
     p.shadow(r.offset(0, 5 + 4 * lift), radius, 16 + 8 * lift, black(0.24f + 0.08f * lift));
   switch (kind) {
     case ControlKind::Primary:
-      glassPlatter(p, r, radius, 0.19f + 0.04f * lift, 1.1f + 0.3f * lift);
+      drawPlatter(p, r, radius, 0.19f + 0.04f * lift, 1.1f + 0.3f * lift);
       break;
     case ControlKind::Chosen:
-      glassPlatter(p, r, radius, 0.22f + 0.04f * lift, 1.f);
+      drawPlatter(p, r, radius, 0.22f + 0.04f * lift, 1.f);
       break;
     case ControlKind::Tab: {
       fg = mix(selected ? th.text : th.textDim, th.text, lift);
@@ -250,10 +255,10 @@ Color drawControl(Painter& p, const Rect& r, float radius, const Look& k, Contro
       break;
     }
     case ControlKind::Quiet:
-      glassPlatter(p, r, radius, 0.08f * lift, 0.9f * lift);
+      drawPlatter(p, r, radius, 0.08f * lift, 0.9f * lift);
       break;
     case ControlKind::Secondary:
-      glassPlatter(p, r, radius, 0.08f + 0.03f * lift, 0.55f + 0.5f * lift);
+      drawPlatter(p, r, radius, 0.08f + 0.03f * lift, 0.55f + 0.5f * lift);
       break;
   }
   drawFlash(p, r, radius, k.press);
@@ -262,8 +267,8 @@ Color drawControl(Painter& p, const Rect& r, float radius, const Look& k, Contro
 }
 
 void drawTileBack(Painter& p, const Rect& r, float radius, const Look& k) {
-  glow(p, r, radius, k.lift);
-  glassPlatter(p, r, radius, 0.06f + 0.03f * k.lift, 0.45f + 0.5f * k.lift);
+  drawGlow(p, r, radius, k.lift);
+  drawPlatter(p, r, radius, 0.06f + 0.03f * k.lift, 0.45f + 0.5f * k.lift);
   drawFlash(p, r, radius, k.press);
   drawFocusRing(p, r, radius, k.focus);
 }
@@ -275,8 +280,8 @@ Color wellColor(bool on, float lift) {
 
 void drawRowHighlight(Painter& p, const Rect& r, float radius, const Look& k) {
   if (k.lift > 0.002f) {
-    glow(p, r, radius, k.lift * 0.7f);
-    glassPlatter(p, r, radius, 0.07f * k.lift, 0.8f * k.lift);
+    drawGlow(p, r, radius, k.lift * 0.7f);
+    drawPlatter(p, r, radius, 0.07f * k.lift, 0.8f * k.lift);
   }
   drawFlash(p, r, radius, k.press);
   drawFocusRing(p, r, radius, k.focus);

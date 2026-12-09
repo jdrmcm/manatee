@@ -184,7 +184,7 @@ void QrView::setText(const std::string& s) {
 
 void QrView::drawSelf(Painter& p) {
   if (code_.size == 0) {
-    p.rect(frame, 18, Color::hex(0x1A1D22FF));
+    p.rect(frame, 18, theme().placeholder);
     return;
   }
   p.rect(frame, 18, Color::hex(0xFFFFFFFF));

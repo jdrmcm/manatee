@@ -569,3 +569,7 @@ gives the old release for comparison.
    tile reads Undo reset for six seconds; pressing it puts the screen
    back. Say whether the glide is too quick or too slow and whether the
    tile is hard to hit by accident.
+13. **The glass over bright skies.** With Lakeside and Beach, read the
+   dim lines on Settings and a detail page, and the keyboard on Search:
+   say whether anything looks washed out, milky or too dark, and whether
+   the glow under the ray shows clearly on keys, rows and cards.

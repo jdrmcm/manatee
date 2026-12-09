@@ -59,12 +59,12 @@ class PersonScreen : public Screen {
     facts_ = text->add<MetaRow>();
     facts_->dots = true;
     born_ = text->add<Label>("", look::kMeta);
-    born_->color = Color::hex(0xD3D8DFFF);
+    born_->color = theme().textCopy;
     born_->setWrap(kTextW, 2);
     bio_ = text->add<Label>("", look::kBody);
     bio_->setWrap(kTextW, 7);
     bio_->lineSpacing = 1.42f;
-    bio_->color = Color::hex(0xD2D7DEFF);
+    bio_->color = theme().textCopy;
     bio_->padding = Insets{0, 8, 0, 0};
     links_ = text->add<Node>();
     links_->axis = Axis::Row;

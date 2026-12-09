@@ -36,7 +36,7 @@ class YoutubeFeedScreen : public Screen {
                               FontWeight::SemiBold);
     title_->setWrap(1700, 1);
     meta_ = head->add<Label>("", look::kMeta, FontWeight::Medium);
-    meta_->color = Color::hex(0xC4CAD3FF);
+    meta_->color = theme().textDim;
     meta_->setVisible(false);
     if (isPlaylist()) showMeta(playlist_);
 
@@ -93,6 +93,9 @@ class YoutubeFeedScreen : public Screen {
   void showStatus(const std::string& s) {
     status_->setText(s);
     status_->setVisible(!s.empty());
+    // With nothing to show the grid steps aside, so the line sits under
+    // the title rather than at the foot of the page.
+    grid_->setVisible(!items_.empty());
   }
 
   void apply(std::vector<media::Item> items, const std::string& more) {
