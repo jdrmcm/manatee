@@ -292,7 +292,7 @@ Rect liftedRect(const Rect& f, const Look& k, float scale) {
 }
 
 // drawElevation, drawSheen, drawFlash, drawFocusRing and drawSurface are
-// in ui/style.cpp: each style draws them its own way.
+// in ui/style.cpp.
 
 void drawChevron(Painter& p, Vec2 c, float size, Color col) {
   float u = size / 24.0f;
@@ -307,7 +307,7 @@ void Box::drawSelf(Painter& p) {
     drawSurface(p, frame, radius, shadowBlur, popup);
     return;
   }
-  if (tile && style() != StyleId::Current) {
+  if (tile) {
     drawTileBack(p, frame, radius, Look{});
     return;
   }
@@ -485,47 +485,15 @@ void Button::drawSelf(Painter& p) {
   Vec2 c = r.center();
   float radius = r.h * 0.5f;
 
-  Color fg;
-  Color disc{0, 0, 0, 0}, onDisc{0, 0, 0, 0};
-  if (style() != StyleId::Current) {
-    if (style_ == Style::Pill) radius = controlRadius(r.h, false);
-    ControlKind kind = selected_ ? ControlKind::Chosen : primary ? ControlKind::Primary
-                     : quiet ? ControlKind::Quiet : ControlKind::Secondary;
-    ControlPaint cp = drawControl(p, r, radius, k, kind, selected_, enabled);
-    fg = cp.fg;
-    disc = cp.iconDisc;
-    onDisc = cp.iconOnDisc;
-  } else {
-    Color fill;
-    if (selected_) {
-      fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
-      fg = th.textOnAccent;
-    } else if (primary) {
-      fill = mix(th.primary, th.primaryHover, k.lift);
-      fg = th.textOnPrimary;
-    } else {
-      Color rest = quiet ? th.control.withAlpha(0) : th.control;
-      fill = mix(rest, th.controlHover, k.lift);
-      fg = enabled ? th.text : th.textFaint;
-    }
-    drawElevation(p, r, radius, k.lift, primary || selected_);
-    if (fill.a > 0.002f) p.rect(r, radius, fill);
-    drawSheen(p, r, radius, k.lift * (quiet && !selected_ ? 0.5f : 1.f));
-    drawFlash(p, r, radius, k.press);
-    drawFocusRing(p, r, radius, k.focus);
-  }
+  ControlKind kind = selected_ ? ControlKind::Chosen : primary ? ControlKind::Primary
+                   : quiet ? ControlKind::Quiet : ControlKind::Secondary;
+  Color fg = drawControl(p, r, radius, k, kind, selected_, enabled);
 
   if (style_ == Style::Round) {
-    if (disc.a > 0) {
-      p.circle(c, r.h * 0.5f - 2 * scale, disc);
-      fg = onDisc;
-    }
     drawIcon(p, icon_, c, iconSize * scale, fg);
   } else {
     float x = r.x + th.space5 * scale;
-    if (disc.a > 0) p.circle({x + iconSize * 0.5f * scale, c.y}, iconSize * 0.78f * scale, disc);
-    drawIcon(p, icon_, {x + iconSize * 0.5f * scale, c.y}, iconSize * scale * (disc.a > 0 ? 0.8f : 1.f),
-             disc.a > 0 ? onDisc : fg);
+    drawIcon(p, icon_, {x + iconSize * 0.5f * scale, c.y}, iconSize * scale, fg);
     if (!label_.empty()) {
       float bx = x + (iconSize + th.space3) * scale;
       float baseline = c.y + (shaped_.ascender + shaped_.descender) * 0.5f;
@@ -623,16 +591,7 @@ void ListItem::drawSelf(Painter& p) {
   const Theme& th = theme();
   Look k = lookOf(*this);
   Rect r = liftedRect(frame.inset(2), k, th.liftRow);
-  if (style() != StyleId::Current) {
-    drawRowHighlight(p, r, th.radiusItem, k);
-  } else {
-    if (k.lift > 0.002f) {
-      drawElevation(p, r, th.radiusItem, k.lift * 0.6f);
-      p.rect(r, th.radiusItem, th.controlHover.withAlpha(th.controlHover.a * k.lift));
-    }
-    drawFlash(p, r, th.radiusItem, k.press);
-    drawFocusRing(p, r.inset(4), th.radiusItem - 2, k.focus);
-  }
+  drawRowHighlight(p, r, th.radiusItem, k);
   Color fg = th.text;
   if (selected) drawIcon(p, Icon::Check, {r.x + 30, r.center().y}, 24, th.accent);
   float x = r.x + 60;
@@ -743,7 +702,7 @@ void Row::drawSelf(Painter& p) {
     right -= 36;
   }
   Color valueCol = kind_ == Kind::Toggle ? (on_ ? th.accent : th.textDim) : valueAccent ? th.accent : th.textDim;
-  if (kind_ == Kind::Toggle && switchToggles()) {
+  if (kind_ == Kind::Toggle) {
     right -= drawSwitch(p, {right, top}, on_, k.lift) + 24;
   } else if (!value_.empty()) {
     float base = top + (valueS_.ascender + valueS_.descender) * 0.5f;

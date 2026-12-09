@@ -411,43 +411,12 @@ void ActionButton::drawButton(Painter& p) {
   Rect r = liftedRect(frame, k, tab ? 1.03f : th.liftButton);
   float scale = r.h / std::max(1.f, frame.h);
   Vec2 c = r.center();
-  bool round = label_.empty();
-  float radius = controlRadius(r.h, round);
+  float radius = r.h * 0.5f;
   bool primary = kind_ == Kind::Primary;
   bool chosen = selected_ && kind_ == Kind::Choice;
-  Color disc{0, 0, 0, 0}, onDisc{0, 0, 0, 0};
-
-  // Primary: light with dark text. The rest: a quiet frosted fill that
-  // brightens under the ray. Tabs are bare until chosen or pointed at.
-  Color fill, fg;
-  if (style() != StyleId::Current) {
-    ControlKind kind = primary ? ControlKind::Primary : chosen ? ControlKind::Chosen
-                     : tab ? ControlKind::Tab : ControlKind::Secondary;
-    ControlPaint cp = drawControl(p, r, radius, k, kind, selected_, true);
-    fg = cp.fg;
-    disc = cp.iconDisc;
-    onDisc = cp.iconOnDisc;
-  } else if (primary) {
-    fill = mix(th.primary, th.primaryHover, k.lift);
-    fg = th.textOnPrimary;
-  } else if (chosen) {
-    fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
-    fg = th.textOnAccent;
-  } else if (tab) {
-    Color rest = selected_ ? th.controlHover : th.control.withAlpha(0);
-    fill = mix(rest, selected_ ? Color::hex(0xFFFFFF47) : th.control, k.lift);
-    fg = mix(selected_ ? th.text : th.textDim, th.text, k.lift);
-  } else {
-    fill = mix(th.control, th.controlHover, k.lift);
-    fg = th.text;
-  }
-  if (style() == StyleId::Current) {
-    if (!tab) drawElevation(p, r, radius, k.lift, primary);
-    if (fill.a > 0.002f) p.rect(r, radius, fill);
-    if (!tab) drawSheen(p, r, radius, k.lift);
-    drawFlash(p, r, radius, k.press);
-    drawFocusRing(p, r, radius, k.focus);
-  }
+  ControlKind kind = primary ? ControlKind::Primary : chosen ? ControlKind::Chosen
+                   : tab ? ControlKind::Tab : ControlKind::Secondary;
+  Color fg = drawControl(p, r, radius, k, kind, selected_, true);
 
   bool hasText = !label_.empty();
   float iconW = icon_ != Icon::None ? 32 * scale : 0;
@@ -462,13 +431,7 @@ void ActionButton::drawButton(Painter& p) {
     if (kk > 0.004f) p.arc(ic, rr, 3.4f * scale, -kPi * 0.5f + kk * kPi, std::max(kk * kPi, 0.12f), primary ? fg : th.accent);
     drawIcon(p, icon_, ic, 20 * scale, fg);
   } else if (icon_ != Icon::None) {
-    if (disc.a > 0) {
-      // The main action's icon in a disc of the accent.
-      p.circle({x + iconW * 0.5f, c.y}, 22 * scale, disc);
-      drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 22 * scale, onDisc);
-    } else {
-      drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 28 * scale, fg);
-    }
+    drawIcon(p, icon_, {x + iconW * 0.5f, c.y}, 28 * scale, fg);
   }
   if (hasText) {
     float tx = x + (iconW > 0 ? iconW + 14 * scale : 0);

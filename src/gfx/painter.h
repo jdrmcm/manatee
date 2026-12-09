@@ -72,9 +72,6 @@ class Painter {
   void image(GLuint tex, const Rect& r, const Color corners[4], float radius, Rect uv, float grain = 0);
   // Clears everything outside the rounded rect `r` to transparent.
   void keepInside(const Rect& r, float radius);
-  // A soft shadow under all text drawn from here on (alpha 0: none).
-  void setTextShadow(Color c) { textShadow_ = c; }
-  Color textShadow() const { return textShadow_; }
 
   void pushClip(const Rect& r);
   void popClip();
@@ -112,7 +109,6 @@ class Painter {
   std::vector<Rect> clips_;
   std::vector<float> opacity_{1.0f};
   std::vector<Vec2> offsets_{Vec2{0, 0}};
-  Color textShadow_{0, 0, 0, 0};
 };
 
 }  // namespace mt

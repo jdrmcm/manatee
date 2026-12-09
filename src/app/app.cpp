@@ -173,7 +173,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   rayTilt_.set(config_.getBool("ray.tilt", false));
   rayTilt_.snap();
   pinnedAtStart_ = config_.getBool("screen.pinned", false);
-  ui::setAccent(config_.getString("ui.accent", ui::defaultAccentFor(ui::style())));
+  ui::setAccent(config_.getString("ui.accent", ui::kDefaultAccent));
   stab_.setPlaneMode(planeMode_);
   {
     // Before environments were folders, view.env was void, cinema or
@@ -187,7 +187,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
   if (!tintPass_.init()) return false;
-  if (ui::usesBackdrop() && !backdropPass_.init()) return false;
+  if (!backdropPass_.init()) return false;
   mainQueue_.setWake(wake);
 
   VideoOptions vo = opts.video;
@@ -3268,20 +3268,15 @@ bool App::renderSurfaces() {
     screenSurface_->end();
     drawn = true;
   }
-  bool glass = ui::usesBackdrop();
-  if (glass) {
-    // Make the blurred world behind again where it changed.
-    if (mode_ != Mode::Play && browserSurface_)
-      checkBackdrop(browserSurface_.get(), geom_.pose, browser_->panel.root.dirty);
-    for (auto& h : panels_.all())
-      if (h->shown && h->surface) checkBackdrop(h.get(), h->pl.pose, h->panel->root.dirty);
-  }
+  // Make the blurred world behind again where it changed.
+  if (mode_ != Mode::Play && browserSurface_)
+    checkBackdrop(browserSurface_.get(), geom_.pose, browser_->panel.root.dirty);
+  for (auto& h : panels_.all())
+    if (h->shown && h->surface) checkBackdrop(h.get(), h->pl.pose, h->panel->root.dirty);
   if (mode_ != Mode::Play && browserSurface_ && browser_->panel.root.dirty) {
-    if (glass) {
-      Pose pose = geom_.flat() ? geom_.pose : geom_.pose * Pose{{0, 0, geom_.radius}, {}};
-      setBackdropFor(browserSurface_.get(), browserSurface_->width, browserSurface_->height,
-                     behindFor(pose, geom_.width, geom_.height, geom_.flat() ? 0 : geom_.radius, false));
-    }
+    Pose pose = geom_.flat() ? geom_.pose : geom_.pose * Pose{{0, 0, geom_.radius}, {}};
+    setBackdropFor(browserSurface_.get(), browserSurface_->width, browserSurface_->height,
+                   behindFor(pose, geom_.width, geom_.height, geom_.flat() ? 0 : geom_.radius, false));
     const RenderTarget& t = browserSurface_->begin();
     t.bind();
     gl::enableSrgbWrite(true);
@@ -3292,12 +3287,10 @@ bool App::renderSurfaces() {
     drawn = true;
   }
   Vec3 tn = tint();
-  std::function<void(HostedPanel&)> before;
-  if (glass)
-    before = [&](HostedPanel& h) {
-      setBackdropFor(&h, h.panel->width, h.panel->height,
-                     behindFor(h.pl.pose, h.pl.width, h.pl.height, 0, mode_ == Mode::Play));
-    };
+  auto before = [&](HostedPanel& h) {
+    setBackdropFor(&h, h.panel->width, h.panel->height,
+                   behindFor(h.pl.pose, h.pl.width, h.pl.height, 0, mode_ == Mode::Play));
+  };
   drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); }, before);
   ui::setBackdrop({});
   return drawn;
@@ -3375,7 +3368,7 @@ void App::buildScene() {
     l.width = geom_.width;
     l.height = geom_.height;
     // Pages that show the world behind them blend; video never does.
-    l.blend = mode_ != Mode::Play && ui::pageSeeThrough();
+    l.blend = mode_ != Mode::Play;
     if (geom_.flat()) {
       l.shape = Layer::Shape::Quad;
       l.pose = geom_.pose;

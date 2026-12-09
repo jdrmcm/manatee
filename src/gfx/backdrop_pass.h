@@ -1,5 +1,5 @@
-// What lies behind a panel, blurred: the glass styles draw it as the
-// panel's own background (ui/style.h, Backdrop).
+// What lies behind a panel, blurred: the UI draws it as the glass behind
+// each panel (ui/style.h, Backdrop).
 //
 // Panels are compositor layers of their own, so nothing can blur what the
 // compositor puts behind them. Instead this looks the panorama up in the

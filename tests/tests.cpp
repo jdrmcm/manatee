@@ -2312,7 +2312,8 @@ static void testEnvironments() {
 // Every accent carries readable text and has its own shades.
 static void testAccents() {
   CHECK(ui::accentOptions().size() >= 8 && ui::accentOptions().size() <= 10);
-  CHECK(std::string(ui::accentOptions().front().id) == ui::kDefaultAccent);
+  CHECK(std::any_of(ui::accentOptions().begin(), ui::accentOptions().end(),
+                    [](const ui::AccentOption& o) { return std::string(o.id) == ui::kDefaultAccent; }));
   Color bg = Color::hex(0x0D0F13FF);
   for (auto& o : ui::accentOptions()) {
     ui::Theme t;
@@ -2332,27 +2333,18 @@ static void testAccents() {
   CHECK(ui::accentId() == ui::kDefaultAccent);
 }
 
-// Each style parses by name, keeps body text readable on its own page and
-// panels, and leaves the current look as it was when set back.
+// Body text stays readable on the page and panels, and headings keep
+// their size or grow.
 static void testStyles() {
-  ui::StyleId s;
-  CHECK(!ui::parseStyle("plaid", s));
-  for (ui::StyleId id : {ui::StyleId::Glass, ui::StyleId::Ocean, ui::StyleId::Floating, ui::StyleId::Tide,
-                          ui::StyleId::Current}) {
-    CHECK(ui::parseStyle(ui::styleName(id), s) && s == id);
-    ui::setStyle(id);
-    const ui::Theme& t = ui::theme();
-    Color page = t.page, panel = t.panel;
-    page.a = panel.a = 1;
-    CHECK(ui::contrast(t.text, page) >= 7);
-    CHECK(ui::contrast(t.text, panel) >= 7);
-    CHECK(ui::contrast(t.textDim, panel) >= 4.5f);
-    CHECK(ui::typeFor(ui::TextRole::Section, ui::type::kSection, FontWeight::SemiBold, t.text).px >= ui::type::kPageSmall);
-  }
-  CHECK(ui::style() == ui::StyleId::Current);
-  CHECK(!ui::pageSeeThrough());
-  CHECK(near(ui::theme().page.r, Color::hex(0x0B0C10FF).r));
-  CHECK(ui::typeFor(ui::TextRole::Title, 52, FontWeight::SemiBold, ui::theme().text).px == 52);
+  const ui::Theme& th = ui::theme();
+  Color page = th.page, panel = th.panel;
+  page.a = panel.a = 1;
+  CHECK(ui::contrast(th.text, page) >= 7);
+  CHECK(ui::contrast(th.text, panel) >= 7);
+  CHECK(ui::contrast(th.textDim, panel) >= 4.5f);
+  CHECK(ui::typeFor(ui::TextRole::Section, ui::type::kSection, FontWeight::SemiBold, th.text).px >= ui::type::kPageSmall);
+  CHECK(ui::typeFor(ui::TextRole::Title, 52, FontWeight::SemiBold, th.text).px >= 52);
+  CHECK(ui::typeFor(ui::TextRole::GroupHeading, 24, FontWeight::SemiBold, th.text).px >= ui::type::kPageSmall);
   ShapedText t;
   t.glyphs = {{1, 0, 0, 0}, {2, 10, 0, 1}, {3, 20, 0, 2}};
   t.width = 30;

@@ -434,7 +434,7 @@ class App : public browse::BrowserHost {
   bool handsSeen_ = false;
   double handsLastSeen_ = -100;
   TintPass tintPass_;
-  // Glass styles: the blurred world behind each panel (ui/style.h), and
+  // The blurred world behind each panel (ui/style.h), and
   // what it was made from, to make it again when that changes.
   struct BackdropKey {
     unsigned panorama = 0;

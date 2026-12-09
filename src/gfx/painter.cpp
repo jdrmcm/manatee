@@ -259,24 +259,6 @@ void Painter::arc(Vec2 center, float radius, float width, float angle, float ape
 }
 
 void Painter::text(const ShapedText& t, Vec2 baseline, Color c) {
-  if (textShadow_.a > 0.001f && c.a > 0.001f) {
-    // A soft dark halo: the glyphs drawn faint around and under the text.
-    Color saved = textShadow_;
-    Color sh = textShadow_.withAlpha(c.a);
-    Color s0 = sh.withAlpha(sh.a * 0.45f), s1 = sh.withAlpha(sh.a * 0.14f), s2 = sh.withAlpha(sh.a * 0.07f);
-    float rr = std::max(1.5f, t.px * 0.08f);
-    textShadow_ = Color{0, 0, 0, 0};
-    text(t, {baseline.x, baseline.y + rr * 0.6f}, s0);
-    for (int i = 0; i < 6; ++i) {
-      float a = i * kPi / 3;
-      text(t, {baseline.x + std::cos(a) * rr, baseline.y + rr * 0.5f + std::sin(a) * rr}, s1);
-    }
-    for (int i = 0; i < 8; ++i) {
-      float a = (i + 0.5f) * kPi / 4;
-      text(t, {baseline.x + std::cos(a) * rr * 2.4f, baseline.y + rr + std::sin(a) * rr * 2.4f}, s2);
-    }
-    textShadow_ = saved;
-  }
   setImage(image_);  // glyphs use unit 0, no image change needed
   Vec2 off = offsets_.back();
   for (const ShapedGlyph& g : t.glyphs) {
