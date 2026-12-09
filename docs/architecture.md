@@ -26,7 +26,7 @@ src/
   scene/                screen placement and grab math, layer description,
                         head tracking stabiliser, the anchor (follow, lock,
                         pinned), the place of a panel beside the screen,
-                        the environment folders
+                        the environment folders, the fade without focus
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
@@ -1950,6 +1950,22 @@ is Visible, which keeps playing but ignores input; everything below
 pauses and saves the position at once (`PlaybackSession` reports the
 pause and writes `user_state`). Waking shows the controls over the paused
 picture; it does not play by itself.
+
+In XR, anything but Focused also fades the app out: the Steam button
+(the system menu, the system passthrough) leaves the session VISIBLE,
+where the screen and menus would still show but not work. `FocusFade`
+(`scene/focus_fade.h`) waits 0.1 s, so a short loss does not flicker,
+then eases `SceneFrame::shown` to 0 over 0.25 s, and back to 1 when focus
+returns. Playback and sound go on. SteamVR has no
+`XR_KHR_composition_layer_color_scale_bias`, so the compositor cannot fade
+a quad layer: during the fade the front end draws every layer as last
+shown (and the rays) into the projection layer, scales it, alpha
+included, by `shown` (`SceneRenderer::fade`), and sends only that, with
+ALPHA_BLEND where offered. Faded out it sends no layers at all (allowed in
+any state; the frame loop keeps running) with ALPHA_BLEND, so the
+runtime's own view shows: the room, or black without passthrough. The XR
+app starts faded out and fades in on the first FOCUSED, a few seconds
+after VISIBLE. The desktop never fades (its renderer ignores `shown`).
 
 `XR_SESSION_STATE_LOSS_PENDING` (or the instance going away) tears
 everything down: `App::suspend` notes what was playing and where, the app,

@@ -10,8 +10,9 @@ They cover screen math (facing, level and roll, a long wobbly drag that
 ends facing the viewer exactly, move, push, resize, the corner handles
 outside the picture, turning in 15 degree steps and back to level,
 curved hit test, recenter, a reset undone with the anchor back, old
-settings with a saved orientation), the
-pinned follow (no motion inside the zone, under tracking noise, a tilted
+settings with a saved orientation), the focus fade (nothing until the
+first focus, a short loss ignored, an eased quarter second out and in,
+turned round midway), the pinned follow (no motion inside the zone, under tracking noise, a tilted
 head or a lean; no motion on a quick glance or a short stop; a 60 degree
 turn that waits for the head to rest, then arrives with a soft start, no
 overshoot, no backing up and no step at the end, in 0.8 to 1.5 s; a

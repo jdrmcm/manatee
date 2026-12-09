@@ -2683,6 +2683,9 @@ void App::update(const InputFrame& in) {
   passthrough_.set(passthroughAvailable_ && passthroughOn_ ? 1.f : 0.f);
   moving |= passthrough_.step(dt);
   moving |= stepEnvironment(dt);
+  // Out of focus (the system menu or passthrough over the app) everything
+  // fades out; playback goes on.
+  moving |= focusFade_.step(lifecycle_ == Lifecycle::Focused, dt);
 
   if (configDirty_ && manipPointer_ < 0) {
     if (configSaveAt_ == 0) configSaveAt_ = time_ + 1.0;
@@ -3489,6 +3492,7 @@ void App::buildScene() {
   scene_.panoramaLevel = envFade_.value * shown.dim * (envDim_ ? lerpf(kPlayDim, 1, ambient_.value) : 1.f);
   scene_.passthrough = passthrough_.value;
   scene_.room = anchors_.room();
+  scene_.shown = focusFade_.value();
 
   // Corner handles: a bracket just outside each corner (resize) and, a
   // little further out, a thin arc round the corner (turn).

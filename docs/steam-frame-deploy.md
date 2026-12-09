@@ -573,3 +573,14 @@ gives the old release for comparison.
    dim lines on Settings and a detail page, and the keyboard on Search:
    say whether anything looks washed out, milky or too dark, and whether
    the glow under the ray shows clearly on keys, rows and cards.
+14. **Steam button.** Start matinee from the Steam bar: nothing shows
+   until the session is focused, then the home page fades in. With a film
+   playing, press the Steam button: after a moment the screen, menus,
+   rays and environment fade out over a quarter second while the sound
+   goes on, and the system menu or passthrough shows cleanly (no frozen
+   screen, no black box behind the menu). The log shows `lifecycle
+   visible`. Press it again: everything fades back in and the controls
+   work at once. Tap the button twice quickly: no flicker. Say whether
+   the room or black shows behind the system menu, and whether the fade
+   looks smooth (the screen is drawn into the projection layer during
+   the fade, so it may look a little softer for that quarter second).

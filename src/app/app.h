@@ -35,6 +35,7 @@
 #include "media/playback_session.h"
 #include "scene/anchor.h"
 #include "scene/environments.h"
+#include "scene/focus_fade.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
 #include "scene/tracking.h"
@@ -134,6 +135,8 @@ class App : public browse::BrowserHost {
   // keeps playing but takes no input.
   void setLifecycle(Lifecycle l);
   Lifecycle lifecycle() const { return lifecycle_; }
+  // XR: show nothing until the session first gets focus, then fade in.
+  void hideUntilFocused() { focusFade_ = FocusFade(false); }
   // Pauses, saves and says what to reopen (before the app is destroyed).
   ResumeState suspend();
 
@@ -573,6 +576,7 @@ class App : public browse::BrowserHost {
   ui::Smoothed noticeFade_{0, 0.15f};
   double noticeUntil_ = -100;
   ui::Smoothed handleFade_{0, 0.2f};
+  FocusFade focusFade_;
   ui::Smoothed cornerHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   ui::Smoothed ringHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   bool controlsShown_ = false;

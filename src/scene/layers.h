@@ -87,6 +87,10 @@ struct SceneFrame {
   float panoramaLevel = 0;
   float passthrough = 0;              // 0 the environment .. 1 the real world
   Pose room;                          // how the environment is turned (runtime space)
+  // How much of all this shows: 1 normally, down to 0 while the XR
+  // session lacks input focus (see FocusFade). Everything above fades
+  // together, the environment included.
+  float shown = 1;
   // True when the environment draws nothing (black, no passthrough): an XR
   // front end can skip the projection layer.
   bool environmentEmpty() const { return (panorama == 0 || panoramaLevel <= 0.001f) && passthrough <= 0.001f; }

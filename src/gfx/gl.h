@@ -97,6 +97,7 @@ MT_GL_FUNCS(MT_GL_DECLARE)
 #define glBindFramebuffer mt_glBindFramebuffer
 #define glBindTexture mt_glBindTexture
 #define glBindVertexArray mt_glBindVertexArray
+#define glBlendColor mt_glBlendColor
 #define glBlendFunc mt_glBlendFunc
 #define glBlendFuncSeparate mt_glBlendFuncSeparate
 #define glBlitFramebuffer mt_glBlitFramebuffer

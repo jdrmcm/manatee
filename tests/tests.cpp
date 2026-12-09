@@ -78,6 +78,7 @@
 #include "scene/side_panel.h"
 #include "scene/overlay_cards.h"
 #include "scene/anchor.h"
+#include "scene/focus_fade.h"
 #include "scene/environments.h"
 #include "gfx/panorama.h"
 #include "scene/tracking.h"
@@ -108,6 +109,58 @@ static bool near(Vec3 a, Vec3 b, float eps = 1e-3f) { return length(a - b) <= ep
 
 static Ray rayAt(float yawDeg, float pitchDeg) {
   return {{0, 0, 0}, Quat::yawPitch(radians(yawDeg), radians(pitchDeg)).rotate({0, 0, -1})};
+}
+
+static void testFocusFade() {
+  const float dt = 1.f / 72;
+  auto run = [&](FocusFade& f, bool focused, float seconds) {
+    for (float t = 0; t < seconds - 1e-4f; t += dt) f.step(focused, dt);
+  };
+  // XR starts with nothing shown and fades in on the first focus.
+  FocusFade f(false);
+  CHECK(f.gone() && f.value() == 0);
+  run(f, false, 3);  // VISIBLE for a while at start: still nothing
+  CHECK(f.gone());
+  run(f, true, 0.125f);
+  CHECK(f.value() > 0.3f && f.value() < 0.7f);
+  run(f, true, 0.15f);
+  CHECK(f.full() && f.value() == 1);
+  // A loss shorter than the hold does nothing.
+  run(f, false, 0.08f);
+  CHECK(f.full());
+  run(f, true, 0.1f);
+  run(f, false, 0.09f);
+  CHECK(f.full());  // the hold starts again after focus came back
+  // A longer one fades out over a quarter second after the hold.
+  run(f, false, 0.02f);
+  CHECK(f.value() > 0.95f);
+  run(f, false, 0.13f);
+  CHECK(f.value() > 0.2f && f.value() < 0.8f);
+  run(f, false, 0.15f);
+  CHECK(f.gone());
+  CHECK(!f.step(false, dt));  // nothing changes while out
+  // Eased: slow at both ends, never outside 0..1.
+  FocusFade g(false);
+  float prev = 0, firstStep = 0, midStep = 0;
+  for (int i = 0; i < 18; ++i) {
+    g.step(true, dt);
+    float d = g.value() - prev;
+    if (i == 0) firstStep = d;
+    if (i == 9) midStep = d;
+    CHECK(d >= 0 && g.value() <= 1);
+    prev = g.value();
+  }
+  CHECK(firstStep < midStep * 0.5f);
+  // Focus back in the middle of a fade out turns it round from there.
+  FocusFade h;
+  run(h, false, 0.1f + 0.125f);
+  float mid = h.value();
+  CHECK(mid > 0.2f && mid < 0.8f);
+  CHECK(h.step(true, dt) && h.value() > mid);
+  // Desktop never loses focus: always fully shown.
+  FocusFade d;
+  run(d, true, 1);
+  CHECK(d.full() && d.value() == 1);
 }
 
 static void testFacing() {
@@ -5018,6 +5071,7 @@ static void testAirplay() {
 }
 
 int main() {
+  testFocusFade();
   testServerAddresses();
   testInputAndPlaybackRules();
   testStabilizer();

@@ -733,6 +733,7 @@ void XrFrontend::captureFlat(const XrView& eye) {
   renderer_.setDrawShown(true);
   renderer_.drawView(app_->scene(), view, pm, pose.position, true);
   renderer_.setDrawShown(false);
+  renderer_.fade(app_->scene().shown);
   gl::enableSrgbWrite(false);
   shotOut_.bind();
   renderer_.encodeToDisplay(shotScene_.texture());
@@ -750,7 +751,7 @@ void XrFrontend::captureFlat(const XrView& eye) {
 }
 
 // FOCUSED: input and playback. VISIBLE (a system menu over the app): keep
-// playing, no input. Anything lower (headset off, asleep, stopping):
+// playing, no input, and the app fades out (FocusFade). Anything lower (headset off, asleep, stopping):
 // pause and save the position.
 void XrFrontend::applyLifecycle() {
   if (!app_) return;
@@ -1009,12 +1010,20 @@ bool XrFrontend::frame() {
   // unchanged quad layer is submitted again without drawing.
   bool anyInProjection = false;
   for (const Layer& l : scene.layers) anyInProjection |= l.inProjection;
-  bool projection = !scene.environmentEmpty() || anyInProjection;
-  bool passthrough = hasAlphaBlend_ && scene.passthrough > 0.001f;
+  // Without input focus everything fades out (FocusFade). The compositor
+  // cannot fade a layer here (no XR_KHR_composition_layer_color_scale_bias
+  // on SteamVR), so during the fade the app draws every layer, as last
+  // shown, into the projection layer and fades that alone. Faded out, no
+  // layer goes out at all and the runtime's own view shows: the real world
+  // where ALPHA_BLEND is offered, else black.
+  const bool gone = scene.shown <= 0.001f;
+  const bool fading = !gone && scene.shown < 0.999f;
+  bool projection = fading || (!gone && (!scene.environmentEmpty() || anyInProjection));
+  bool passthrough = hasAlphaBlend_ && (scene.passthrough > 0.001f || fading || gone);
 
   bool videoSubmitted = false;
   auto* videoSc = dynamic_cast<SwapchainSurface*>(app_->videoSurface());
-  if (render) {
+  if (render && !gone) {
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
     vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     vli.displayTime = fs.predictedDisplayTime;
@@ -1032,7 +1041,10 @@ bool XrFrontend::frame() {
         if (const RenderTarget* t = eye_[e].acquire()) {
           t->bind();
           gl::enableSrgbWrite(true);
-          renderer_.drawView(scene, view, pm, eye.position, false);
+          renderer_.setDrawShown(fading);
+          renderer_.drawView(scene, view, pm, eye.position, fading);
+          renderer_.setDrawShown(false);
+          if (fading) renderer_.fade(scene.shown);
           gl::enableSrgbWrite(false);
           eye_[e].release();
         }
@@ -1048,12 +1060,12 @@ bool XrFrontend::frame() {
       proj.viewCount = 2;
       proj.views = pv;
       // With ALPHA_BLEND, the environment's alpha lets the room show through.
-      if (passthrough) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      if (passthrough || fading) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
       layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj));
     }
 
     for (const Layer& l : scene.layers) {
-      if (l.inProjection) continue;
+      if (l.inProjection || fading) continue;
       auto* ss = dynamic_cast<SwapchainSurface*>(l.surface);
       if (!ss || !ss->swapchain().released) continue;
       if (ss == videoSc) videoSubmitted = true;
@@ -1091,7 +1103,7 @@ bool XrFrontend::frame() {
     std::vector<OverlayCard> cards = overlayCards(scene.overlay, mid);
     size_t room = maxLayers_ > layers.size() ? maxLayers_ - layers.size() : 0;
     if (cards.size() > room) cards.resize(room);
-    if (overlayOff_) cards.clear();
+    if (overlayOff_ || fading) cards.clear();
     overlayQuads.reserve(cards.size());
     if (!cards.empty()) {
       if (const RenderTarget* t = overlayAtlas_.acquire()) {
@@ -1132,7 +1144,7 @@ bool XrFrontend::frame() {
     }
   }
 
-  if (!render && !shotPath_.empty()) {
+  if ((!render || gone) && !shotPath_.empty()) {
     // The headset is idle: still take the scripted picture.
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
     vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1235,6 +1247,7 @@ bool XrFrontend::startAll(const ResumeState& resume) {
   if (!createInstance() || !createSession() || !createActions() || !createViewSwapchains()) return false;
   if (!renderer_.init()) return false;
   app_ = std::make_unique<App>();
+  app_->hideUntilFocused();
   AppOptions o = opts_.app;
   o.resume = resume;
   if (resume.valid()) o.media.clear();

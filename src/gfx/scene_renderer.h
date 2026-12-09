@@ -23,6 +23,9 @@ class SceneRenderer {
   // Environment, then layers (all, or only inProjection ones), then the
   // overlay when `allLayers` is set.
   void drawView(const SceneFrame& f, const Mat4& view, const Mat4& proj, Vec3 eye, bool allLayers);
+  // Multiplies everything in the bound framebuffer, alpha included, by
+  // `keep`: premultiplied colour fades toward nothing.
+  void fade(float keep);
   // Draws a linear-light texture to the bound framebuffer, encoded as sRGB.
   void encodeToDisplay(GLuint linearTexture);
 

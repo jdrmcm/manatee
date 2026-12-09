@@ -323,6 +323,21 @@ void SceneRenderer::drawView(const SceneFrame& f, const Mat4& view, const Mat4& 
   if (allLayers) drawOverlay(f.overlay, vp, eye);
 }
 
+void SceneRenderer::fade(float keep) {
+  // The source colour is ignored: dst = dst * keep.
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ZERO, GL_CONSTANT_ALPHA);
+  glBlendColor(0, 0, 0, keep);
+  glDisable(GL_DEPTH_TEST);
+  blit_.use();
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glBindVertexArray(emptyVao_);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindVertexArray(0);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void SceneRenderer::encodeToDisplay(GLuint linearTexture) {
   glDisable(GL_BLEND);
   glDisable(GL_DEPTH_TEST);
