@@ -2337,7 +2337,8 @@ static void testAccents() {
 static void testStyles() {
   ui::StyleId s;
   CHECK(!ui::parseStyle("plaid", s));
-  for (ui::StyleId id : {ui::StyleId::Glass, ui::StyleId::Ocean, ui::StyleId::Floating, ui::StyleId::Current}) {
+  for (ui::StyleId id : {ui::StyleId::Glass, ui::StyleId::Ocean, ui::StyleId::Floating, ui::StyleId::Tide,
+                          ui::StyleId::Current}) {
     CHECK(ui::parseStyle(ui::styleName(id), s) && s == id);
     ui::setStyle(id);
     const ui::Theme& t = ui::theme();

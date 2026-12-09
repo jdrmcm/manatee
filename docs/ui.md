@@ -7,13 +7,25 @@ stick.
 
 ## Styles
 
-`MATINEE_STYLE` picks one of four looks at start-up; they are concepts
+`MATINEE_STYLE` picks one of five looks at start-up; they are concepts
 side by side, to choose one from. `src/ui/style.*` holds the drawing
 that differs: surfaces, the page, controls, rows, switches, cards and
 the hover, focus and press states. Widgets call it; the tokens below
 change with the style (`setStyle`).
 
-- **current** (the default): the look described in the rest of this page.
+- **tide** (the default): Glass with deep sea water in it. The frosted
+  world behind is darkened and tinted a cool blue, with faint light from
+  above instead of a milky layer, so it reads dark over a bright sky.
+  Rims are lit from the top and shadows are soft. Every button is neutral
+  glass, Play included; hover and focus light a glow round the item
+  instead of a brighter fill, and focus is a white ring in a glow of the
+  accent. The accent shows only in small places: progress, check marks,
+  a switch that is on, the chosen tab's glowing underline and the focus
+  glow. Group headings are small capitals. Artwork keeps its color:
+  backdrops on detail pages and the home hero get a dark scrim from the
+  text side, the top and the bottom, and fade into the page only at the
+  very bottom; posters and cards get a thin lit edge and no sheen.
+- **current**: the look described in the rest of this page.
 - **glass**: frosted glass over the environment. Pages and panels show
   the world behind them blurred, darkened and a little richer, with
   grain, a lit rim brighter at the top and soft shadows. Controls are
@@ -32,7 +44,7 @@ change with the style (`setStyle`).
   has its icon in an accent disc. Headings are small spaced capitals.
 
 Panels are compositor layers, so nothing can blur what the compositor
-draws behind them. Glass fakes it (`gfx/backdrop_pass.*`): before a panel
+draws behind them. Glass and Tide fake it (`gfx/backdrop_pass.*`): before a panel
 redraws, a small texture (a twelfth of the panel's size) gets the
 panorama looked up in the direction from the eye through each point of
 the panel, from a coarse mip level with 24 taps spread over about 7
@@ -43,7 +55,7 @@ environment, the passthrough level, the eye or the panel moves by more
 than a few centimetres. Over Void the glass is a dark milky grey.
 
 The screen layer blends while it shows pages in the new styles (round
-corners, and the world behind for glass and floating); video stays
+corners, and the world behind for tide, glass and floating); video stays
 opaque.
 
 ## Tokens

@@ -18,11 +18,12 @@ enum class StyleId {
   Glass,     // frosted glass over the environment, lit edges
   Ocean,     // deep navy and teal, glows for hover and focus
   Floating,  // no panels: things float, glass only under the ray
+  Tide,      // Glass tinted deep sea, glows for hover and focus
 };
 
 StyleId style();
 const char* styleName(StyleId s);
-// Parses "current", "glass", "ocean" or "floating". False otherwise.
+// Parses "current", "glass", "ocean", "floating" or "tide". False otherwise.
 bool parseStyle(const std::string& name, StyleId& out);
 // Sets the style and its tokens. Call before any UI is built: widgets
 // copy some tokens when they are made.
@@ -84,6 +85,11 @@ void drawPageVeil(Painter& p, const Rect& r, float a0, float a1, bool vertical);
 // True when artwork behind a page fades out by its own alpha instead of
 // under a veil.
 bool fadesImages();
+// True when artwork behind a page keeps its color and only darkens where
+// text sits (Tide): a dark scrim from the text side, no frost over it.
+bool scrimsImages();
+// The color of that scrim.
+Color scrimColor();
 // Frosted glass from the backdrop: blurred world, a tint and grain.
 // `strength` 0..1 fades all of it.
 void drawGlass(Painter& p, const Rect& r, float radius, float strength, Color tint);

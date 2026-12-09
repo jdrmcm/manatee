@@ -21,7 +21,11 @@ constexpr float kBannerH = 300;
 class BannerFade : public Node {
  public:
   void drawSelf(Painter& p) override {
-    drawPageVeil(p, frame, 0.8f, 0.8f, true);
+    // Tide darkens the banner instead of frosting it.
+    if (scrimsImages())
+      p.rect(frame, 0, scrimColor().withAlpha(0.55f));
+    else
+      drawPageVeil(p, frame, 0.8f, 0.8f, true);
     drawPageVeil(p, {frame.x, frame.y + frame.h * 0.35f, frame.w, frame.h * 0.65f + 1}, 0, 1, true);
   }
 };

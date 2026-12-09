@@ -44,6 +44,17 @@ constexpr float kGlassShadePanel = 0.12f;
 constexpr float kGrain = 0.014f;
 constexpr float kPageRadius = 44;
 
+// Tide: Glass with deep sea water in it, so it reads cool and dark
+// rather than milky, and Ocean's glows for hover and focus.
+const Color kTideWater = Color::hex(0x0A3352FF);
+constexpr float kTideWaterPage = 0.6f;
+constexpr float kTideWaterPanel = 0.58f;
+constexpr float kTideShade = 0.35f;
+// Light from the surface, faint at the top of the glass.
+const Color kTideLight = Color::hex(0x7FD4E6FF);
+// Under text on artwork: near black with a little blue.
+const Color kTideScrim = Color::hex(0x01070DFF);
+
 void glassTheme(Theme& t) {
   t.page = hex(0x101216FF);
   t.panel = hex(0x1A1C22FF);
@@ -128,6 +139,31 @@ void oceanTheme(Theme& t) {
   t.liftRow = 1.0f;
 }
 
+void tideTheme(Theme& t) {
+  glassTheme(t);
+  t.page = hex(0x07131DFF);
+  t.panel = hex(0x0B1A27FF);
+  t.panelTop = hex(0x102334FF);
+  t.panelBorder = white(0.16f);
+  t.popup = hex(0x0E1F2EFF);
+  t.popupTop = hex(0x14293BFF);
+  t.shadow = hex(0x00050ACCU);
+  t.group = white(0.05f);
+  t.separator = hex(0xBFE6F01AU);
+  t.placeholder = hex(0x9FD8E614U);
+  t.textDim = hex(0xBAC8D2FF);
+  t.textFaint = hex(0x8697A5FF);
+  t.control = white(0.08f);
+  t.controlHover = white(0.14f);
+  t.rowHover = white(0.08f);
+  t.chip = white(0.14f);
+  t.textMeta = hex(0xE3EAEFFF);
+  t.textCard = hex(0xE6EDF1FF);
+  t.glow = hex(0xA6E8F2FF);
+  t.sheen = white(0.10f);
+  t.track = white(0.22f);
+}
+
 void floatingTheme(Theme& t) {
   t.page = hex(0x000000FF);
   t.panel = hex(0x15171BFF);
@@ -180,6 +216,25 @@ void oceanEdge(Painter& p, const Rect& r, float radius, float k, float rest = 0)
   p.stroke(r, radius, 1.5f, g.withAlpha(a), g.withAlpha(a * 0.55f));
 }
 
+// Light outside a shape only, fading over `spread` pixels: glass is clear,
+// so a shadow under it would tint it from inside.
+void halo(Painter& p, const Rect& r, float radius, float spread, Color c) {
+  if (c.a < 0.003f) return;
+  constexpr int kSteps = 8;
+  float step = spread / kSteps;
+  for (int i = 0; i < kSteps; ++i) {
+    float d = step * (i + 0.5f), t = (i + 0.5f) / kSteps;
+    p.stroke(r.inset(-d), radius + d, step + 0.5f, c.withAlpha(c.a * (1 - t) * (1 - t)));
+  }
+}
+
+// Tide's light round a lifted thing: a pale glow outside it, no brighter
+// fill.
+void tideGlow(Painter& p, const Rect& r, float radius, float k) {
+  if (k < 0.003f) return;
+  halo(p, r, radius, 22, theme().glow.withAlpha(0.22f * k));
+}
+
 // Floating: the glass that fades in under the ray.
 void floatingBacking(Painter& p, const Rect& r, float radius, float k) {
   if (k < 0.003f) return;
@@ -198,12 +253,13 @@ const char* styleName(StyleId s) {
     case StyleId::Glass: return "glass";
     case StyleId::Ocean: return "ocean";
     case StyleId::Floating: return "floating";
+    case StyleId::Tide: return "tide";
   }
   return "current";
 }
 
 bool parseStyle(const std::string& name, StyleId& out) {
-  for (StyleId s : {StyleId::Current, StyleId::Glass, StyleId::Ocean, StyleId::Floating})
+  for (StyleId s : {StyleId::Current, StyleId::Glass, StyleId::Ocean, StyleId::Floating, StyleId::Tide})
     if (name == styleName(s)) {
       out = s;
       return true;
@@ -221,6 +277,7 @@ void setStyle(StyleId s) {
     case StyleId::Glass: glassTheme(t); break;
     case StyleId::Ocean: oceanTheme(t); break;
     case StyleId::Floating: floatingTheme(t); break;
+    case StyleId::Tide: tideTheme(t); break;
   }
   deriveAccent(t, accent);
 }
@@ -231,12 +288,13 @@ const char* defaultAccentFor(StyleId s) {
     case StyleId::Glass: return "glacier";
     case StyleId::Ocean: return "lagoon";
     case StyleId::Floating: return "silver";
+    case StyleId::Tide: return "lagoon";
   }
   return "iris";
 }
 
 bool pageSeeThrough() { return gStyle != StyleId::Current; }
-bool usesBackdrop() { return gStyle == StyleId::Glass || gStyle == StyleId::Floating; }
+bool usesBackdrop() { return gStyle == StyleId::Glass || gStyle == StyleId::Floating || gStyle == StyleId::Tide; }
 
 void setBackdrop(const Backdrop& b) { gBackdrop = b; }
 const Backdrop& backdrop() { return gBackdrop; }
@@ -283,6 +341,17 @@ TypeLook typeFor(TextRole role, int px, FontWeight weight, Color color) {
         t.color = th.textDim;
       }
       break;
+    case StyleId::Tide:
+      if (role == TextRole::Hero) t.px = 68;
+      if (role == TextRole::Title) t.px = 56;
+      if (role == TextRole::GroupHeading || role == TextRole::Caption) {
+        t.upper = true;
+        t.px = role == TextRole::Caption ? type::kCaption : type::kPageSmall;
+        t.weight = FontWeight::SemiBold;
+        t.tracking = 2;
+        t.color = hex(0x9CC9D4FF);
+      }
+      break;
   }
   return t;
 }
@@ -325,7 +394,14 @@ void drawGlass(Painter& p, const Rect& r, float radius, float strength, Color ti
   } else {
     p.rect(r, radius, hex(0x15171CFF).withAlpha(strength));
   }
+  // Tide: darker first, so the water reads deep over a bright sky.
+  if (gStyle == StyleId::Tide) p.rect(r, radius, black(kTideShade * strength));
   if (tint.a > 0.002f) p.rect(r, radius, tint.withAlpha(tint.a * strength));
+  if (gStyle == StyleId::Tide) {
+    // Light from above in the water instead of a milky layer.
+    p.rect(r, radius, kTideLight.withAlpha(0.045f * strength), kTideLight.withAlpha(0));
+    return;
+  }
   // Glass over black still reads as glass: a faint milky layer.
   p.rect(r, radius, white(0.035f * strength), white(0.015f * strength));
 }
@@ -346,6 +422,11 @@ void drawPanel(Painter& p, const Rect& r, float radius, float shadowBlur, bool p
     case StyleId::Glass:
       if (shadowBlur > 0) p.shadow(r.offset(0, shadowBlur * 0.45f), radius, shadowBlur * 1.5f, black(0.42f));
       drawGlass(p, r, radius, 1, black(popup ? kGlassShadePanel - 0.08f : kGlassShadePanel));
+      drawRim(p, r, radius, 1);
+      return;
+    case StyleId::Tide:
+      if (shadowBlur > 0) p.shadow(r.offset(0, shadowBlur * 0.45f), radius, shadowBlur * 1.5f, black(0.45f));
+      drawGlass(p, r, radius, 1, kTideWater.withAlpha(popup ? kTideWaterPanel - 0.06f : kTideWaterPanel));
       drawRim(p, r, radius, 1);
       return;
     case StyleId::Ocean:
@@ -383,6 +464,11 @@ void drawPage(Painter& p, const Rect& page) {
     case StyleId::Glass:
       drawGlass(p, page, kPageRadius, 1, black(kGlassShadePage));
       return;
+    case StyleId::Tide:
+      drawGlass(p, page, kPageRadius, 1, kTideWater.withAlpha(kTideWaterPage));
+      // Light from the surface far above, under everything on the page.
+      p.shadow({page.x + page.w * 0.3f, page.y - 460, page.w * 0.6f, 560}, 280, 460, kTideLight.withAlpha(0.06f));
+      return;
     case StyleId::Floating:
       // A dark haze, deepest under the content and gone at the edges:
       // what is behind shows round it.
@@ -398,6 +484,7 @@ void drawPageOver(Painter& p, const Rect& page) {
     p.shadow({page.x - 200, page.y - 360, page.w * 0.55f, 560}, 280, 520, white(0.05f));
     drawRim(p, page, kPageRadius, 1);
   }
+  if (gStyle == StyleId::Tide) drawRim(p, page, kPageRadius, 1);
   if (gStyle == StyleId::Ocean) {
     // Patches of light through the water, faint over everything.
     for (auto& c : kCaustics)
@@ -457,6 +544,39 @@ void drawPageVeil(Painter& p, const Rect& r, float a0, float a1, bool vertical) 
       p.gradient(r, mk);
       return;
     }
+    case StyleId::Tide: {
+      // Dark water first, the page's glass only as it nears solid: what
+      // fades under it darkens rather than turning milky.
+      auto corners = [&](float k0, float k1, Color c, Color* out) {
+        out[0] = c.withAlpha(k0);
+        out[1] = c.withAlpha(vertical ? k0 : k1);
+        out[2] = c.withAlpha(k1);
+        out[3] = c.withAlpha(vertical ? k1 : k0);
+      };
+      Color sc[4];
+      corners(a0, a1, kTideScrim, sc);
+      p.gradient(r, sc);
+      float g0 = std::pow(a0, 2.5f), g1 = std::pow(a1, 2.5f);
+      if (g0 + g1 < 0.004f) return;
+      Color cs[4];
+      corners(g0, g1, white(1), cs);
+      const Backdrop& b = gBackdrop;
+      if (b.texture && b.size.x > 0) {
+        Vec2 o = p.offset();
+        Rect uv{(r.x + o.x) / b.size.x, (r.y + o.y) / b.size.y, r.w / b.size.x, r.h / b.size.y};
+        p.image(b.texture, r, cs, 0, uv, kGrain);
+      } else {
+        Color bs[4];
+        corners(g0, g1, hex(0x15171CFF), bs);
+        p.gradient(r, bs);
+      }
+      Color tc[4];
+      corners(g0 * kTideShade, g1 * kTideShade, black(1), tc);
+      p.gradient(r, tc);
+      corners(g0 * kTideWaterPage, g1 * kTideWaterPage, kTideWater, tc);
+      p.gradient(r, tc);
+      return;
+    }
     case StyleId::Floating: {
       // Only a darkening: what is behind cannot be painted back.
       Color c0 = black(a0 * 0.55f), c1 = black(a1 * 0.55f);
@@ -467,6 +587,8 @@ void drawPageVeil(Painter& p, const Rect& r, float a0, float a1, bool vertical) 
 }
 
 bool fadesImages() { return gStyle == StyleId::Floating; }
+bool scrimsImages() { return gStyle == StyleId::Tide; }
+Color scrimColor() { return gStyle == StyleId::Tide ? kTideScrim : theme().page; }
 
 // ---------------------------------------------------------------- states
 
@@ -476,6 +598,7 @@ void drawElevation(Painter& p, const Rect& r, float radius, float lift, bool res
   float blur = rest ? lerpf(th.restShadow.blur, th.liftShadow.blur, lift) : th.liftShadow.blur;
   float dy = rest ? lerpf(th.restShadow.offsetY, th.liftShadow.offsetY, lift) : th.liftShadow.offsetY * lift;
   if (gStyle == StyleId::Ocean) oceanGlow(p, r, radius, lift);
+  if (gStyle == StyleId::Tide) tideGlow(p, r, radius, lift);
   if (a < 0.003f) return;
   p.shadow(r.offset(0, dy), radius, blur, Color{0, 0, 0, a});
 }
@@ -508,6 +631,11 @@ void drawFocusRing(Painter& p, const Rect& r, float radius, float k) {
       return;
     case StyleId::Ocean:
       p.stroke(ring.inset(-3), radius + g + 3, 8, th.glow.withAlpha(0.18f * k * k));
+      p.stroke(ring, radius + g, 2.5f, th.focus.withAlpha(a));
+      return;
+    case StyleId::Tide:
+      // A white ring in a glow of the accent.
+      halo(p, ring, radius + g, 16, th.accent.withAlpha(0.45f * k * k));
       p.stroke(ring, radius + g, 2.5f, th.focus.withAlpha(a));
       return;
   }
@@ -594,6 +722,36 @@ ControlPaint drawControl(Painter& p, const Rect& r, float radius, const Look& k,
       break;
     }
 
+    case StyleId::Tide: {
+      // Neutral glass, Play included; hover and focus glow round it.
+      if (kind != ControlKind::Tab) tideGlow(p, r, radius, lift);
+      if (kind == ControlKind::Primary || kind == ControlKind::Secondary || kind == ControlKind::Chosen)
+        p.shadow(r.offset(0, 5 + 4 * lift), radius, 16 + 8 * lift, black(0.24f + 0.08f * lift));
+      if (kind == ControlKind::Primary) {
+        glassPlatter(p, r, radius, 0.19f + 0.04f * lift, 1.1f + 0.3f * lift);
+        cp.fg = white(1);
+      } else if (kind == ControlKind::Chosen) {
+        glassPlatter(p, r, radius, 0.22f + 0.04f * lift, 1.f);
+        cp.fg = white(1);
+      } else if (kind == ControlKind::Tab) {
+        cp.fg = mix(selected ? th.text : th.textDim, th.text, lift);
+        Rect u{r.x + 18, r.bottom() - 6, r.w - 36, 3};
+        if (selected) {
+          p.shadow(u, 1.5f, 12, th.accent.withAlpha(0.6f));
+          p.rect(u, 1.5f, th.accent);
+        } else if (lift > 0.003f) {
+          p.rect(u, 1.5f, white(0.45f * lift));
+        }
+      } else if (kind == ControlKind::Quiet) {
+        glassPlatter(p, r, radius, 0.08f * lift, 0.9f * lift);
+      } else {
+        glassPlatter(p, r, radius, 0.08f + 0.03f * lift, 0.55f + 0.5f * lift);
+      }
+      drawFlash(p, r, radius, k.press);
+      drawFocusRing(p, r, radius, k.focus);
+      break;
+    }
+
     case StyleId::Floating: {
       if (kind != ControlKind::Tab) floatingBacking(p, r, radius, lift);
       else if (lift > 0.003f) floatingBacking(p, r, radius, lift * 0.8f);
@@ -635,6 +793,10 @@ void drawTileBack(Painter& p, const Rect& r, float radius, const Look& k) {
       p.rect(r, radius, mix(hex(0x123049FF), hex(0x1A4363FF), k.lift), mix(hex(0x0D243AFF), hex(0x133752FF), k.lift));
       oceanEdge(p, r, radius, k.lift, 0.14f);
       break;
+    case StyleId::Tide:
+      tideGlow(p, r, radius, k.lift);
+      glassPlatter(p, r, radius, 0.06f + 0.03f * k.lift, 0.45f + 0.5f * k.lift);
+      break;
     case StyleId::Floating:
       floatingBacking(p, r, radius, k.lift);
       break;
@@ -672,6 +834,12 @@ void drawRowHighlight(Painter& p, const Rect& r, float radius, const Look& k) {
         oceanEdge(p, r, radius, lift);
       }
       break;
+    case StyleId::Tide:
+      if (lift > 0.002f) {
+        tideGlow(p, r, radius, lift * 0.7f);
+        glassPlatter(p, r, radius, 0.07f * lift, 0.8f * lift);
+      }
+      break;
     case StyleId::Floating:
       floatingBacking(p, r, radius, lift);
       break;
@@ -685,6 +853,11 @@ void drawGroupBack(Painter& p, const Rect& r, float radius) {
   switch (gStyle) {
     case StyleId::Current: p.rect(r, radius, th.group); break;
     case StyleId::Glass: glassPlatter(p, r, radius, 0.06f, 0.45f); break;
+    case StyleId::Tide:
+      // Cool, not white: a grey group would turn the water milky.
+      p.rect(r, radius, kTideLight.withAlpha(0.05f), kTideLight.withAlpha(0.025f));
+      drawRim(p, r, radius, 0.4f);
+      break;
     case StyleId::Ocean:
       p.rect(r, radius, hex(0x0F2840FF), hex(0x0A1F32FF));
       p.stroke(r, radius, 1.5f, th.glow.withAlpha(0.20f), th.glow.withAlpha(0.06f));
@@ -699,7 +872,8 @@ float drawSwitch(Painter& p, Vec2 rc, bool on, float lift) {
   const Theme& th = theme();
   switch (gStyle) {
     case StyleId::Current: return 0;
-    case StyleId::Glass: {
+    case StyleId::Glass:
+    case StyleId::Tide: {
       float w = 64, h = 38;
       Rect t{rc.x - w, rc.y - h * 0.5f, w, h};
       if (on)
@@ -743,7 +917,8 @@ void drawCardUnder(Painter& p, const Rect& r, float radius, const Look& k, const
   float lift = k.lift;
   switch (gStyle) {
     case StyleId::Current: drawElevation(p, r, radius, lift); break;
-    case StyleId::Glass: drawElevation(p, r, radius, lift, true); break;
+    case StyleId::Glass:
+    case StyleId::Tide: drawElevation(p, r, radius, lift, true); break;
     case StyleId::Ocean:
       p.shadow(r.offset(0, 6), radius, 18, black(0.45f));
       oceanGlow(p, r, radius, lift);
@@ -772,6 +947,10 @@ void drawCardOver(Painter& p, const Rect& r, float radius, const Look& k) {
     case StyleId::Glass:
       drawSheen(p, r, radius, lift);
       p.stroke(r, radius, 1.5f, white(0.30f + 0.4f * lift), white(0.05f + 0.1f * lift));
+      break;
+    case StyleId::Tide:
+      // No sheen: artwork stays as it is. A thin lit edge, brighter lifted.
+      p.stroke(r, radius, 1.5f, white(0.16f + 0.45f * lift), white(0.03f + 0.12f * lift));
       break;
     case StyleId::Ocean:
       drawSheen(p, r, radius, lift);
