@@ -619,7 +619,10 @@ for any one show.
 
 | Screen | File | Contents |
 |---|---|---|
-| Home | `home_screen.cpp` | tab bar (search, home, libraries, YouTube, requests, downloads, offline, sign in when signed out, settings), hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
+| Welcome | `start.cpp` | first run only (no session, no downloads, nothing played): the name, one line on what it is, and four choice cards: Sign in to Jellyfin, Play files on this headset, Paste a media URL, Mirror an iPhone (when UxPlay is there). Picking one sets `welcome.seen`, swaps the page for home and opens the choice over it |
+| Files | `files_screen.cpp` | places on the left (the Videos folder in the home folder, then each microSD card and USB drive from the mount table, `media/local_files.*`), the open folder on the right: folders, then video files by name with their size. A folder opens in place and back goes up; a file plays with no server (`playFile`; a `web:file:` id, so its position is kept locally) |
+| AirPlay | `start.cpp` | turns AirPlay on and says how to mirror from Control Center, with the receiver's state; Turn off |
+| Home | `home_screen.cpp` | tab bar (search, home, libraries, YouTube, requests, downloads, files, offline, sign in when signed out, settings); signed out, the same choice cards as the welcome page under "Watch something", then any downloads; signed in, a hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
 | Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
 | Detail | `detail_screen.cpp` | the hero: backdrop, logo or title, a line of facts, ratings and picture and sound badges, tagline, synopsis, Play/Resume with progress, Start over, Watched, Download, and beside them who stars in it and who directed or created it; then rows: seasons and episodes (shows), trailers and extras, chapters, cast and crew, the rest of the box set, More Like This, Recommended (Seerr); then About: facts in columns, languages, picture and sound, links as QR codes, tags (see Detail and person pages) |
 | Episode | `detail_screen.cpp` | the detail page for one episode: the show's backdrop and logo, "S1 E6" and the episode title, air date, runtime and when it would end, synopsis, Resume/Play (focused), Start over, Watched, Download, Show; then the season's episodes with this one ringed in the accent colour, chapters, cast with guest stars and crew, About |
@@ -967,7 +970,11 @@ With no session (never signed in, signed out, or the token expired) the
 app opens the store named by `library.key` in the settings file, so
 downloads still open and play, or a store named `local` before the first
 sign-in, which then moves to the library's name (see youtube.md, Without
-Jellyfin). Downloads and the YouTube tab work either way.
+Jellyfin). Downloads, Files and the YouTube tab work either way. The
+first page is then home with downloads, the YouTube tab if YouTube was
+used, the welcome page on the very first run (`welcome.seen` unset), and
+home otherwise. Signing out, or a session the server ends with nothing
+downloaded, opens home with the sign-in page over it.
 
 ### Download engine
 

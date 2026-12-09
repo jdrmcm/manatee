@@ -1588,9 +1588,47 @@ void App::showStartPage() {
   } else if (repo_ && repo_->youtube() && repo_->youtube()->used()) {
     browser_->reset(browse::makeYoutubeScreen(*browser_));
 #endif
+  } else if (!config_.getBool("welcome.seen", false)) {
+    // First run: nothing configured and nothing used yet.
+    browser_->showWelcome();
   } else {
-    browser_->showSignIn();
+    browser_->showHome();
   }
+}
+
+void App::welcomeSeen() {
+  if (config_.getBool("welcome.seen", false)) return;
+  config_.setBool("welcome.seen", true);
+  configDirty_ = true;
+}
+
+std::vector<media::LocalPlace> App::localPlaces() const {
+  const char* home = std::getenv("HOME");
+  return media::localPlaces(home ? home : "", volumeSource_ ? volumeSource_->mounts() : std::string(),
+                            volumes_ ? volumes_->removablePrefixes : std::vector<std::string>{});
+}
+
+void App::playFile(const std::string& path) {
+  if (!repo_ || mode_ != Mode::Browse) return;
+  media::Playable p;
+  p.item = media::localFileItem(path);
+  p.url = path;
+  p.local = true;
+  pendingPlay_ = p.item.id;
+  pendingFromStart_ = false;
+  mode_ = Mode::Starting;
+  startingSince_ = time_;
+  quickShown_ = false;
+  browser_->setLoading(true);
+  browser_->setBlackout(0.92f);
+  playErrorId_.clear();
+  playError_.clear();
+  LOGI("play a local file");
+  // Next frame, as a library item would start.
+  mainQueue_.post([this, p] {
+    if (pendingPlay_ != p.item.id || mode_ != Mode::Starting) return;
+    startPlayback(p);
+  });
 }
 
 void App::openRepository(const media::Session& s, const std::string& key) {
@@ -1673,7 +1711,8 @@ void App::repositoryModeChanged() {
   // A session that expired with nothing downloaded: back to sign-in.
   if (repo_ && !repo_->signedIn() && !repo_->hasDownloads() && !repo_->offline()) {
     LOGW("signed out by the server");
-    browser_->showSignIn();
+    browser_->showHome();
+    browser_->push(browse::makeSignInScreen(*browser_));
   }
 }
 
@@ -1880,9 +1919,10 @@ void App::signOut() {
     store_.close();
     session_ = {};
     textures_->clear();
-    // Downloads and YouTube stay usable.
+    // Downloads, files and YouTube stay usable; back from sign-in goes home.
     openLocalRepository();
-    browser_->showSignIn();
+    browser_->showHome();
+    browser_->push(browse::makeSignInScreen(*browser_));
   });
 }
 

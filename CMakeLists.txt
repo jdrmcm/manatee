@@ -63,6 +63,7 @@ add_library(manatee_media STATIC
   src/media/image_loader.cpp
   src/media/playback_session.cpp
   src/media/volumes.cpp
+  src/media/local_files.cpp
   src/media/offline_store.cpp
   src/media/sync.cpp
   src/media/downloads.cpp
@@ -142,6 +143,8 @@ add_library(manatee_core STATIC
   src/browse/server_screen.cpp
   src/browse/media_url_screen.cpp
   src/browse/licences_screen.cpp
+  src/browse/start.cpp
+  src/browse/files_screen.cpp
 )
 if(MANATEE_YOUTUBE)
   target_sources(manatee_core PRIVATE

@@ -11,6 +11,7 @@
 
 #include "core/qr.h"
 #include "core/tasks.h"
+#include "media/local_files.h"
 #include "media/repository.h"
 #include "media/seerr.h"
 #include "media/session.h"
@@ -44,6 +45,12 @@ class BrowserHost {
   virtual void signOut() = 0;
   // Sign in over the offline library (back returns to it).
   virtual void signIn() = 0;
+  // The welcome page led somewhere: start on home from now on.
+  virtual void welcomeSeen() {}
+  // Plays a video file on the headset (the Files page).
+  virtual void playFile(const std::string& path) {}
+  // Where the Files page looks: Videos, then cards and USB drives.
+  virtual std::vector<media::LocalPlace> localPlaces() const { return {}; }
   virtual double now() const = 0;
   // The Jellyfin session (for approving Seerr's code), null if none.
   virtual const media::Session* jellyfinSession() const { return nullptr; }
@@ -245,6 +252,12 @@ class Browser : public ui::NodeObserver {
 
   void showHome();
   void showSignIn();
+  // First run: the welcome page alone.
+  void showWelcome();
+  // Video files on the headset (browse/files_screen.cpp).
+  void openFiles();
+  // How to mirror an iPhone over AirPlay.
+  void openAirplay();
   void openItem(const media::Item& item);
   // An episode's page in place of the episode page on top.
   void replaceItem(const media::Item& item);

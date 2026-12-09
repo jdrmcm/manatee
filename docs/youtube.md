@@ -429,8 +429,9 @@ The YouTube tab needs no Jellyfin session. With none (a fresh install,
 signed out, or never signed in), the app opens a local store: the last
 library's (for its downloads) or one of its own named `local`. The first
 page is home when library downloads exist, the YouTube tab when YouTube
-was used here before (something played, opened or downloaded), and the
-sign-in page otherwise; the sign-in page has a YouTube button, and the
+was used here before (something played, opened or downloaded), the
+welcome page on the very first run, and home otherwise (see
+architecture.md, Screens); the sign-in page has a YouTube button, and the
 YouTube tab a Jellyfin button for signing in later. On the first sign-in
 the `local` store (with its downloads, played list and stored answers)
 moves to the signed-in library's name, so nothing made before is lost;

@@ -221,6 +221,9 @@ class App : public browse::BrowserHost {
   void signedIn(const media::Session& s) override;
   void signOut() override;
   void signIn() override;
+  void welcomeSeen() override;
+  void playFile(const std::string& path) override;
+  std::vector<media::LocalPlace> localPlaces() const override;
   double now() const override { return time_; }
   const media::Session* jellyfinSession() const override { return session_.valid() ? &session_ : nullptr; }
   void seerrLinked(const media::SeerrSession& s) override;

@@ -200,6 +200,9 @@ void QrView::drawSelf(Painter& p) {
 
 void Browser::showHome() { reset(makeHomeScreen(*this)); }
 void Browser::showSignIn() { reset(makeSignInScreen(*this)); }
+void Browser::showWelcome() { reset(makeWelcomeScreen(*this)); }
+void Browser::openFiles() { push(makeFilesScreen(*this)); }
+void Browser::openAirplay() { push(makeAirplayScreen(*this)); }
 void Browser::openItem(const media::Item& item) {
   if (item.kind == media::ItemKind::Library) return openLibrary(item);
 #if MANATEE_YOUTUBE

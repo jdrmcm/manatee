@@ -126,6 +126,9 @@ state the last input left.
   the rating in an outline, badges (4K, Dolby Vision), a star score, and
   Rotten Tomatoes and IMDb marks drawn from shapes. On detail pages faint
   dots sit between the facts.
+- `ChoiceCard` (the welcome page and the signed-out home): a large
+  tile with an icon in a round well, a title and a line under it; the
+  icon takes the accent as it lifts.
 - `CardRow`, `FactColumn` and `LinkTile` (detail and person pages): a
   titled row of cards; a heading over label and value pairs; a link as a
   small QR code that lifts like a card and opens large.

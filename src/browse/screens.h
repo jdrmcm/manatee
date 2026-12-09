@@ -32,6 +32,12 @@ std::unique_ptr<Screen> makeMediaUrlScreen(Browser& b);
 std::unique_ptr<Screen> makeSettingsScreen(Browser& b);
 // The licence texts and the address of the source code.
 std::unique_ptr<Screen> makeLicencesScreen(Browser& b);
+// First run: what Manatee is and the ways in (browse/start.h).
+std::unique_ptr<Screen> makeWelcomeScreen(Browser& b);
+// Video files on the headset, a card or a USB drive.
+std::unique_ptr<Screen> makeFilesScreen(Browser& b);
+// How to mirror an iPhone; turns AirPlay on.
+std::unique_ptr<Screen> makeAirplayScreen(Browser& b);
 #if MANATEE_YOUTUBE
 // YouTube (see media/youtube_repository.h): the tab, search, a video's
 // page and a channel's page. Offline they show downloads only.

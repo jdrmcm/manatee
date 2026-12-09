@@ -377,6 +377,16 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       if (app.browser()) app.browser()->openServer();
     } else if (c.op == "open-settings") {
       if (app.browser()) app.browser()->openSettings();
+    } else if (c.op == "open-welcome") {
+      if (app.browser()) app.browser()->showWelcome();
+    } else if (c.op == "open-files") {
+      if (app.browser()) app.browser()->openFiles();
+    } else if (c.op == "open-airplay") {
+      if (app.browser()) app.browser()->openAirplay();
+    } else if (c.op == "play-file") {
+      std::string path;
+      for (auto& a : c.args) path += (path.empty() ? "" : " ") + a;
+      if (!path.empty()) app.playFile(path);
     } else if (c.op == "address") {
       auto a = app.addresses();
       std::printf("ADDRESS jellyfin=%s local_set=%d seerr=%s seerr_local_set=%d\n",

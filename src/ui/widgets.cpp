@@ -271,6 +271,42 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.rect({c.x - 4 * u, c.y - 2 * u, 13 * u, 11.5f * u}, 2.5f * u, col);
       p.triangle(P(-4, -1), P(0.5f, -10), P(3.5f, -1), col, 1.2f * u);
       break;
+    case Icon::Folder:
+      // A folder: a tab on the top left over the body.
+      p.rect({c.x - 10.5f * u, c.y - 10 * u, 9 * u, 5 * u}, 1.5f * u, col);
+      p.stroke({c.x - 10.5f * u, c.y - 6.5f * u, 21 * u, 16 * u}, 2.5f * u, stroke, col);
+      break;
+    case Icon::Link:
+      // Two links of a chain, side by side.
+      p.stroke({c.x - 11.5f * u, c.y - 4.5f * u, 13 * u, 9 * u}, 4.5f * u, stroke, col);
+      p.stroke({c.x - 1.5f * u, c.y - 4.5f * u, 13 * u, 9 * u}, 4.5f * u, stroke, col);
+      break;
+    case Icon::Phone:
+      // A phone, upright, with a waves mark beside it: the screen sent on.
+      p.stroke({c.x - 9 * u, c.y - 10.5f * u, 12 * u, 21 * u}, 2.8f * u, stroke, col);
+      p.line(P(-5, 7), P(-1, 7), stroke * 0.8f, col);
+      p.arc(P(4, 0), 5 * u, stroke * 0.85f, 0, kPi * 0.36f, col);
+      p.arc(P(4, 0), 8.5f * u, stroke * 0.85f, 0, kPi * 0.36f, col);
+      break;
+    case Icon::Server:
+      // Two stacked boxes with a light each.
+      p.stroke({c.x - 10 * u, c.y - 9.5f * u, 20 * u, 8.5f * u}, 2 * u, stroke, col);
+      p.stroke({c.x - 10 * u, c.y + 1 * u, 20 * u, 8.5f * u}, 2 * u, stroke, col);
+      p.circle(P(-5.5f, -5.25f), 1.4f * u, col);
+      p.circle(P(-5.5f, 5.25f), 1.4f * u, col);
+      p.line(P(1, -5.25f), P(6, -5.25f), stroke * 0.8f, col);
+      p.line(P(1, 5.25f), P(6, 5.25f), stroke * 0.8f, col);
+      break;
+    case Icon::Film:
+      // A strip of film: frame with sprocket holes down both sides.
+      p.stroke({c.x - 9 * u, c.y - 10.5f * u, 18 * u, 21 * u}, 2 * u, stroke, col);
+      p.line(P(-4.5f, -10.5f), P(-4.5f, 10.5f), stroke * 0.8f, col);
+      p.line(P(4.5f, -10.5f), P(4.5f, 10.5f), stroke * 0.8f, col);
+      for (float y : {-6.f, 0.f, 6.f}) {
+        p.rect({c.x - 7.6f * u, c.y + (y - 1.2f) * u, 1.8f * u, 2.4f * u}, 0.5f * u, col);
+        p.rect({c.x + 5.8f * u, c.y + (y - 1.2f) * u, 1.8f * u, 2.4f * u}, 0.5f * u, col);
+      }
+      break;
   }
 }
 

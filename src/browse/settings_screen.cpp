@@ -293,7 +293,10 @@ class SettingsScreen : public Screen {
     Group* g = group(col, "Server");
     jellyfin_ = row(g, "Jellyfin");
     jellyfin_->onActivate = [this] {
-      if (repo() && repo()->signedIn()) b_.openServer();
+      if (repo() && repo()->signedIn())
+        b_.openServer();
+      else
+        b_.host().signIn();
     };
     seerr_ = row(g, "Seerr");
     seerr_->onActivate = [this] {
@@ -561,7 +564,7 @@ class SettingsScreen : public Screen {
     linkedShown_ = r && r->requestsLinked();
     signedInShown_ = in;
     setState(jellyfin_, in, a.jellyfinOnLocal, a.online, a.jellyfin, a.jellyfinLocal);
-    if (!in) jellyfin_->setValue("Not signed in");
+    if (!in) jellyfin_->setValue("Sign in");
     setState(seerr_, a.seerrLinked, a.seerrOnLocal, a.online, a.seerr, a.seerrLocal);
     // Linking needs a Jellyfin session and the network.
     if (!a.seerrLinked) seerr_->setValue(in && r && !r->offline() ? "Link" : "Not linked");

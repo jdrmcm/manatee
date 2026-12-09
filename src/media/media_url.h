@@ -5,6 +5,7 @@
 //   yt:<video id>              a YouTube video
 //   web:<extractor>:<id>       another site yt-dlp knows
 //   web:url:<hash>             a direct media file or stream
+//   web:file:<hash>            a file on the headset (media/local_files.h)
 //   ytc:<channel id>           a YouTube channel (not playable)
 //   ytp:<playlist id>          a YouTube playlist (not playable)
 // The repository keeps them away from the server (no reports, no sync).

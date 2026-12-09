@@ -4,12 +4,14 @@
 // "see all" card. With Seerr linked, discovery rows (Trending, Popular
 // Movies, Popular Shows, Upcoming) follow; they load after the library rows
 // are on screen and never hold them up. Offline, the same page shows what
-// is downloaded.
+// is downloaded. Without a server it starts with the ways in (sign in,
+// files on the headset, a media URL, AirPlay) above the downloads.
 #include <cmath>
 #include <map>
 
 #include "browse/cards.h"
 #include "browse/screens.h"
+#include "browse/start.h"
 #include "core/log.h"
 #include "ui/collections.h"
 
@@ -96,6 +98,8 @@ class HomeScreen : public Screen {
     };
     downloadsTab_ = tabs_->add<ActionButton>(Icon::Download, "Downloads", ActionButton::Kind::Tab);
     downloadsTab_->onActivate = [this] { b_.openDownloads(); };
+    filesTab_ = tabs_->add<ActionButton>(Icon::Folder, "Files", ActionButton::Kind::Tab);
+    filesTab_->onActivate = [this] { b_.openFiles(); };
     // Downloads only, by choice; lit while offline for any reason.
     offlineTab_ = tabs_->add<ActionButton>(Icon::Plane, "Offline", ActionButton::Kind::Tab);
     offlineTab_->onActivate = [this] {
@@ -159,6 +163,23 @@ class HomeScreen : public Screen {
     out->onActivate = [this] { b_.host().signOut(); };
     status_->setVisible(false);
 
+    // No server: the ways in, then whatever is downloaded.
+    start_ = page_->add<Node>();
+    start_->axis = Axis::Column;
+    start_->gap = 12;
+    start_->revealTarget = true;
+    start_->padding = Insets{look::kSide, 150, look::kSide, 56};
+    startTitle_ = start_->add<Label>("Watch something", look::kHero, FontWeight::SemiBold);
+    auto* startLine = start_->add<Label>("No server yet. Play what is on the headset, or sign in to Jellyfin.",
+                                         look::kBody);
+    startLine->color = theme().textCopy;
+    startLine->padding = Insets{0, 0, 0, 30};
+    startRow_ = start_->add<Node>();
+    startRow_->axis = Axis::Row;
+    startRow_->gap = 28;
+    startFirst_ = addStartChoices(b_, startRow_, true);
+    start_->setVisible(repo() && !repo()->signedIn());
+
     rowsBox_ = page_->add<Node>();
     rowsBox_->axis = Axis::Column;
     rowsBox_->align = Align::Stretch;
@@ -175,6 +196,7 @@ class HomeScreen : public Screen {
 
   Node* initialFocus() override {
     if (heroInfo_->shown()) return heroPlay_->visible ? heroPlay_ : heroMore_;
+    if (start_->shown() && startFirst_) return startFirst_;
     if (status_->shown()) return retry_;
     for (auto& r : rows_)
       if (Node* n = r.list->built(std::max(0, r.list->focusedIndex()))) return n;
@@ -199,8 +221,14 @@ class HomeScreen : public Screen {
     if (media::Repository* r = repo()) {
       requestsTab_->setVisible(r->signedIn() && !r->offline());
       offlineTab_->setSelected(r->offline());
-      offlineTab_->setVisible(r->signedIn() || r->offline());
+      offlineTab_->setVisible(r->signedIn());
       signIn_->setVisible(!r->signedIn());
+      bool serverless = !r->signedIn();
+      if (serverless != start_->visible) {
+        start_->setVisible(serverless);
+        if (serverless) status_->setVisible(false);
+        page_->invalidateLayout();
+      }
     }
     // Cycle featured items while focus is elsewhere.
     heroClock_ += dt;
@@ -236,7 +264,7 @@ class HomeScreen : public Screen {
           pendingReady_ = true;
           readySource_ = repo() && repo()->offline() ? "offline" : res.cached ? "cache" : "server";
         }
-      } else if (res.final && rows_.empty() && !res.cached) {
+      } else if (res.final && rows_.empty() && !res.cached && repo() && repo()->signedIn()) {
         showStatus("Can't reach the server", "Check the connection, then try again.");
       }
     });
@@ -278,7 +306,8 @@ class HomeScreen : public Screen {
     std::string heroId = heroIndex_ < home_.featured.size() ? home_.featured[heroIndex_].id : "";
     home_ = h;
     status_->setVisible(false);
-    if (h.rows.empty() && h.libraries.empty()) {
+    bool serverless = repo() && !repo()->signedIn();
+    if (h.rows.empty() && h.libraries.empty() && !serverless) {
       if (repo() && repo()->offline())
         showStatus("Nothing downloaded", "Download movies and shows to watch them without a connection.");
       else
@@ -302,8 +331,8 @@ class HomeScreen : public Screen {
     size_t idx = 0;
     for (size_t i = 0; i < h.featured.size(); ++i)
       if (h.featured[i].id == heroId) idx = i;
-    heroInfo_->setVisible(!h.featured.empty());
-    if (!h.featured.empty()) showHero(idx, true);
+    heroInfo_->setVisible(!h.featured.empty() && !serverless);
+    if (!h.featured.empty() && !serverless) showHero(idx, true);
 
     buildRows();
     // First data in: move focus from the tab bar to the page, unless the
@@ -442,7 +471,9 @@ class HomeScreen : public Screen {
   Backdrop* hero_ = nullptr;
   TopFade* fade_ = nullptr;
   ActionButton *signIn_ = nullptr, *settingsTab_ = nullptr, *youtubeTab_ = nullptr;
-  ActionButton *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr;
+  ActionButton *downloadsTab_ = nullptr, *offlineTab_ = nullptr, *requestsTab_ = nullptr, *filesTab_ = nullptr;
+  Node *start_ = nullptr, *startRow_ = nullptr, *startFirst_ = nullptr;
+  Label* startTitle_ = nullptr;
   std::vector<media::Row> discover_;
   bool discoverAsked_ = false, discoverLogged_ = false, pendingDiscoverReady_ = false;
   double discoverAt_ = 0;

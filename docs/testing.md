@@ -28,7 +28,9 @@ model mapping and library query paths, the repository's store-then-server
 answers (with a fake transport, including the server going away), session
 file permissions, virtual list scrolling and node reuse, the store
 migration from version 1, volume listing from a fake mount table (escaped
-names, markers, a card taken out), the move from the old name (folders
+names, markers, a card taken out), the Files page's places from a fake mount
+table, its folder listing (folders first, by name, hidden entries and
+other files left out) and its item ids, the move from the old name (folders
 moved once with their contents, a new folder winning, an old app still
 running, a failed rename; a card's folder and marker; the old unit), the download queue against a fake
 transport (a dropped connection resumed with a range, pause and resume,
@@ -219,6 +221,9 @@ Commands, separated by `;` or new lines:
 | `tools-update`, `tools-refresh` | fetch the latest yt-dlp and Deno; look for them again |
 | `wait-tools [S]` | wait until no tools check or update runs (give up after S, default 600) |
 | `open-settings` | open Settings |
+| `open-welcome` | show the first-run welcome page alone |
+| `open-files`, `open-airplay` | open the Files page or the AirPlay page (which turns AirPlay on) |
+| `play-file PATH` | play a video file on this machine, as the Files page does |
 | `accent ID` | set the accent (`iris`, `glacier`, `lagoon`, `sage`, `honey`, `coral`, `rose`, `orchid`, `silver`) |
 | `address` | print an `ADDRESS` line: Jellyfin and Seerr on the local or main address, whether a local one is set |
 | `seerr` | print a `SEERR` line: linked, can request |

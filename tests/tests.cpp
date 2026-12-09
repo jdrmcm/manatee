@@ -75,6 +75,7 @@
 #endif
 #include "net/http.h"
 #include "media/volumes.h"
+#include "media/local_files.h"
 #include "scene/screen.h"
 #include "scene/side_panel.h"
 #include "scene/overlay_cards.h"
@@ -1030,6 +1031,56 @@ class FakeVolumes : public media::VolumeSource {
     return true;
   }
 };
+
+// Files on the headset: places, folder listing, item ids.
+static void testLocalFiles() {
+  using namespace media;
+  CHECK(isVideoFile("a.mkv") && isVideoFile("B.MP4") && isVideoFile("x.y.webm"));
+  CHECK(!isVideoFile("a.srt") && !isVideoFile("mkv") && !isVideoFile("notes.txt") && !isVideoFile(".mp4x"));
+  std::string mounts = "proc /proc proc rw 0 0\n"
+                       "/dev/nvme0n1p2 / ext4 rw 0 0\n"
+                       "tmpfs /run/media/deck/tmp tmpfs rw 0 0\n"
+                       "/dev/mmcblk0p1 /run/media/deck/MY\\040CARD exfat rw 0 0\n"
+                       "/dev/sda1 /run/media/deck/sda1 vfat rw 0 0\n"
+                       "/dev/sdb1 /home/deck/other ext4 rw 0 0\n";
+  auto places = localPlaces("/home/deck", mounts, {"/run/media/"});
+  CHECK(places.size() == 3);
+  CHECK(places.size() == 3 && places[0].name == "Videos" && places[0].path == "/home/deck/Videos" && !places[0].removable);
+  CHECK(places.size() == 3 && places[1].card && places[1].name == "microSD card \xC2\xB7 MY CARD" &&
+        places[1].path == "/run/media/deck/MY CARD");
+  CHECK(places.size() == 3 && !places[2].card && places[2].removable && places[2].name == "USB drive");
+
+  std::string dir = tempDir("manatee-test-files");
+  auto touch = [](const std::string& p, size_t n) {
+    std::ofstream f(p);
+    f << std::string(n, 'x');
+  };
+  std::filesystem::create_directories(dir + "/b shows");
+  std::filesystem::create_directories(dir + "/A films");
+  std::filesystem::create_directories(dir + "/.hidden");
+  touch(dir + "/zeta.MKV", 10);
+  touch(dir + "/Alpha.mp4", 20);
+  touch(dir + "/alpha.srt", 5);
+  touch(dir + "/.secret.mp4", 5);
+  std::vector<LocalEntry> list;
+  std::string error;
+  CHECK(listFolder(dir, list, error) && error.empty());
+  CHECK(list.size() == 4);
+  if (list.size() == 4) {
+    CHECK(list[0].folder && list[0].name == "A films");
+    CHECK(list[1].folder && list[1].name == "b shows");
+    CHECK(!list[2].folder && list[2].name == "Alpha.mp4" && list[2].size == 20 && list[2].path == dir + "/Alpha.mp4");
+    CHECK(!list[3].folder && list[3].name == "zeta.MKV" && list[3].modified > 0);
+  }
+  CHECK(!listFolder(dir + "/missing", list, error) && !error.empty() && list.empty());
+
+  Item it = localFileItem("/home/deck/Videos/My Film.2019.mkv");
+  CHECK(it.id.rfind("web:file:", 0) == 0 && it.id.size() == 9 + 16 && isWebId(it.id));
+  CHECK(it.name == "My Film.2019" && it.kind == ItemKind::Video && isPlayable(it));
+  CHECK(localFileItem("/a.mkv").id != localFileItem("/b.mkv").id);
+  CHECK(localFileItem("/a.mkv").id == localFileItem("/a.mkv").id);
+  std::filesystem::remove_all(dir);
+}
 
 static void testVolumes() {
   using namespace media;
@@ -5188,6 +5239,7 @@ int main() {
   testVirtualList();
   testStoreMigration();
   testVolumes();
+  testLocalFiles();
   testOldName();
   testDownloads();
   testSync();

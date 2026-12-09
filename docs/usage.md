@@ -1,5 +1,15 @@
 # Using Manatee
 
+## First run
+
+With no server set up, Manatee opens on a welcome page with four ways
+in: sign in to Jellyfin, play files on the headset, paste a media URL,
+or mirror an iPhone over AirPlay. Later, home shows the same choices
+until a server is signed in, and Settings, Server, Jellyfin signs in.
+
+Files lists the Videos folder in the home folder and any microSD card or
+USB drive. A file plays as it is, with no server.
+
 ## Sign-in
 
 Sign-in asks for the server address, then shows a Quick Connect code to
