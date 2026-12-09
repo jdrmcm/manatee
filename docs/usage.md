@@ -1,0 +1,43 @@
+# Using matinee
+
+## Sign-in
+
+Sign-in asks for the server address, then shows a Quick Connect code to
+approve from another signed-in Jellyfin app. The next step links Seerr
+with the same Jellyfin account (no password, no second approval); it can be
+skipped and done later from the Requests tab. Under Advanced, both steps
+take an optional local address for the home network; it is used while it
+answers as the same server, and the public one otherwise. Settings (the
+gear on the home page) changes the addresses later and shows which one is
+in use; it also holds the accent color, screen placement and each
+library's default languages.
+
+## Downloads
+
+Paste media URL on the Downloads tab plays or downloads a video by its
+address. Downloads carry on after matinee closes, in
+`matinee --download-service` (Settings, Downloads turns it off).
+
+## Desktop controls
+
+The mouse is the controller ray:
+
+- Left click selects. Left drag scrolls the library like a finger, and
+  on the picture it moves the screen.
+- Drag just outside a corner to resize. Drag the arc beyond a corner to
+  turn the screen; double-click it to level it.
+- The wheel scrolls, and pushes and pulls while dragging the screen.
+- Right drag looks around.
+
+Arrow keys navigate, Enter selects, Esc goes back, Space plays or pauses,
+R recenters, M or Tab shows the controls (the quick bar while browsing).
+
+## Logs
+
+The log goes to `$XDG_STATE_HOME/matinee/matinee.log` (the last five runs
+are kept), the download service's to `downloads.log` beside it, and
+UxPlay's output to `airplay.log`.
+
+## Test clips
+
+`tools/make-test-clips.sh` writes test clips into `media/`.
