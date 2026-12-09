@@ -102,8 +102,10 @@ add_library(matinee_core STATIC
   src/gfx/png_writer.cpp
   src/gfx/texture_cache.cpp
   src/gfx/panorama.cpp
+  src/gfx/backdrop_pass.cpp
   src/ui/node.cpp
   src/ui/theme.cpp
+  src/ui/style.cpp
   src/ui/text.cpp
   src/ui/widgets.cpp
   src/ui/collections.cpp

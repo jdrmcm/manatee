@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/paths.h"
 #include "gfx/png_writer.h"
+#include "ui/style.h"
 #include "media/background.h"
 #include "media/jellyfin_api.h"
 #include "media/media_url.h"
@@ -186,6 +187,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
   if (!tintPass_.init()) return false;
+  if (!backdropPass_.init()) return false;
   mainQueue_.setWake(wake);
 
   VideoOptions vo = opts.video;
@@ -3266,7 +3268,15 @@ bool App::renderSurfaces() {
     screenSurface_->end();
     drawn = true;
   }
+  // Make the blurred world behind again where it changed.
+  if (mode_ != Mode::Play && browserSurface_)
+    checkBackdrop(browserSurface_.get(), geom_.pose, browser_->panel.root.dirty);
+  for (auto& h : panels_.all())
+    if (h->shown && h->surface) checkBackdrop(h.get(), h->pl.pose, h->panel->root.dirty);
   if (mode_ != Mode::Play && browserSurface_ && browser_->panel.root.dirty) {
+    Pose pose = geom_.flat() ? geom_.pose : geom_.pose * Pose{{0, 0, geom_.radius}, {}};
+    setBackdropFor(browserSurface_.get(), browserSurface_->width, browserSurface_->height,
+                   behindFor(pose, geom_.width, geom_.height, geom_.flat() ? 0 : geom_.radius, false));
     const RenderTarget& t = browserSurface_->begin();
     t.bind();
     gl::enableSrgbWrite(true);
@@ -3277,8 +3287,63 @@ bool App::renderSurfaces() {
     drawn = true;
   }
   Vec3 tn = tint();
-  drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); });
+  auto before = [&](HostedPanel& h) {
+    setBackdropFor(&h, h.panel->width, h.panel->height,
+                   behindFor(h.pl.pose, h.pl.width, h.pl.height, 0, mode_ == Mode::Play));
+  };
+  drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); }, before);
+  ui::setBackdrop({});
   return drawn;
+}
+
+BehindView App::behindFor(const Pose& pose, float width, float height, float radius, bool occluded) const {
+  BehindView v;
+  v.pose = pose;
+  v.width = width;
+  v.height = height;
+  v.radius = radius;
+  v.eye = head_.position;
+  v.panorama = scene_.panorama;
+  v.panoramaWidth = pano_.width();
+  v.level = scene_.panoramaLevel;
+  v.toPano = (scene_.room.orientation * Quat::axisAngle({0, 1, 0}, scene_.panoramaYaw)).conjugate();
+  v.passthrough = scene_.passthrough;
+  if (occluded) {
+    v.occluder = true;
+    v.occluderPose = geom_.pose;
+    v.occluderWidth = geom_.width;
+    v.occluderHeight = geom_.height;
+  }
+  return v;
+}
+
+void App::checkBackdrop(const void* key, const Pose& pose, bool& dirty) {
+  // A picture this soft changes little with small moves: make it again
+  // after a few centimetres or a step in the light.
+  BackdropKey k;
+  k.panorama = scene_.panorama;
+  k.level = std::round(scene_.panoramaLevel * 20) / 20;
+  k.passthrough = std::round(scene_.passthrough * 20) / 20;
+  k.eye = head_.position;
+  k.at = pose.position;
+  k.turn = pose.orientation;
+  k.play = mode_ == Mode::Play;
+  auto it = backdropKeys_.find(key);
+  if (it != backdropKeys_.end()) {
+    const BackdropKey& o = it->second;
+    bool same = o.panorama == k.panorama && o.level == k.level && o.passthrough == k.passthrough &&
+                o.play == k.play && length(o.eye - k.eye) < 0.03f && length(o.at - k.at) < 0.03f &&
+                std::fabs(o.turn.x * k.turn.x + o.turn.y * k.turn.y + o.turn.z * k.turn.z + o.turn.w * k.turn.w) > 0.9998f;
+    if (same) return;
+  }
+  backdropKeys_[key] = k;
+  dirty = true;
+}
+
+void App::setBackdropFor(const void* key, int w, int h, const BehindView& v) {
+  int bw = std::max(8, w / 12), bh = std::max(8, h / 12);
+  unsigned tex = backdropPass_.render(key, bw, bh, v);
+  ui::setBackdrop({tex, Vec2{float(w), float(h)}});
 }
 
 void App::presented() {
@@ -3302,7 +3367,8 @@ void App::buildScene() {
     l.surface = screen;
     l.width = geom_.width;
     l.height = geom_.height;
-    l.blend = false;
+    // Pages that show the world behind them blend; video never does.
+    l.blend = mode_ != Mode::Play;
     if (geom_.flat()) {
       l.shape = Layer::Shape::Quad;
       l.pose = geom_.pose;

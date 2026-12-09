@@ -21,9 +21,9 @@ constexpr float kBannerH = 300;
 class BannerFade : public Node {
  public:
   void drawSelf(Painter& p) override {
-    Color bg = look::bg();
-    p.rect(frame, 0, bg.withAlpha(0.8f));
-    p.gradient({frame.x, frame.y + frame.h * 0.35f, frame.w, frame.h * 0.65f + 1}, bg.withAlpha(0), bg, true);
+    // Darken the banner rather than frost it.
+    p.rect(frame, 0, scrimColor().withAlpha(0.55f));
+    drawPageVeil(p, {frame.x, frame.y + frame.h * 0.35f, frame.w, frame.h * 0.65f + 1}, 0, 1, true);
   }
 };
 

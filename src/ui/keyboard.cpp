@@ -105,7 +105,7 @@ void Key::drawSelf(Painter& p) {
 void Keyboard::drawSelf(Painter& p) {
   // The keys sit on a tray, a shade lighter than the page.
   p.rect(frame, kKeyRadius + kTrayPad, kTray);
-  p.stroke(frame, kKeyRadius + kTrayPad, 1.5f, theme().panelBorder);
+  drawRim(p, frame, kKeyRadius + kTrayPad, 0.5f);
 }
 
 Keyboard::Keyboard(Layout layout, std::vector<std::string> shortcuts, float unit) {

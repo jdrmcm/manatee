@@ -66,10 +66,12 @@ HostedPanel* PanelHost::hit(const Ray& ray, float& bestT, Vec2& bestPx) {
   return best;
 }
 
-bool PanelHost::render(Painter& painter, const std::function<void(const RenderTarget&)>& after) {
+bool PanelHost::render(Painter& painter, const std::function<void(const RenderTarget&)>& after,
+                       const std::function<void(HostedPanel&)>& before) {
   bool drawn = false;
   for (auto& h : panels_) {
     if (!h->surface || !h->shown || !h->panel->root.dirty) continue;
+    if (before) before(*h);
     const RenderTarget& t = h->surface->begin();
     t.bind();
     gl::enableSrgbWrite(true);

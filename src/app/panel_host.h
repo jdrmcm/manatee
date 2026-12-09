@@ -52,7 +52,9 @@ class PanelHost {
   static bool project(const HostedPanel& h, const Ray& ray, float& t, Vec2& px);
   // Draws shown panels that changed, then runs `after` on each one drawn.
   // True if any was.
-  bool render(Painter& painter, const std::function<void(const RenderTarget&)>& after = {});
+  // `before` runs before each one is drawn.
+  bool render(Painter& painter, const std::function<void(const RenderTarget&)>& after = {},
+              const std::function<void(HostedPanel&)>& before = {});
   void clear() { panels_.clear(); }
 
  private:

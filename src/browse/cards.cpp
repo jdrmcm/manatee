@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 
 #include "browse/browser.h"
 #include "media/item_facts.h"
@@ -275,8 +276,8 @@ void Card::drawSelf(Painter& p) {
   Rect r{c.x - base.w * 0.5f * grow, c.y - base.h * 0.5f * grow, base.w * grow, base.h * grow};
   float radius = round ? r.w * 0.5f : th.radiusCard * grow;
 
-  drawElevation(p, r, radius, lift);
-  if (image_.alpha < 1) p.rect(r, radius, placeholder_ ? Color::hex(0x16181CFF) : th.placeholder);
+  drawCardUnder(p, r, radius, k);
+  if (image_.alpha < 1) p.rect(r, radius, th.placeholder);
   bool more = style_ == Style::More || more_;
   if (more) drawIcon(p, Icon::Grid, {c.x, c.y - 22}, 40, mix(th.textDim, th.text, lift));
   if (!fallbackText_.empty() && image_.alpha < 1) {
@@ -290,8 +291,7 @@ void Card::drawSelf(Painter& p) {
   }
   image_.draw(p, r, radius, Color{1, 1, 1, 1});
   // A soft light across the top of a lifted card, and the press flash.
-  drawSheen(p, r, radius, lift);
-  drawFlash(p, r, radius, k.press);
+  drawCardOver(p, r, radius, k);
 
   // Watched state.
   if (hasItem_) {
@@ -370,7 +370,7 @@ void Card::drawSelf(Painter& p) {
       float x = round ? cx - t.width * 0.5f : cx;
       return Vec2{std::round(x), std::round(y)};
     };
-    Color titleCol = mix(Color::hex(0xD5DAE1FF), th.text, lift);
+    Color titleCol = mix(th.textCard, th.text, lift);
     float y = ty + kTitlePx;
     if (video) {
       for (auto& line : titleLines_) {
@@ -479,24 +479,79 @@ bool Backdrop::animateSelf(float dt) {
   return moving;
 }
 
+namespace {
+
+// How far the scrim darkens the picture at x: near solid where the text
+// sits, gone at the right. Linear light again, so it stays high on the
+// text side.
+const float kScrimStops[][2] = {{0, 0.93f}, {560, 0.88f}, {900, 0.66f}, {1180, 0.3f}, {1450, 0.0f}};
+float scrimAt(float x) {
+  for (int i = 0; i + 1 < 5; ++i)
+    if (x <= kScrimStops[i + 1][0]) {
+      float t = (x - kScrimStops[i][0]) / (kScrimStops[i + 1][0] - kScrimStops[i][0]);
+      return lerpf(kScrimStops[i][1], kScrimStops[i + 1][1], clampf(t, 0, 1));
+    }
+  return 0;
+}
+
+// The picture at full color, fading out by its own alpha only at the
+// bottom where the page takes over; `ys` and `bottom` give that fade.
+void drawWhole(Painter& p, const ui::ImageSlot& slot, float alpha, const float* ys, int rows,
+               const std::function<float(float)>& bottom) {
+  unsigned tex = 0;
+  Rect dst, uv;
+  if (!slot.resolve({0, 0, 1920, 1080}, false, {0.5f, 0.2f}, tex, dst, uv)) return;
+  alpha *= slot.alpha;
+  for (int j = 0; j < rows; ++j) {
+    Rect cell{0, ys[j], 1920, ys[j + 1] - ys[j]};
+    if (cell.h <= 0) continue;
+    float a0 = alpha * bottom(cell.y), a1 = alpha * bottom(cell.bottom());
+    if (a0 + a1 < 0.004f) continue;
+    Color cs[4] = {{1, 1, 1, a0}, {1, 1, 1, a0}, {1, 1, 1, a1}, {1, 1, 1, a1}};
+    Rect cuv{uv.x + (cell.x - dst.x) / dst.w * uv.w, uv.y + (cell.y - dst.y) / dst.h * uv.h, cell.w / dst.w * uv.w,
+             cell.h / dst.h * uv.h};
+    p.image(tex, cell, cs, 0, cuv);
+  }
+}
+
+// The picture keeps its color and contrast. A dark scrim comes in
+// from the text side, the top and the bottom, and only past the middle of
+// the bottom fade does the picture give way to the page; nothing light
+// lies over it.
+void drawScrimmed(Painter& p, const ui::ImageSlot& cur, const ui::ImageSlot& prev, float k, float vis,
+                  float solidFrom) {
+  float top = std::max(221.f, solidFrom - 420);
+  float mid = (top + solidFrom) * 0.5f;
+  const float ys[] = {0, 220, top, mid, solidFrom};
+  auto bottom = [&](float y) { return y <= mid ? 1.f : 1 - clampf((y - mid) / std::max(1.f, solidFrom - mid), 0, 1); };
+  float shown = std::max(cur.alpha * k, k < 1 ? prev.alpha : 0.f);
+  if (k < 1) drawWhole(p, prev, vis, ys, 4, bottom);
+  drawWhole(p, cur, vis * k, ys, 4, bottom);
+  if (shown < 0.004f) return;
+  const float xs[] = {0, 560, 900, 1180, 1450, 1920};
+  auto topAt = [&](float y) { return y <= 220 ? 0.6f * (1 - y / 220) : 0.f; };
+  auto lowAt = [&](float y) { return y <= top ? 0.f : 0.7f * clampf((y - top) / std::max(1.f, mid - top), 0, 1); };
+  Color sc = ui::scrimColor();
+  for (int j = 0; j < 4; ++j)
+    for (int i = 0; i < 5; ++i) {
+      Rect cell{xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]};
+      if (cell.w <= 0 || cell.h <= 0) continue;
+      auto a = [&](float x, float y) {
+        float s = 1 - (1 - scrimAt(x)) * (1 - topAt(y)) * (1 - lowAt(y));
+        return sc.withAlpha(shown * s * bottom(y));
+      };
+      Color cs[4] = {a(cell.x, cell.y), a(cell.right(), cell.y), a(cell.right(), cell.bottom()), a(cell.x, cell.bottom())};
+      if (cs[0].a + cs[1].a + cs[2].a + cs[3].a < 0.004f) continue;
+      p.gradient(cell, cs);
+    }
+}
+
+}  // namespace
+
 void Backdrop::drawSelf(Painter& p) {
-  Rect r{0, 0, 1920, 1080};
   float k = fade_.running() ? fade_.value() : 1.f;
   float vis = 1.f - 0.6f * dim_;
-  if (k < 1) prev_.draw(p, r, 0, Color{1, 1, 1, vis}, false, {0.5f, 0.2f});
-  p.pushOpacity(k);
-  cur_.draw(p, r, 0, Color{1, 1, 1, vis}, false, {0.5f, 0.2f});
-  p.popOpacity();
-  Color bg = look::bg();
-  // Blending is in linear light, where a dark veil reads weaker than its
-  // alpha: keep the text side close to solid and ease out from there.
-  const float stops[][2] = {{0, 0.97f}, {560, 0.93f}, {900, 0.72f}, {1180, 0.35f}, {1450, 0.0f}};
-  for (int i = 0; i + 1 < 5; ++i)
-    p.gradient({stops[i][0], 0, stops[i + 1][0] - stops[i][0], 1080}, bg.withAlpha(stops[i][1]),
-               bg.withAlpha(stops[i + 1][1]), false);
-  p.gradient({0, 0, 1920, 220}, bg.withAlpha(0.65f), bg.withAlpha(0.0f), true);
-  p.gradient({0, solidFrom - 420, 1920, 420}, bg.withAlpha(0.0f), bg, true);
-  p.rect({0, solidFrom, 1920, 1080 - solidFrom}, 0, bg);
+  drawScrimmed(p, cur_, prev_, k, vis, solidFrom);
 }
 
 // ---------------------------------------------------------------- MetaRow
@@ -533,7 +588,7 @@ void MetaRow::drawSelf(Painter& p) {
   const Theme& th = theme();
   float x = frame.x;
   float cy = frame.center().y;
-  Color text = Color::hex(0xD3D8DFFF);
+  Color text = th.textMeta;
   for (size_t i = 0; i < parts_.size() && i < shaped_.size(); ++i) {
     const ShapedText& t = shaped_[i];
     float base = std::round(cy + (t.ascender + t.descender) * 0.5f);
@@ -544,14 +599,14 @@ void MetaRow::drawSelf(Painter& p) {
         break;
       case Kind::Box: {
         Rect b{x, cy - 16, t.width + 20, 32};
-        p.stroke(b, 6, 2, Color::hex(0xFFFFFF80));
+        p.stroke(b, 6, 2, th.chipBorder);
         p.text(t, {std::round(x + 10), base}, text);
         x += b.w;
         break;
       }
       case Kind::Badge: {
         Rect b{x, cy - 16, t.width + 20, 32};
-        p.rect(b, 6, Color::hex(0xFFFFFF26));
+        p.rect(b, 6, th.chip);
         p.text(t, {std::round(x + 10), base}, th.text);
         x += b.w;
         break;

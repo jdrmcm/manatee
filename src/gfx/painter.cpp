@@ -25,6 +25,11 @@ uniform sampler2D u_atlas;
 uniform sampler2D u_image;
 out vec4 o_color;
 
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 vec3 toLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
@@ -77,6 +82,7 @@ void main() {
   } else if (mode == 3) {
     tex = texture(u_image, v_uv);
     if (v_shape.z > 0.0) cov = clamp(0.5 - sdRoundRect(v_local, v_shape.xy, v_shape.z), 0.0, 1.0);
+    if (v_params.z > 0.0) tex.rgb = max(tex.rgb + (hash(gl_FragCoord.xy) - 0.5) * v_params.z, 0.0);
   } else if (mode == 4) {
     float d = sdTriangle(v_local, v_shape.xy, v_shape.zw, v_params.zw) - v_params.y + 1.0;
     cov = clamp(0.5 - d, 0.0, 1.0);
@@ -200,6 +206,20 @@ void Painter::gradient(const Rect& r, Color from, Color to, bool vertical) {
   quad(r, r.center(), from, shape, params, {0, 0, 0, 0}, corners);
 }
 
+void Painter::stroke(const Rect& r, float radius, float width, Color top, Color bottom) {
+  radius = std::min(radius, std::min(r.w, r.h) * 0.5f);
+  float shape[4] = {r.w * 0.5f, r.h * 0.5f, radius, width};
+  float params[4] = {1, 0, 0, 0};
+  Color corners[4] = {top, top, bottom, bottom};
+  quad(r.inset(-1), r.center(), top, shape, params, {0, 0, 0, 0}, corners);
+}
+
+void Painter::gradient(const Rect& r, const Color corners[4]) {
+  float shape[4] = {r.w * 0.5f + 2, r.h * 0.5f + 2, 0, 0};
+  float params[4] = {0, 0, 0, 0};
+  quad(r, r.center(), corners[0], shape, params, {0, 0, 0, 0}, corners);
+}
+
 void Painter::stroke(const Rect& r, float radius, float width, Color c) {
   radius = std::min(radius, std::min(r.w, r.h) * 0.5f);
   float shape[4] = {r.w * 0.5f, r.h * 0.5f, radius, width};
@@ -262,6 +282,28 @@ void Painter::image(GLuint tex, const Rect& r, Color tint, float radius, Rect uv
   float shape[4] = {r.w * 0.5f, r.h * 0.5f, radius, 0};
   float params[4] = {3, 0, 0, 0};
   quad(r, r.center(), tint, shape, params, uv);
+}
+
+void Painter::image(GLuint tex, const Rect& r, const Color corners[4], float radius, Rect uv, float grain) {
+  setImage(tex);
+  float shape[4] = {r.w * 0.5f, r.h * 0.5f, radius, 0};
+  float params[4] = {3, 0, grain, 0};
+  quad(r, r.center(), corners[0], shape, params, uv, corners);
+}
+
+void Painter::keepInside(const Rect& r, float radius) {
+  flush();
+  // Multiply what is there by the shape's coverage.
+  glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
+  Rect all{-offsets_.back().x, -offsets_.back().y, float(w_), float(h_)};
+  float shape[4] = {r.w * 0.5f, r.h * 0.5f, std::min(radius, std::min(r.w, r.h) * 0.5f), 0};
+  float params[4] = {0, 0, 0, 0};
+  std::vector<float> saved = opacity_;
+  opacity_.assign(1, 1.0f);
+  quad(all, r.center(), Color{1, 1, 1, 1}, shape, params);
+  opacity_ = saved;
+  flush();
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void Painter::setImage(GLuint tex) {

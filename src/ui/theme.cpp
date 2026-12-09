@@ -7,10 +7,16 @@ namespace mt::ui {
 
 namespace {
 
+const AccentOption& optionFor(const std::string& id) {
+  for (auto& o : accentOptions())
+    if (id == o.id) return o;
+  return optionFor(kDefaultAccent);
+}
+
 Theme& mutableTheme() {
   static Theme t = [] {
     Theme x;
-    deriveAccent(x, Color::hex(accentOptions().front().rgba));
+    deriveAccent(x, Color::hex(optionFor(kDefaultAccent).rgba));
     return x;
   }();
   return t;
@@ -32,7 +38,7 @@ const Theme& theme() { return mutableTheme(); }
 
 const std::vector<AccentOption>& accentOptions() {
   // Soft, light tones: none is a pure primary, and all hold up next to the
-  // white focus and in a dim room. The first is the default.
+  // white focus and in a dim room.
   static const std::vector<AccentOption> v = {
       {"iris", "Iris", 0x9C9CF5FF},   {"glacier", "Glacier", 0x78B4F0FF}, {"lagoon", "Lagoon", 0x4FC7B6FF},
       {"sage", "Sage", 0x95CC8FFF},   {"honey", "Honey", 0xE2BC6AFF},     {"coral", "Coral", 0xF0937EFF},
@@ -59,11 +65,9 @@ void deriveAccent(Theme& t, Color base) {
 }
 
 void setAccent(const std::string& id) {
-  const AccentOption* pick = &accentOptions().front();
-  for (auto& o : accentOptions())
-    if (id == o.id) pick = &o;
-  deriveAccent(mutableTheme(), Color::hex(pick->rgba));
-  currentId() = pick->id;
+  const AccentOption& pick = optionFor(id);
+  deriveAccent(mutableTheme(), Color::hex(pick.rgba));
+  currentId() = pick.id;
 }
 
 const std::string& accentId() { return currentId(); }

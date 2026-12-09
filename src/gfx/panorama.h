@@ -58,6 +58,7 @@ class Panorama {
   bool step();
   // 0 until the whole texture is up.
   GLuint texture() const { return ready_ ? tex_ : 0; }
+  int width() const { return width_; }
   bool loading() const { return loading_; }
   bool failed() const { return failed_; }
   const std::string& path() const { return path_; }
@@ -65,6 +66,7 @@ class Panorama {
  private:
   std::string path_;
   GLuint tex_ = 0;
+  int width_ = 0;
   bool ready_ = false, loading_ = false, failed_ = false;
   // Upload progress: the level and the next row.
   int level_ = 0, row_ = 0;

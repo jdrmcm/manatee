@@ -1,24 +1,60 @@
 # UI look
 
-The pages and player panels follow a TV look: calm dark surfaces, large
-rounded cards, pill buttons, grouped lists, clear type and short eased
-motion. Everything stays easy to hit with a ray and to reach with the
-stick.
+The pages and player panels are glass with deep sea water in it, over
+the environment. The UI follows a TV layout: large rounded cards, pill
+buttons, grouped lists, clear type and short eased motion. Everything
+stays easy to hit with a ray and to reach with the stick.
+
+## Look
+
+`src/ui/style.*` holds the drawing: surfaces, the page, controls, rows,
+switches, cards and the hover, focus and press states. Widgets call it;
+the values are tokens in `src/ui/theme.h`.
+
+- **Glass**: pages and panels show the world behind them blurred,
+  darkened and tinted a cool blue, with faint light from above instead
+  of a milky layer, so they read dark over a bright sky. Rims are lit
+  from the top and shadows are soft.
+- **Controls** are neutral glass, Play included. Hover and focus light a
+  glow round the item instead of a brighter fill, and focus is a white
+  ring in a glow of the accent. Toggles are switches.
+- **Accent**: only in small places: progress, check marks, a switch that
+  is on, the chosen tab's glowing underline and the focus glow.
+- **Type**: group headings and the view menu's captions are small
+  capitals.
+- **Artwork** keeps its color: backdrops on detail pages and the home
+  hero get a dark scrim from the text side, the top and the bottom, and
+  fade into the page only at the very bottom; posters and cards get a
+  thin lit edge and no sheen.
+
+Panels are compositor layers, so nothing can blur what the compositor
+draws behind them. The glass is faked (`gfx/backdrop_pass.*`): before a
+panel redraws, a small texture (a twelfth of the panel's size) gets the
+panorama looked up in the direction from the eye through each point of
+the panel, from a coarse mip level with 24 taps spread over about 7
+degrees, then darkened so white text keeps its contrast. Where the
+screen is behind a panel it comes out as dark smoke. The panel draws
+that texture as its background. The app makes it again when the
+environment, the passthrough level, the eye or the panel moves by more
+than a few centimetres. Over Void the glass is a dark grey.
+
+The screen layer blends while it shows pages (round corners, the world
+behind); video stays opaque.
 
 ## Tokens
 
 `src/ui/theme.h` holds every value the widgets draw with. Pages and panels
 read them; nothing else picks its own colors or timings.
 
-- **Colors** (`Theme`): the page (near black), panel surfaces (opaque, a
-  little lighter at the top than at the bottom, with a hairline border),
-  popups (a shade lighter), grouped lists and their separators, three text
-  levels (text, dim, faint), control fills at rest and under the ray, the
-  light primary fill with dark text, the focus ring, the sheen and the
-  press flash. The accent comes from Settings (`setAccent`) with its
-  shades; it marks the chosen value, a switch that is on, progress and
-  live states, and little else.
-- **Radii**: 36 px for panels, 18 px for cards, groups and tiles, 14 px
+- **Colors** (`Theme`): opaque shades of the page, panels and popups
+  (they stand in where there is no backdrop and set the text contrast),
+  grouped lists and their separators, three text levels (text, dim,
+  faint), glass fills for controls, tiles and wells, the glow round a
+  lifted item, the focus ring, the sheen and the press flash. The accent
+  comes from Settings (`setAccent`, Lagoon by default) with its shades;
+  it marks the chosen value, a switch that is on, progress and live
+  states, and little else.
+- **Radii**: 40 px for panels, 22 px for cards, groups and tiles, 18 px
   for rows; buttons are full pills or circles.
 - **Spacing**: steps of 4, 8, 12, 16, 24, 32 and 48 px. Pages keep 96 px
   at the sides.
@@ -26,14 +62,14 @@ read them; nothing else picks its own colors or timings.
   26, 30, 52 and 64 px (`browse::look` names them for the pages). 20 px is
   the floor on panels and 21 px on pages, from the 26 px per degree rule
   in [architecture.md](architecture.md) (Comfort).
-- **Elevation**: a resting shadow (for Play and the light buttons) and a
-  lifted one (hover and focus).
+- **Elevation**: a resting shadow (for cards and the filled buttons) and
+  a lifted one (hover and focus).
 - **Motion** (`ui::motion`): hover, focus and press chase their targets
   with time constants of 35 to 60 ms (settled in 0.1 to 0.2 s); a press
   pulse runs 0.24 s; page moves 0.26 s. No overshoot.
 
 Blending happens in linear light, where a little transparency shows a
-lot: panels stay opaque, and translucent fills use small alphas.
+lot: translucent fills use small alphas.
 
 ## States
 
@@ -42,10 +78,10 @@ Every control draws its state the same way, through the helpers in
 `drawFlash`, `drawFocusRing`):
 
 - **Hover** (the ray on it) is the main highlight: the control scales up
-  a little (cards 6%, buttons 5%, rows 1%), its fill brightens, a soft
-  shadow grows under it and a light sheen runs down from its top.
+  a little (cards 5%, buttons 4%, rows 1%), a pale glow grows round it,
+  its rim brightens and a soft shadow grows under it.
 - **Focus** from the stick or keys lifts it the same way and adds a thin
-  ring just outside it.
+  white ring just outside it, in a glow of the accent.
 - **Press** dips it 4% and brightens it. A click or the confirm key
   starts a pulse (`Node::trigger`): a 50 ms dip that eases back over
   190 ms, so a short press is still seen.
@@ -62,22 +98,22 @@ state the last input left.
 ## Widgets
 
 - `Button` (player panels): round icon buttons and pills. `primary` is
-  light with a dark glyph (Play), `quiet` is bare until pointed at
-  (transport and track buttons), selected fills with the accent.
-- `ActionButton` (pages): Primary (light pill, dark text), Secondary and
-  Pill (quiet frosted fill), Tab (bare until chosen), Choice (accent when
-  chosen).
+  brighter glass (Play), `quiet` is bare until pointed at (transport and
+  track buttons), selected is the brightest glass.
+- `ActionButton` (pages): Primary (brighter glass), Secondary and Pill
+  (quiet glass), Tab (bare until chosen, then an underline in the
+  accent), Choice (brighter glass when chosen).
 - `Tile` (the view menu): an icon in a round well, a title and its value;
   the well fills with the accent when the switch is on; a chevron when it
   opens a list; artwork in place of the icon for the environment.
 - `ListItem`: a row in a picker list with a check on the chosen one.
 - `Row` and `Group`: a grouped list as in TV settings. A row has a title,
   an optional line under it, and a value on the right: a chevron where it
-  opens a list or a page, On or Off for a switch (On in the accent), the
+  opens a list or a page, a switch (the accent when on), the
   title itself for an action (Sign out in red). A group draws the rounded
   surface, the heading above it and a note under it.
-- `Card` (pages): artwork that lifts with a sheen and shadow under the
-  ray; a ring for keyboard focus.
+- `Card` (pages): artwork with a thin lit edge that lifts with a glow
+  and shadow under the ray; a ring for keyboard focus.
 - `MetaRow` (pages): a line of chips: text, a dimmer text ("Ends at"),
   the rating in an outline, badges (4K, Dolby Vision), a star score, and
   Rotten Tomatoes and IMDb marks drawn from shapes. On detail pages faint
@@ -92,7 +128,7 @@ state the last input left.
 
 The controls over the bottom of the picture hold the bar, the time gone
 and the time left under its ends with the chapter between them, and one
-row: audio and subtitles on the left, back 10 s, Play (largest, light)
+row: audio and subtitles on the left, back 10 s, Play (largest)
 and forward 10 s in the middle, comments on the right.
 
 The view menu (the quick bar) under the screen has two captioned rows of

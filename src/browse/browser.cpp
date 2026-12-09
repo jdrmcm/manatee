@@ -30,8 +30,9 @@ class Browser::Root : public Node {
  public:
   Browser* b = nullptr;
   void draw(Painter& p) override {
-    p.rect({0, 0, float(kWidth), float(kHeight)}, 0, look::bg());
+    drawPage(p, {0, 0, float(kWidth), float(kHeight)});
     Node::draw(p);
+    drawPageOver(p, {0, 0, float(kWidth), float(kHeight)});
     float k = b->blackout_.value;
     if (k > 0.002f) p.rect({0, 0, float(kWidth), float(kHeight)}, 0, Color{0, 0, 0, k});
     if (b->loading_) drawSpinner(p, {kWidth * 0.5f, kHeight * 0.5f}, 34, b->spin_, Color::hex(0xF2F4F7DD));
@@ -413,29 +414,9 @@ void ActionButton::drawButton(Painter& p) {
   float radius = r.h * 0.5f;
   bool primary = kind_ == Kind::Primary;
   bool chosen = selected_ && kind_ == Kind::Choice;
-
-  // Primary: light with dark text. The rest: a quiet frosted fill that
-  // brightens under the ray. Tabs are bare until chosen or pointed at.
-  Color fill, fg;
-  if (primary) {
-    fill = mix(th.primary, th.primaryHover, k.lift);
-    fg = th.textOnPrimary;
-  } else if (chosen) {
-    fill = mix(th.accent, mix(th.accent, Color::hex(0xFFFFFFFF), 0.2f), k.lift);
-    fg = th.textOnAccent;
-  } else if (tab) {
-    Color rest = selected_ ? th.controlHover : th.control.withAlpha(0);
-    fill = mix(rest, selected_ ? Color::hex(0xFFFFFF47) : th.control, k.lift);
-    fg = mix(selected_ ? th.text : th.textDim, th.text, k.lift);
-  } else {
-    fill = mix(th.control, th.controlHover, k.lift);
-    fg = th.text;
-  }
-  if (!tab) drawElevation(p, r, radius, k.lift, primary);
-  if (fill.a > 0.002f) p.rect(r, radius, fill);
-  if (!tab) drawSheen(p, r, radius, k.lift);
-  drawFlash(p, r, radius, k.press);
-  drawFocusRing(p, r, radius, k.focus);
+  ControlKind kind = primary ? ControlKind::Primary : chosen ? ControlKind::Chosen
+                   : tab ? ControlKind::Tab : ControlKind::Secondary;
+  Color fg = drawControl(p, r, radius, k, kind, selected_, true);
 
   bool hasText = !label_.empty();
   float iconW = icon_ != Icon::None ? 32 * scale : 0;
@@ -459,9 +440,10 @@ void ActionButton::drawButton(Painter& p) {
   }
   if (progress_ >= 0) {
     Rect bar{r.x + radius, r.bottom() - 13 * scale, r.w - 2 * radius, 5 * scale};
-    p.rect(bar, 2.5f * scale, primary ? Color::hex(0x0000002E) : Color::hex(0xFFFFFF40));
+    bool dark = primary && fg.r + fg.g + fg.b < 1.5f;
+    p.rect(bar, 2.5f * scale, dark ? Color::hex(0x0000002E) : Color::hex(0xFFFFFF40));
     p.rect({bar.x, bar.y, std::max(bar.h, bar.w * clampf(progress_, 0, 1)), bar.h}, 2.5f * scale,
-           primary ? th.textOnPrimary : th.accent);
+           dark ? fg : primary ? Color::hex(0xFFFFFFFF) : th.accent);
   }
 }
 

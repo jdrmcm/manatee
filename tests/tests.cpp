@@ -87,6 +87,7 @@
 #include "app/player_ui.h"
 #include "ui/collections.h"
 #include "ui/focus.h"
+#include "ui/style.h"
 #include "ui/theme.h"
 
 using namespace mt;
@@ -2311,7 +2312,8 @@ static void testEnvironments() {
 // Every accent carries readable text and has its own shades.
 static void testAccents() {
   CHECK(ui::accentOptions().size() >= 8 && ui::accentOptions().size() <= 10);
-  CHECK(std::string(ui::accentOptions().front().id) == ui::kDefaultAccent);
+  CHECK(std::any_of(ui::accentOptions().begin(), ui::accentOptions().end(),
+                    [](const ui::AccentOption& o) { return std::string(o.id) == ui::kDefaultAccent; }));
   Color bg = Color::hex(0x0D0F13FF);
   for (auto& o : ui::accentOptions()) {
     ui::Theme t;
@@ -2329,6 +2331,26 @@ static void testAccents() {
   CHECK(near(ui::theme().accent.g, ((0x4FC7B6FF >> 16) & 255) / 255.f));
   ui::setAccent("no-such-accent");
   CHECK(ui::accentId() == ui::kDefaultAccent);
+}
+
+// Body text stays readable on the page and panels, and headings keep
+// their size or grow.
+static void testStyles() {
+  const ui::Theme& th = ui::theme();
+  Color page = th.page, panel = th.panel;
+  page.a = panel.a = 1;
+  CHECK(ui::contrast(th.text, page) >= 7);
+  CHECK(ui::contrast(th.text, panel) >= 7);
+  CHECK(ui::contrast(th.textDim, panel) >= 4.5f);
+  CHECK(ui::typeFor(ui::TextRole::Section, ui::type::kSection, FontWeight::SemiBold, th.text).px >= ui::type::kPageSmall);
+  CHECK(ui::typeFor(ui::TextRole::Title, 52, FontWeight::SemiBold, th.text).px >= 52);
+  CHECK(ui::typeFor(ui::TextRole::GroupHeading, 24, FontWeight::SemiBold, th.text).px >= ui::type::kPageSmall);
+  ShapedText t;
+  t.glyphs = {{1, 0, 0, 0}, {2, 10, 0, 1}, {3, 20, 0, 2}};
+  t.width = 30;
+  ui::applyTracking(t, 2);
+  CHECK(near(t.glyphs[2].x, 24) && near(t.width, 34));
+  CHECK(ui::upperAscii("Next up é") == "NEXT UP é");
 }
 
 // ---------------------------------------------------------------- YouTube
@@ -4974,6 +4996,7 @@ int main() {
   testPinned();
   testEnvironments();
   testAccents();
+  testStyles();
   testFacing();
   testSidePanel();
   testMove();

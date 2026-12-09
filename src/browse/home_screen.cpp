@@ -31,8 +31,7 @@ class TopFade : public Node {
   float amount = 0;
   void drawSelf(Painter& p) override {
     if (amount <= 0.002f) return;
-    Color bg = look::bg();
-    p.gradient({0, 0, 1920, 110}, bg.withAlpha(amount), bg.withAlpha(0), true);
+    drawPageVeil(p, {0, 0, 1920, 110}, amount, 0, true);
   }
 };
 
