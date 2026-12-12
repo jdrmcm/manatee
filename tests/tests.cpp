@@ -856,6 +856,10 @@ class FakeTransport : public net::Transport {
     res.status = 200;
     if (r.url.find("/Items/m1") != std::string::npos)
       res.body = R"({"Id":"m1","Type":"Movie","Name":"Fresh name"})";
+    else if (r.url.find("/Shows/s1/Episodes") != std::string::npos)
+      res.body = R"({"Items":[{"Id":"e1","Type":"Episode","MediaSources":[{"Id":"a","Size":1000},{"Id":"b","Size":9}]},
+                    {"Id":"e2","Type":"Episode","MediaSources":[{"Id":"c","Size":500}]},
+                    {"Id":"e3","Type":"Episode"}]})";
     else
       res.status = 404;
     return res;
@@ -893,6 +897,28 @@ static void testRepositoryCache() {
   run(2);
   CHECK(got.size() == 2 && got[0].cached && !got[0].final && got[0].value.name == "Fresh name");
   CHECK(got[1].ok && !got[1].cached && got[1].final);
+  // Download sizes: the first source of each episode, summed; a film's
+  // known size without asking.
+  std::vector<Result<int64_t>> sizes;
+  auto sizeCb = [&](const Result<int64_t>& r) { sizes.push_back(r); };
+  Item show;
+  show.id = "s1";
+  show.kind = ItemKind::Series;
+  repo.downloadSize(show, sizeCb);
+  Item film;
+  film.id = "m2";
+  film.kind = ItemKind::Movie;
+  film.sources.push_back({});
+  film.sources[0].size = 42;
+  repo.downloadSize(film, sizeCb);
+  for (int i = 0; i < 1500 && sizes.size() < 2; ++i) {
+    main.drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(sizes.size() == 2);
+  CHECK(sizes.size() == 2 && sizes[0].ok && sizes[1].ok && sizes[0].value + sizes[1].value == 1542);
+  CHECK(bytesText(4200000000) == "4.2 GB" && bytesText(850000000) == "850 MB" && bytesText(123000000000) == "123 GB");
+
   // Server gone: the cached copy still comes, then a failure marked cached.
   t.down = true;
   got.clear();

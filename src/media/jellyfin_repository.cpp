@@ -488,6 +488,39 @@ void JellyfinRepository::personItems(const Item& person, Callback<std::vector<It
   }, cb);
 }
 
+void JellyfinRepository::downloadSize(const Item& item, Callback<int64_t> cb) {
+  bool group = item.kind == ItemKind::Series || item.kind == ItemKind::Season;
+  if (!group && !item.sources.empty() && item.sources[0].size > 0) {
+    deliver<int64_t>(cb, {item.sources[0].size, true, false, true, {}});
+    return;
+  }
+  // The same episodes and file DownloadManager::addGroup picks: the first
+  // source, played as is.
+  std::string path;
+  if (group) {
+    std::string seriesId = item.kind == ItemKind::Series ? item.id : item.seriesId;
+    path = "/Shows/" + seriesId + "/Episodes?userId=" + session_.userId +
+           "&isMissing=false&fields=MediaSources&enableImages=false&enableUserData=false";
+    if (item.kind == ItemKind::Season) path += "&seasonId=" + item.id;
+  } else {
+    path = "/Items/" + item.id + "?userId=" + session_.userId + "&fields=MediaSources";
+  }
+  pool_.post([this, path, group, cb] {
+    net::Response r = get(path, 30000);
+    json j = parseJson(r.body);
+    int64_t total = 0;
+    if (r.ok() && !j.is_discarded()) {
+      std::vector<Item> items = group ? jf::parseItems(j) : std::vector<Item>{jf::parseItem(j)};
+      for (const Item& it : items)
+        if (!it.sources.empty() && (!group || it.kind == ItemKind::Episode)) total += it.sources[0].size;
+    }
+    if (total > 0)
+      deliver<int64_t>(cb, {total, true, false, true, {}});
+    else
+      deliver<int64_t>(cb, {0, false, false, true, r.ok() ? "size unknown" : "server error"});
+  });
+}
+
 std::string JellyfinRepository::libraryOf(const Item& item) {
   std::string key = jf::libraryKey(item);
   if (key.empty()) return {};

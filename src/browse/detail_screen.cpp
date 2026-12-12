@@ -23,6 +23,7 @@
 // Library shows missing seasons Seerr knows about get Request too.
 #include <cctype>
 #include <cmath>
+#include <map>
 
 #include "browse/cards.h"
 #include "browse/detail_parts.h"
@@ -1226,30 +1227,37 @@ class DetailScreen : public Screen {
       }
       return "";
     };
+    std::vector<SizeRow> sizeRows;
+    // With nothing downloaded yet, the size goes after `base`, now if known
+    // and else when it arrives.
+    auto detail = [&](const media::Item& it, const std::string& st, const std::string& base) -> std::string {
+      if (!st.empty()) return st;
+      sizeRows.push_back({it.id, int(opts.size()) - 1, base});
+      wantSize(it);
+      auto found = sizes_.find(it.id);
+      return found != sizes_.end() && found->second > 0 ? withSize(base, found->second) : base;
+    };
     if (r->canDownload()) {
       if (seasonIndex_ >= 0 && seasonIndex_ < int(seasons_.size())) {
         const media::Item& season = seasons_[seasonIndex_];
         std::string n = season.childCount > 0 ? std::to_string(season.childCount) + " episodes" : "";
-        std::string st = state(season, season.childCount);
         opts.push_back(season.name.empty() ? "This season" : season.name);
-        details.push_back(st.empty() ? n : st);
+        details.push_back(detail(season, state(season, season.childCount), n));
         acts.push_back([r, season] { r->download(season); });
       }
       opts.push_back("Whole show");
       int episodes = 0;
       for (auto& season : seasons_) episodes += std::max(0, season.childCount);
-      std::string st = state(item_, episodes);
-      details.push_back(!st.empty() ? st
-                        : item_.childCount > 0 ? std::to_string(item_.childCount) +
-                                                     (item_.childCount == 1 ? " season" : " seasons")
-                                               : "");
+      std::string n = item_.childCount > 0
+                          ? std::to_string(item_.childCount) + (item_.childCount == 1 ? " season" : " seasons")
+                          : "";
+      details.push_back(detail(item_, state(item_, episodes), n));
       media::Item show = item_;
       acts.push_back([r, show] { r->download(show); });
       if (shownEpisode_ >= 0 && shownEpisode_ < int(episodeItems_.size())) {
         const media::Item& ep = episodeItems_[shownEpisode_];
-        std::string st = state(ep);
         opts.push_back(media::episodeCode(ep) + "  \xC2\xB7  " + ep.name);
-        details.push_back(st.empty() ? media::runtimeText(ep.runtime) : st);
+        details.push_back(detail(ep, state(ep), media::runtimeText(ep.runtime)));
         acts.push_back([r, ep] { r->download(ep); });
       }
     }
@@ -1261,6 +1269,7 @@ class DetailScreen : public Screen {
     }
     if (opts.empty()) return;
     closePopup();
+    sizeRows_ = std::move(sizeRows);
     auto* scrim = root_->add<Scrim>();
     scrim->width = 1920;
     scrim->height = 1080;
@@ -1283,6 +1292,28 @@ class DetailScreen : public Screen {
     b_.focus().setFocus(popup_->selectedNode());
   }
 
+  static std::string withSize(const std::string& base, int64_t bytes) {
+    std::string size = media::bytesText(bytes);
+    return base.empty() ? size : base + "  \xC2\xB7  " + size;
+  }
+
+  // Asks once per item for the bytes a download of it takes; the answer
+  // fills in the open download menu.
+  void wantSize(const media::Item& it) {
+    media::Repository* r = repo();
+    if (!r || it.id.empty() || sizes_.count(it.id)) return;
+    sizes_[it.id] = -1;  // asked
+    std::weak_ptr<bool> alive = alive_;
+    std::string id = it.id;
+    r->downloadSize(it, [this, alive, id](const media::Result<int64_t>& res) {
+      if (alive.expired() || !res.final) return;
+      sizes_[id] = res.ok ? res.value : 0;
+      if (!res.ok || !popup_) return;
+      for (auto& row : sizeRows_)
+        if (row.id == id) popup_->setDetail(row.option, withSize(row.base, res.value));
+    });
+  }
+
   void closePopup() {
     if (!scrim_) return;
     bool picking = picker_ != nullptr;
@@ -1291,6 +1322,7 @@ class DetailScreen : public Screen {
     root_->removeChild(scrim_);
     scrim_ = nullptr;
     popup_ = nullptr;
+    sizeRows_.clear();
     picker_ = nullptr;
     linkPopup_ = nullptr;
     returnTo_ = nullptr;
@@ -1623,6 +1655,15 @@ class DetailScreen : public Screen {
   std::string rowSeason_;                   // episode pages: the season in the row
   Node* scrim_ = nullptr;
   Popup* popup_ = nullptr;
+  // Download sizes by item id: -1 asked, 0 unknown. The rows of the open
+  // download menu that wait for one.
+  std::map<std::string, int64_t> sizes_;
+  struct SizeRow {
+    std::string id;
+    int option;
+    std::string base;
+  };
+  std::vector<SizeRow> sizeRows_;
   SeasonPicker* picker_ = nullptr;
   media::Item view_;  // Seerr's view of a library show
   bool hasView_ = false;

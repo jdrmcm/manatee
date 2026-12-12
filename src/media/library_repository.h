@@ -138,6 +138,7 @@ class LibraryRepository : public Repository {
   bool signedIn() const override { return online_ && sessionOk_; }
   bool canDownload() const override;
   void download(const Item& item) override;
+  void downloadSize(const Item& item, Callback<int64_t> cb) override;
   void pauseDownload(const Item& item, bool pause) override;
   void removeDownload(const Item& item) override;
   int removeWatchedDownloads() override;

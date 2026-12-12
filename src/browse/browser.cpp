@@ -473,7 +473,12 @@ Popup::Popup(const std::string& title, const std::vector<std::string>& options, 
     auto* item = list->add<ListItem>(options[i], i < int(details.size()) ? details[i] : "", i == selected);
     item->onActivate = [onPick, i] { onPick(i); };
     if (i == selected || !selectedNode_) selectedNode_ = item;
+    items_.push_back(item);
   }
+}
+
+void Popup::setDetail(int i, const std::string& detail) {
+  if (i >= 0 && i < int(items_.size())) items_[i]->setDetail(detail);
 }
 
 // ---------------------------------------------------------------- spinner

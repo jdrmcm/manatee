@@ -60,6 +60,7 @@ class JellyfinRepository : public Repository {
   void collection(const Item& item, Callback<Row> cb) override;
   void person(const Person& p, Callback<Item> cb) override;
   void personItems(const Item& person, Callback<std::vector<Item>> cb) override;
+  void downloadSize(const Item& item, Callback<int64_t> cb) override;
   // The library an item is in (stored after the first lookup). Blocking:
   // worker threads only.
   std::string libraryOf(const Item& item);

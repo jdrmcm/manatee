@@ -1100,6 +1100,11 @@ void LibraryRepository::downloadVideo(const Item& item, int maxHeight) {
   if (canDownload()) downloads_->add(item);
 }
 
+void LibraryRepository::downloadSize(const Item& item, Callback<int64_t> cb) {
+  if (!canDownload() || isWebId(item.id) || isRequestItem(item)) return fail(cb, "not available");
+  online_->downloadSize(item, guard<int64_t>(cb));
+}
+
 void LibraryRepository::pauseDownload(const Item& item, bool pause) { downloads_->pause(item, pause); }
 
 void LibraryRepository::removeDownload(const Item& item) { downloads_->remove(item); }

@@ -205,6 +205,7 @@ class Tile : public Node {
 class ListItem : public Node {
  public:
   ListItem(std::string title, std::string detail, bool selected);
+  void setDetail(const std::string& d);
   Vec2 measureContent(FontSystem& fonts) override;
   void drawSelf(Painter& p) override;
   bool selected;

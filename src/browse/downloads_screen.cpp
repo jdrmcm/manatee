@@ -14,11 +14,13 @@
 
 #include "browse/cards.h"
 #include "browse/screens.h"
+#include "media/item_facts.h"
 #include "media/media_url.h"
 
 namespace mt::browse {
 
 using namespace ui;
+using media::bytesText;
 using media::DownloadEntry;
 using media::DownloadState;
 using media::ItemKind;
@@ -27,15 +29,6 @@ namespace {
 
 constexpr float kConfirmSeconds = 4;
 const Vec2 kThumb{192, 108};
-
-std::string bytesText(int64_t b) {
-  char buf[32];
-  double gb = double(b) / 1e9;
-  if (gb >= 100) std::snprintf(buf, sizeof buf, "%.0f GB", gb);
-  else if (gb >= 1) std::snprintf(buf, sizeof buf, "%.1f GB", gb);
-  else std::snprintf(buf, sizeof buf, "%.0f MB", b <= 0 ? 0.0 : std::max(1.0, double(b) / 1e6));
-  return buf;
-}
 
 std::string join(const std::vector<std::string>& parts) {
   std::string s;

@@ -51,6 +51,8 @@ int yearsBetween(const std::string& fromIso, const std::string& toIso);
 std::string todayIso();
 // "$165 million", "$1.2 billion", "$850,000". Empty for 0.
 std::string moneyText(int64_t usd);
+// "850 MB", "4.2 GB", "120 GB".
+std::string bytesText(int64_t bytes);
 // "Behind the Scenes" for "BehindTheScenes"; "Extra" when empty.
 std::string extraTypeName(const std::string& type);
 

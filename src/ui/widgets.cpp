@@ -618,6 +618,13 @@ ListItem::ListItem(std::string title, std::string detail, bool sel)
   focusable = true;
 }
 
+void ListItem::setDetail(const std::string& d) {
+  if (d == detail_) return;
+  detail_ = d;
+  shapedValid_ = false;
+  invalidateLayout();  // a second line makes the row taller
+}
+
 Vec2 ListItem::measureContent(FontSystem& fonts) {
   const Theme& th = theme();
   if (!shapedValid_) {

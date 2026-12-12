@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "browse/screens.h"
+#include "media/item_facts.h"
 #include "media/local_files.h"
 
 namespace mt::browse {
@@ -13,15 +14,6 @@ namespace mt::browse {
 using namespace ui;
 
 namespace {
-
-std::string sizeOf(int64_t b) {
-  char buf[32];
-  double gb = double(b) / 1e9;
-  if (gb >= 100) std::snprintf(buf, sizeof buf, "%.0f GB", gb);
-  else if (gb >= 1) std::snprintf(buf, sizeof buf, "%.1f GB", gb);
-  else std::snprintf(buf, sizeof buf, "%.0f MB", b <= 0 ? 0.0 : std::max(1.0, double(b) / 1e6));
-  return buf;
-}
 
 class FilesScreen : public Screen {
  public:
@@ -121,7 +113,7 @@ class FilesScreen : public Screen {
       const media::LocalEntry& e = shown_[k];
       Row* r = entries_->addRow(e.name, Row::Kind::Chevron, e.folder ? Icon::Folder : Icon::Film);
       r->revealTarget = true;
-      if (!e.folder) r->setValue(sizeOf(e.size));
+      if (!e.folder) r->setValue(media::bytesText(e.size));
       std::string p = e.path;
       bool folder = e.folder;
       r->onActivate = [this, p, folder] {

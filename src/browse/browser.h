@@ -388,9 +388,12 @@ class Popup : public ui::Box {
   Popup(const std::string& title, const std::vector<std::string>& options, int selected,
         std::function<void(int)> onPick, const std::vector<std::string>& details = {});
   ui::Node* selectedNode() const { return selectedNode_; }
+  // Changes the second line of option `i`.
+  void setDetail(int i, const std::string& detail);
 
  private:
   ui::Node* selectedNode_ = nullptr;
+  std::vector<ui::ListItem*> items_;
 };
 
 // A QR code on a white square with its quiet zone (a dark square while

@@ -90,6 +90,9 @@ class Repository {
   virtual void removeDownload(const Item& item) {}
   // Removes downloads that are played. Returns how many.
   virtual int removeWatchedDownloads() { return 0; }
+  // Bytes download() would fetch: the file, or the files of every episode
+  // in a season or show. `ok` clear when unknown.
+  virtual void downloadSize(const Item& item, Callback<int64_t> cb) {}
   virtual DownloadInfo downloadInfo(const Item& item) const { return {}; }
   virtual std::vector<DownloadEntry> downloadEntries() const { return {}; }
   virtual StorageInfo storage() const { return {}; }

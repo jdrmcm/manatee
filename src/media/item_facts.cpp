@@ -257,6 +257,15 @@ std::string todayIso() {
   return buf;
 }
 
+std::string bytesText(int64_t b) {
+  char buf[32];
+  double gb = double(b) / 1e9;
+  if (gb >= 100) std::snprintf(buf, sizeof buf, "%.0f GB", gb);
+  else if (gb >= 1) std::snprintf(buf, sizeof buf, "%.1f GB", gb);
+  else std::snprintf(buf, sizeof buf, "%.0f MB", b <= 0 ? 0.0 : std::max(1.0, double(b) / 1e6));
+  return buf;
+}
+
 std::string moneyText(int64_t usd) {
   if (usd <= 0) return {};
   char buf[48];
