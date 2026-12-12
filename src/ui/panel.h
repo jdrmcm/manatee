@@ -40,6 +40,7 @@ class PointerRouter : public NodeObserver {
     if (hovered_ == n) hovered_ = nullptr;
     if (pressed_ == n) pressed_ = nullptr;
     if (scroller_ == n) scroller_ = nullptr;
+    if (clicked_ == n) clicked_ = nullptr;
   }
   // `root` is the tree under the pointer, `hit` the node under it (or
   // null), `pos` in that tree's pixels. `beyondSlop`: the pointer has moved
@@ -65,6 +66,7 @@ class PointerRouter : public NodeObserver {
   Node* hovered_ = nullptr;
   Node* pressed_ = nullptr;
   Node* scroller_ = nullptr;
+  Node* clicked_ = nullptr;  // during onClick, until it is deleted
   bool wasDown_ = false;
   bool direct_ = false;     // the pressed widget takes the drag itself
   bool dragged_ = false;    // moved past the slop since the press

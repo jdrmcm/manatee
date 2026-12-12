@@ -108,8 +108,9 @@ class FilesScreen : public Screen {
     return {};
   }
 
-  // Lists `path`, focusing the entry at `focusPath` if it is there.
-  void open(const std::string& path, const std::string& focusPath) {
+  // Lists `path`, focusing the entry at `focusPath` if it is there. Takes
+  // copies: a row's own callback calls this, and clearing the rows frees it.
+  void open(std::string path, std::string focusPath) {
     path_ = path;
     std::string error;
     bool ok = media::listFolder(path, shown_, error);

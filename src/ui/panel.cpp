@@ -104,7 +104,13 @@ void PointerRouter::update(Node* root, Node* hit, Vec2 pos, bool down, bool beyo
       pressed_ = nullptr;
       n->setPressed(false);
       if (direct_) n->onPointer({PointerEvent::Up, pos});
-      if (hit == n && onClick) onClick(n);
+      if (hit == n && onClick) {
+        // The click may delete the node (a list that rebuilds itself).
+        clicked_ = n;
+        onClick(n);
+        if (!clicked_) hit = nullptr;
+        clicked_ = nullptr;
+      }
     }
     direct_ = dragged_ = unclaimed_ = false;
   }
