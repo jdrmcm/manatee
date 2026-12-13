@@ -311,6 +311,11 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
     // (low_delay: a mirror stream has no reordered pictures); pictures show
     // as soon as they are decoded. The sound buffer is what the picture
     // ends up waiting for, so it is short (docs/architecture.md, AirPlay).
+    // Decoded in software: the Frame's V4L2 decoder failed on a mirror
+    // stream, and the switch to software mid-stream lost the reference
+    // pictures (green blocks until the phone's next key picture, which may
+    // never come). A phone's H.264 decodes at about three times real time
+    // on one core of the Frame.
     char audioBuffer[32];
     std::snprintf(audioBuffer, sizeof audioBuffer, "%.3f", extra.liveAudioBuffer);
     std::vector<std::pair<std::string, std::string>> opts = {
@@ -322,6 +327,7 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
         {"stream-buffer-size", "4k"},
         {"vd-lavc-o", "flags=+low_delay"},
         {"vd-lavc-threads", "1"},
+        {"hwdec", "no"},
         {"untimed", "yes"},
         {"video-sync", "desync"},
         {"framedrop", "no"},
@@ -461,7 +467,8 @@ static void dropHardware(MpvBackend::Impl* d, const char* why, bool switchNow) {
 // Called after events: did mpv fall back, or does the hardware hand over
 // 8-bit pictures for a deeper stream?
 static void checkDecoder(MpvBackend::Impl* d) {
-  if (!d->opts.autoHwdec || d->hwDropped) return;
+  // A live stream decodes in software and says nothing about the hardware.
+  if (!d->opts.autoHwdec || d->hwDropped || d->live) return;
   const PlaybackStats& st = d->stats;
   // Learn the depth once decoding runs: the decoder fills in the profile,
   // and software output shows it in the pixel format.

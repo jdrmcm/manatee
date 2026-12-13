@@ -1566,15 +1566,27 @@ announcer never opens a socket on the network.
 ### The relay
 
 mpv opens `<cache>/airplay.sdp` (H.264 and L16 on two local ports) with
-lavf's RTP demuxer and plays it like any other file, with the hardware
-decoder. Two things about UxPlay's stream need the relay in between:
+lavf's RTP demuxer and plays it like any other file, but decoded in
+software. On the Frame the V4L2 decoder failed at the start of a real
+iPhone's stream, mpv went on in software from the middle of it, and with
+the reference pictures gone the screen showed green blocks until the
+phone's next key picture, which comes only when the picture changes size.
+A phone's H.264 decodes at about three times real time on one core of the
+Frame (a 1080p 8 Mbit/s clip: 179 pictures a second, one thread,
+`low_delay`). A live stream also never counts for or against the hardware
+in the decode policy. Two things about UxPlay's stream need the relay in
+between:
 
 - Every picture carries the same RTP timestamp: UxPlay pushes the pictures
   into its pipeline without times. mpv then makes up times of its own,
   reports an A/V desync, and in tests the picture fell seconds behind. The
   relay stamps each picture (all packets up to the marker bit) with its
   arrival time at 90 kHz, and numbers the packets itself, so a new UxPlay
-  pipeline (after a size change) does not look like lost packets.
+  pipeline (after a size change) does not look like lost packets. Over
+  Wi-Fi pictures often arrive in bursts, several in one tick, and mpv
+  drops a picture whose time is not after the last one ("Invalid video
+  timestamp"), so each picture is stamped at least 1 ms after the one
+  before.
 - The phone sends a key picture only when mirroring starts or the picture
   changes size. A player that starts listening after the first picture
   would wait until the phone turned. So from the picture that carries a

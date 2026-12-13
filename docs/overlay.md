@@ -186,7 +186,10 @@ Passthrough on the quick bar, and no panorama is loaded.
 - `VREvent_Quit` ends the run with `AcknowledgeQuit_Exiting`; SIGTERM,
   SIGINT and SIGHUP end it as in the other modes.
 - The headset going off (`VREvent_TrackedDeviceUserInteractionEnded`)
-  pauses as Hidden does in the OpenXR mode; on again resumes focus.
+  pauses as Hidden does in the OpenXR mode, once it has stayed off for
+  3 s; on again resumes focus. The sensor reports "off" for half a second
+  now and then while the headset is worn, and Hidden also drops an
+  AirPlay phone and reconnects the Jellyfin cast session.
 - Scripts work: `point`, `down`, `up` and `click` act as the laser on
   the screen, keys go in as keys, `quit` quits. `shot` is not supported.
 

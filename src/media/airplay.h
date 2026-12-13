@@ -12,7 +12,7 @@
 // mpv: it stamps each picture with its arrival time, keeps everything from
 // the stream's start until mpv listens, and then hands it all over, so mpv
 // always begins at the key picture. mpv plays the two streams from an SDP
-// file like any video, with the hardware decoder.
+// file like any video, decoded in software (see mpv_backend.cpp).
 //
 // Here: UxPlay's command line, its output read as events, the SDP, the RTP
 // details, the state of a mirror session (no network, no threads), the
@@ -206,6 +206,7 @@ class AirplayRelay {
   size_t auKeptStart_ = 0;      // where it starts in kept_
   int64_t baseNs_ = -1;         // arrival of the first packet
   uint32_t auTs_ = 0;
+  bool auTsSet_ = false;        // auTs_ holds the previous picture's time
   uint16_t videoSeq_ = 0;
   std::vector<std::vector<uint8_t>> kept_;
   size_t keptBytes_ = 0;

@@ -432,11 +432,17 @@ void AirplayRelay::send(int port, const uint8_t* pkt, size_t n) {
 void AirplayRelay::onVideo(uint8_t* pkt, size_t n, int64_t nowNs) {
   ++stats_.videoPackets;
   if (n < 12) return;
-  if (baseNs_ < 0) baseNs_ = nowNs;
+  if (baseNs_ < 0) baseNs_ = nowNs, auTsSet_ = false;
   if (auStart_) {
     // Every packet of a picture gets the arrival time of its first, at
     // 90 kHz, from one second on (lavf takes a timestamp of 0 for "none").
-    auTs_ = uint32_t(90000 + uint64_t(nowNs - baseNs_) * 9 / 100000);
+    // Pictures often come in bursts over Wi-Fi, several in the same tick;
+    // mpv drops a picture whose time is not after the one before
+    // ("Invalid video timestamp"), so each is at least 1 ms after the last.
+    uint32_t ts = uint32_t(90000 + uint64_t(nowNs - baseNs_) * 9 / 100000);
+    if (auTsSet_ && int32_t(ts - auTs_) < 90) ts = auTs_ + 90;
+    auTs_ = ts;
+    auTsSet_ = true;
     auSps_ = false;
     if (!attached_) {
       if (!keeping_) clearKept();  // only the picture in progress is kept

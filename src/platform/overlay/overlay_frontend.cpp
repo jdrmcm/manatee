@@ -376,6 +376,13 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
   std::map<int, std::unique_ptr<OverlaySurface>> cards_;
   void presentCards(const SceneFrame& scene, uint32_t& sort, float alpha);
   bool quit_ = false;
+  // The headset's sensor says "off" for a moment now and then (a nudge, a
+  // look under it). Hidden pauses a film and drops an AirPlay phone, so it
+  // waits until the headset has been off this long.
+  static constexpr double kOffGraceS = 3.0;
+  double offSince_ = -1;  // when the headset went off; -1: on, or already hidden
+  bool offPending_ = false;
+  void checkHeadsetOff(double now);
   vr::TrackedDevicePose_t poses_[vr::k_unMaxTrackedDeviceCount] = {};
 
   vr::VROverlayHandle_t dim_ = vr::k_ulOverlayHandleInvalid;
@@ -537,19 +544,34 @@ void OverlayFrontend::pollSystemEvents() {
         break;
       case vr::VREvent_TrackedDeviceUserInteractionStarted:
         if (e.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd && app_) {
-          LOGI("overlay: headset on");
-          app_->setLifecycle(Lifecycle::Focused);
+          if (offPending_) {
+            LOGI("overlay: headset on again within %.0f s; carrying on", kOffGraceS);
+          } else {
+            LOGI("overlay: headset on");
+            app_->setLifecycle(Lifecycle::Focused);
+          }
+          offPending_ = false;
         }
         break;
       case vr::VREvent_TrackedDeviceUserInteractionEnded:
-        if (e.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd && app_) {
+        if (e.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd && app_ && !offPending_) {
           LOGI("overlay: headset off");
-          app_->setLifecycle(Lifecycle::Hidden);
+          offPending_ = true;
+          offSince_ = -1;  // stamped by checkHeadsetOff with the loop's clock
         }
         break;
       default: break;
     }
   }
+}
+
+void OverlayFrontend::checkHeadsetOff(double now) {
+  if (!offPending_) return;
+  if (offSince_ < 0) offSince_ = now;
+  if (now - offSince_ < kOffGraceS) return;
+  offPending_ = false;
+  LOGI("overlay: headset off for %.0f s", kOffGraceS);
+  app_->setLifecycle(Lifecycle::Hidden);
 }
 
 Pose OverlayFrontend::devicePose(vr::TrackedDeviceIndex_t d, bool& valid) const {
@@ -925,6 +947,7 @@ int OverlayFrontend::run() {
     double now = std::chrono::duration<double>(Clock::now() - start).count();
     float dt = last > 0 ? float(now - last) : 0.f;
     last = now;
+    checkHeadsetOff(now);
     script_.step(now, *this);
     // A script's simulated right hand ends with the script.
     if (simPointer_ && !script_.active()) simPointer_ = false;

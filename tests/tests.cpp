@@ -5179,6 +5179,14 @@ static void testAirplay() {
     udpTo(p.videoIn, rtp(96, 2, 7, true, {0x41, 0x03}));  // UxPlay's numbers start again
     got = udpRead(vout, 1000, 1);
     CHECK(got.size() == 1 && !got.empty() && rtpSeq(got[0]) == uint16_t(lastSeq + 1) && r.stats().attached);
+    // A burst: pictures back to back still get times 1 ms or more apart.
+    uint32_t before = got.empty() ? 0 : rtpTs(got[0]);
+    for (uint8_t k = 0; k < 3; ++k) udpTo(p.videoIn, rtp(96, uint16_t(10 + k), 7, true, {0x41, k}));
+    got = udpRead(vout, 1000, 3);
+    CHECK(got.size() == 3);
+    if (got.size() == 3)
+      CHECK(int32_t(rtpTs(got[0]) - before) >= 90 && int32_t(rtpTs(got[1]) - rtpTs(got[0])) >= 90 &&
+            int32_t(rtpTs(got[2]) - rtpTs(got[1])) >= 90);
     auto sound = udpRead(aout, 300, 3);
     CHECK(sound.size() == 3 && !sound.empty() && sound[0].size() == 12 + 441 * 4);
     r.detach();
