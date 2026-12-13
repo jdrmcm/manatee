@@ -1934,6 +1934,16 @@ is a whole multiple of the film's frame rate and at least 72 Hz (24 fps at
 rate the frames actually come at wins over what the runtime reports (see
 Presenting frames in XR).
 
+## One copy at a time
+
+A start takes `instance.lock` in the settings folder (flock, with the
+process id in it) before it opens the log files or the download queue.
+If another copy holds it, the new one logs "Manatee is already running"
+to stderr and exits with status 3; opening the launcher twice would
+otherwise stack two screens. If the file cannot be opened at all, the
+start logs that and goes on without the check. The background download service does not take it, and runs
+with another `--config-dir` (scripted tests) have their own.
+
 ## Logs
 
 Every run writes its log to `$XDG_STATE_HOME/manatee/manatee.log`

@@ -1,6 +1,9 @@
+#include <fcntl.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -169,6 +172,22 @@ int main(int argc, char** argv) {
   if (service) {
     for (auto& n : moved) LOGI("%s", n.c_str());
     return bg::runService(launch);
+  }
+  // One copy at a time per settings folder: opening the launcher twice
+  // would stack two screens. The second copy says so and leaves, before
+  // it touches the log files or the download queue. (Runs with their own
+  // --config-dir, as scripted tests use, do not get in the way.)
+  std::string instancePath = (o.app.configDir.empty() ? mt::configDir() : o.app.configDir) + "/instance.lock";
+  bg::QueueLock instance(instancePath);
+  mt::ensureDir(o.app.configDir.empty() ? mt::configDir() : o.app.configDir);
+  if (int fd = ::open(instancePath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644); fd < 0) {
+    LOGW("could not open %s (%s); not checking for another copy", instancePath.c_str(), std::strerror(errno));
+  } else {
+    ::close(fd);
+    if (!instance.tryLock()) {
+      LOGI("Manatee is already running (pid %d); this copy exits", instance.holderPid());
+      return 3;
+    }
   }
   {
     // The log file, and the frame log when MANATEE_FRAMELOG or
