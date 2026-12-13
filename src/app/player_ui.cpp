@@ -160,13 +160,18 @@ void PlayerUI::buildUpNext() {
   const Theme& th = theme();
   Node& root = upNext.root;
   root.padding = Insets::all(kMargin);
-  root.align = Align::Stretch;
+  // The card sits at the bottom of the texture at its content's height: the
+  // texture has room for a detail of two lines, and the placement in the app
+  // counts from the bottom edge.
+  root.align = Align::End;
+  root.justify = Align::End;
   upNextBox_ = root.add<Box>();
+  upNextBox_->width = float(upNext.width) - 2 * kMargin;
   upNextBox_->frosted = true;
   upNextBox_->radius = th.radiusPanel - 8;
   upNextBox_->shadowBlur = 24;
   upNextBox_->axis = Axis::Row;
-  upNextBox_->padding = Insets::all(16);
+  upNextBox_->padding = Insets::all(th.space4);
   upNextBox_->gap = 20;
   upNextBox_->align = Align::Center;
   upNextImage_ = upNextBox_->add<Image>();

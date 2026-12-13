@@ -91,7 +91,7 @@ class PlayerUI {
   ui::Panel badge{150, 150};
   ui::Panel notice{600, 124};
   ui::Panel picker{760, 640};
-  ui::Panel upNext{700, 236};
+  ui::Panel upNext{700, 290};  // room for a detail of two lines
 
   // The accent changed: colors kept outside the draw calls follow.
   void themeChanged();
