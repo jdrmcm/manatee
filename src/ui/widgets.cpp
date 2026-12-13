@@ -529,6 +529,11 @@ void Button::drawSelf(Painter& p) {
   ControlKind kind = selected_ ? ControlKind::Chosen : danger ? ControlKind::Danger
                    : primary ? ControlKind::Primary : quiet ? ControlKind::Quiet : ControlKind::Secondary;
   Color fg = drawControl(p, r, radius, k, kind, selected_, enabled);
+  if (hold_ > 0) {
+    p.pushClip({r.x, r.y, r.w * hold_, r.h});
+    p.rect(r, radius, danger ? th.dangerHoldFill : th.accent);
+    p.popClip();
+  }
 
   if (style_ == Style::Round) {
     drawIcon(p, icon_, c, iconSize * scale, fg);
@@ -541,6 +546,23 @@ void Button::drawSelf(Painter& p) {
       p.text(shaped_, {std::round(bx), std::round(baseline)}, fg);
     }
   }
+}
+
+bool Button::animateSelf(float dt) {
+  if (holdSeconds <= 0) return false;
+  float was = hold_;
+  if (pressed && enabled && !held_) {
+    hold_ = std::min(1.f, hold_ + dt / holdSeconds);
+    if (hold_ >= 1) {
+      held_ = true;
+      if (onHold) onHold();
+    }
+  } else if (!pressed) {
+    held_ = false;
+    hold_ = std::max(0.f, hold_ - dt * 5);  // drains in 0.2 s
+  }
+  if (hold_ != was) invalidate();
+  return hold_ != was || (pressed && !held_);
 }
 
 // ---------------------------------------------------------------- Tile

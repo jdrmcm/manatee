@@ -385,63 +385,66 @@ void PlayerUI::buildQuickBar() {
   env_ = tile(view, Icon::Landscape, "Environment", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
   env_->chevron = true;
   passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
-  // Overlay mode: the background dim, black behind the screen, in steps, in place of
-  // the environment and passthrough. Built like the brightness tile.
-  dimTile_ = view->add<Box>();
-  dimTile_->tile = true;
-  dimTile_->radius = th.radiusCard;
-  dimTile_->axis = Axis::Row;
-  dimTile_->align = Align::Center;
-  dimTile_->width = kTileW;
-  dimTile_->height = Tile::kHeight;
-  dimTile_->padding = Insets{12, 0, 6, 0};
-  dimTile_->gap = th.space1;
+  // A tile that holds its own minus and plus at its right end. The words
+  // take what room the buttons leave and cut with an ellipsis if they
+  // must, so the buttons always stay inside the tile.
+  struct Stepper {
+    Box* tile;
+    Label* value;
+    Button *less, *more;
+  };
+  auto stepper = [&](Node* r, Icon icon, const char* title, float w, std::function<void(int)> step) {
+    constexpr float kPadL = 12, kPadR = 10, kButton = 48, kWordsPad = 4;
+    const float gap = th.space2;
+    Stepper st;
+    st.tile = r->add<Box>();
+    st.tile->tile = true;
+    st.tile->radius = th.radiusCard;
+    st.tile->axis = Axis::Row;
+    st.tile->align = Align::Center;
+    st.tile->width = w;
+    st.tile->height = Tile::kHeight;
+    st.tile->padding = Insets{kPadL, 0, kPadR, 0};
+    st.tile->gap = gap;
+    st.tile->add<IconWell>(icon);
+    Node* words = st.tile->add<Node>();
+    words->axis = Axis::Column;
+    words->padding = Insets{kWordsPad, 0, 0, 0};
+    words->width = 0;  // measures as nothing: it gets the spare room
+    words->grow = 1;
+    float room = w - kPadL - kPadR - 2 * Tile::kWell - 2 * kButton - 3 * gap - kWordsPad;
+    auto* name = words->add<Label>(title, th.textBody, FontWeight::SemiBold);
+    name->setWrap(room, 1);
+    st.value = words->add<Label>("", th.textSmall, FontWeight::Medium);
+    st.value->color = th.textDim;
+    st.value->setWrap(room, 1);
+    st.less = st.tile->add<Button>(Icon::Minus);
+    st.more = st.tile->add<Button>(Icon::Plus);
+    for (Button* b : {st.less, st.more}) {
+      b->width = b->height = kButton;
+      b->iconSize = 22;
+    }
+    st.less->onActivate = [step] { step(-1); };
+    st.more->onActivate = [step] { step(1); };
+    return st;
+  };
+  // Overlay mode: the background dim, black behind the screen, in steps, in
+  // place of the environment and passthrough. It takes the whole row.
+  Stepper dim = stepper(view, Icon::Landscape, "Background dim", 2 * kTileW + view->gap,
+                        [this](int d) { if (act_.backgroundDim) act_.backgroundDim(d); });
+  dimTile_ = dim.tile;
   dimTile_->visible = false;
-  dimTile_->add<IconWell>(Icon::Landscape);
-  Node* dimWords = dimTile_->add<Node>();
-  dimWords->axis = Axis::Column;
-  dimWords->padding = Insets{4, 0, 0, 0};
-  dimWords->grow = 1;
-  // The name is longer than the other tiles': a size smaller, so the
-  // minus and plus keep their room.
-  dimWords->add<Label>("Background dim", th.textSmall, FontWeight::SemiBold);
-  dimValue_ = dimWords->add<Label>("Off", th.textSmall, FontWeight::Medium);
-  dimValue_->color = th.textDim;
-  dimLess_ = dimTile_->add<Button>(Icon::Minus);
-  dimLess_->width = dimLess_->height = 44;
-  dimLess_->iconSize = 22;
-  dimLess_->onActivate = [this] { if (act_.backgroundDim) act_.backgroundDim(-1); };
-  dimMore_ = dimTile_->add<Button>(Icon::Plus);
-  dimMore_->width = dimMore_->height = 44;
-  dimMore_->iconSize = 22;
-  dimMore_->onActivate = [this] { if (act_.backgroundDim) act_.backgroundDim(1); };
+  dimValue_ = dim.value;
+  dimValue_->setText("Off");
+  dimLess_ = dim.less;
+  dimMore_ = dim.more;
   Node* view2 = row();
-  // Brightness: a tile that holds its own minus and plus.
-  auto* light = view2->add<Box>();
-  light->tile = true;
-  light->radius = th.radiusCard;
-  light->axis = Axis::Row;
-  light->align = Align::Center;
-  light->width = kTileW;
-  light->height = Tile::kHeight;
-  light->padding = Insets{12, 0, 10, 0};
-  light->gap = th.space2;
-  light->add<IconWell>(Icon::Sun);
-  Node* words = light->add<Node>();
-  words->axis = Axis::Column;
-  words->padding = Insets{4, 0, 0, 0};
-  words->grow = 1;
-  words->add<Label>("Brightness", th.textBody, FontWeight::SemiBold);
-  level_ = words->add<Label>("100%", th.textSmall, FontWeight::Medium);
-  level_->color = th.textDim;
-  dimmer_ = light->add<Button>(Icon::Minus);
-  dimmer_->width = dimmer_->height = 48;
-  dimmer_->iconSize = 22;
-  dimmer_->onActivate = [this] { if (act_.brightness) act_.brightness(-1); };
-  brighter_ = light->add<Button>(Icon::Plus);
-  brighter_->width = brighter_->height = 48;
-  brighter_->iconSize = 22;
-  brighter_->onActivate = [this] { if (act_.brightness) act_.brightness(1); };
+  Stepper light = stepper(view2, Icon::Sun, "Brightness", kTileW,
+                          [this](int d) { if (act_.brightness) act_.brightness(d); });
+  level_ = light.value;
+  level_->setText("100%");
+  dimmer_ = light.less;
+  brighter_ = light.more;
   night_ = tile(view2, Icon::Moon, "Night", [this] { if (act_.toggleNight) act_.toggleNight(); });
 
   // The screen: curve, placement, plane mode, and back to the default.
@@ -458,7 +461,6 @@ void PlayerUI::buildQuickBar() {
   reset_->setValue("Size and place");
 }
 
-void PlayerUI::setQuitArmed(bool armed) { quitButton_->setLabel(armed ? "Tap again to quit" : "Quit"); }
 
 void PlayerUI::setResetUndo(bool on) {
   reset_->setTitle(on ? "Undo reset" : "Reset screen");
@@ -486,7 +488,7 @@ void PlayerUI::buildDock() {
 
   // Overlay mode has no system menu of its own to quit from: a red Quit
   // under the lower right corner, across from the dock. The box keeps to
-  // the right of its panel, so a longer label grows it inward.
+  // the right of its panel.
   Node& qr = quit.root;
   qr.padding = Insets::all(kMargin);
   qr.justify = Align::End;
@@ -501,7 +503,8 @@ void PlayerUI::buildDock() {
   quitButton_ = quitBox_->add<Button>(Icon::Power, "Quit", Button::Style::Pill);
   quitButton_->danger = true;
   quitButton_->iconSize = 26;
-  quitButton_->onActivate = [this] { if (act_.quit) act_.quit(); };
+  quitButton_->holdSeconds = kQuitHoldS;
+  quitButton_->onHold = [this] { if (act_.quit) act_.quit(); };
 
   // Tracking badge: position tracking is unreliable; select for plane mode.
   Node& b = badge.root;

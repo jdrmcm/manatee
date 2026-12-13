@@ -424,6 +424,8 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
   bool claimed_ = false;
   float predictSeconds_ = 0;
   Pose head_;
+  Vec3 eyeL_, eyeR_;  // each eye from the head device's origin, as last logged
+  bool eyesLogged_ = false;
   uint64_t pressCount_ = 0;
   std::string sceneApp_;
 
@@ -748,7 +750,19 @@ InputFrame OverlayFrontend::readInput(double now, float dt) {
   // Poses for when this frame reaches the display.
   system_->GetDeviceToAbsoluteTrackingPose(kUniverse, predictSeconds_, poses_, vr::k_unMaxTrackedDeviceCount);
   const vr::TrackedDevicePose_t& hp = poses_[vr::k_unTrackedDeviceIndex_Hmd];
-  in.head = fromMatrix(hp.mDeviceToAbsoluteTracking);
+  // The HMD's device origin need not sit between the eyes: the app gets
+  // the point midway between them, so the screen faces the eyes.
+  Vec3 l = fromMatrix(system_->GetEyeToHeadTransform(vr::Eye_Left)).position;
+  Vec3 r = fromMatrix(system_->GetEyeToHeadTransform(vr::Eye_Right)).position;
+  if (!eyesLogged_ || length(l - eyeL_) > 0.001f || length(r - eyeR_) > 0.001f) {
+    Vec3 m = (l + r) * 0.5f;
+    LOGI("overlay: eyes at L(%.4f %.4f %.4f) R(%.4f %.4f %.4f) from the head pose; midpoint offset (%.4f %.4f %.4f)",
+         l.x, l.y, l.z, r.x, r.y, r.z, m.x, m.y, m.z);
+    eyeL_ = l;
+    eyeR_ = r;
+    eyesLogged_ = true;
+  }
+  in.head = eyeCenter(fromMatrix(hp.mDeviceToAbsoluteTracking), l, r);
   head_ = in.head;
   in.headOrientationValid = in.headPositionValid = hp.bPoseIsValid;
   in.headOrientationTracked = in.headPositionTracked = hp.bPoseIsValid && hp.eTrackingResult == vr::TrackingResult_Running_OK;

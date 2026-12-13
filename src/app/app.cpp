@@ -266,14 +266,8 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.brightness = [this](int d) { stepBrightness(d); };
   a.backgroundDim = [this](int d) { stepBackgroundDim(d); };
   a.quit = [this] {
-    // A second press within a few seconds quits; the first only asks.
-    if (time_ < quitArmedUntil_) {
-      LOGI("quit from the Quit button");
-      requestQuit();
-      return;
-    }
-    quitArmedUntil_ = time_ + kQuitConfirmS;
-    ui_->setQuitArmed(true);
+    LOGI("quit from the Quit button (held)");
+    requestQuit();
   };
   a.toggleNight = [this] { setNight(!night_); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
@@ -2754,16 +2748,7 @@ void App::update(const InputFrame& in) {
   badgeFade_.set(stab_.fallback() && !planeMode_ ? 1.f : 0.f);
   moving |= badgeFade_.step(dt);
   ui_->dock.setOpacity(ui::ease::outCubic(dockFade_));
-  // Quit shows with the dock, in overlay mode. Unconfirmed, it asks again
-  // after a few seconds or once it hides.
-  if (quitArmedUntil_ >= 0) {
-    if (time_ >= quitArmedUntil_ || dockFade_.value < 0.5f) {
-      quitArmedUntil_ = -1;
-      ui_->setQuitArmed(false);
-    } else {
-      moving = true;
-    }
-  }
+  // Quit shows with the dock, in overlay mode.
   ui_->quit.setOpacity(ui::ease::outCubic(dockFade_));
   ui_->badge.setOpacity(ui::ease::outCubic(badgeFade_));
   noticeFade_.set(time_ < noticeUntil_ ? 1.f : 0.f);

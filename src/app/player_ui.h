@@ -109,8 +109,10 @@ class PlayerUI {
   ui::Box* quickBox() const { return quickBox_; }
   ui::Box* dockBox() const { return dockBox_; }
   ui::Box* quitBox() const { return quitBox_; }
-  // Quit asks for a second press: "Tap again to quit" while `armed`.
-  void setQuitArmed(bool armed);  ui::Node* badgeButton() const { return badgeButton_; }
+  // Quit acts on a press held for kQuitHoldS, not on a click.
+  ui::Button* quitButton() const { return quitButton_; }
+  static constexpr float kQuitHoldS = 0.5f;
+  ui::Node* badgeButton() const { return badgeButton_; }
   ui::Box* noticeBox() const { return noticeBox_; }
   void setNotice(const std::string& text);
   // The first tile, where focus lands when the quick bar opens.

@@ -420,9 +420,6 @@ class App : public browse::BrowserHost {
   HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
   HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr, *noticeH_ = nullptr;
   HostedPanel* quitH_ = nullptr;  // overlay mode only
-  // Quit waits for a second press until then (seconds, app time).
-  double quitArmedUntil_ = -1;
-  static constexpr double kQuitConfirmS = 4;
 #if MANATEE_YOUTUBE
   std::unique_ptr<browse::yt::CommentsPanel> comments_;
   HostedPanel* commentsH_ = nullptr;

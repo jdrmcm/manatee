@@ -66,6 +66,8 @@ struct Theme {
   // A button that quits: red glass, brighter under the ray.
   Color dangerFill = Color::hex(0xC7463ADEU);
   Color dangerFillHover = Color::hex(0xE0584AF2U);
+  // A Quit held down fills with this, left to right.
+  Color dangerHoldFill = Color::hex(0xFF8F80FFU);
 
   // Controls: glass that glows under the ray.
   Color control = Color::hex(0xFFFFFF14);

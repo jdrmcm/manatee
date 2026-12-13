@@ -34,6 +34,12 @@ front end looks up `VR_InitInternal2` and `VR_GetGenericInterface` itself.
 CMake builds it with `MANATEE_OVERLAY` (on by default; it needs only the
 header).
 
+The head the app sees is the HMD's pose moved to the point between the
+eyes (the midpoint of the two `GetEyeToHeadTransform` offsets): the HMD
+device origin need not sit there, and the screen faces this point. The
+log shows the offsets once at start (`overlay: eyes at L(...) R(...)
+from the head pose; midpoint offset (...)`).
+
 ## Layers as overlays
 
 Every surface the app asks for (`SurfaceFactory::createSurface`) is an
@@ -158,9 +164,10 @@ Every page works with the trigger alone. The dock shows on every page
 and with the player's controls, not only for tracked hands. Menu opens
 the quick bar, and in overlay mode its first row holds Background dim.
 A red Quit button (a power sign and "Quit") shows with the dock, under
-the lower right corner across from it. The first press turns it into
-"Tap again to quit"; a second press within 4 s quits, and otherwise it
-goes back to Quit (also when it hides). It mirrors the dock: flush with
+the lower right corner across from it. Holding the trigger on it for
+0.5 s quits; a lighter red fills the pill from left to right while it
+is held, and letting go early or moving off drains it. A plain click
+does nothing. It mirrors the dock: flush with
 the screen's right edge, pushed out past the quick bar by the same rule
 as the dock on the left; the tracking badge, when it shows, goes under it. In the player, a click on the picture shows the
 controls and the dock; there the dock's Back closes an open picker, then
@@ -182,8 +189,8 @@ order 1, ...`) and the dim's at start (`overlay dim: ready, sort order
 0`). Its alpha is the quick bar's Background dim tile: Off, 25, 50, 75
 or 100%. It starts off each run and is not saved. Its texture is set
 from memory (`SetOverlayRaw`), so it does not depend on the GL path. In
-overlay mode the Background dim tile takes the place of Environment and
-Passthrough on the quick bar, and no panorama is loaded.
+overlay mode the Background dim tile, as wide as the row, takes the
+place of Environment and Passthrough on the quick bar, and no panorama is loaded.
 
 ## Other things
 

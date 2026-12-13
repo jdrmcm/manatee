@@ -278,6 +278,8 @@ class XrFrontend : public SurfaceFactory, public ScriptHost {
   XrSystemId system_ = XR_NULL_SYSTEM_ID;
   XrSession session_ = XR_NULL_HANDLE;
   XrSpace local_ = XR_NULL_HANDLE, view_ = XR_NULL_HANDLE;
+  Vec3 eyeL_, eyeR_;  // each eye in VIEW space, as last logged
+  bool eyesLogged_ = false;
   XrSessionState state_ = XR_SESSION_STATE_UNKNOWN;
   bool running_ = false, quit_ = false, sessionLost_ = false;
   bool hasCylinder_ = false, hasHandInteraction_ = false, hasFrameController_ = false;
@@ -787,6 +789,29 @@ InputFrame XrFrontend::readInput(XrTime time, float dt) {
     in.headPositionValid = hl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT;
     in.headOrientationTracked = hl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
     in.headPositionTracked = hl.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+    // VIEW space should sit between the eyes, but runtimes differ: the app
+    // gets the point midway between the two views, so the screen faces
+    // the eyes.
+    XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+    vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    vli.displayTime = time;
+    vli.space = view_;
+    XrViewState vs{XR_TYPE_VIEW_STATE};
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t vc = 0;
+    if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, 2, &vc, views)) && vc == 2 &&
+        (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT)) {
+      Vec3 l = toPose(views[0].pose).position, r = toPose(views[1].pose).position;
+      if (!eyesLogged_ || length(l - eyeL_) > 0.001f || length(r - eyeR_) > 0.001f) {
+        Vec3 m = (l + r) * 0.5f;
+        LOGI("xr: eyes at L(%.4f %.4f %.4f) R(%.4f %.4f %.4f) from VIEW space; midpoint offset (%.4f %.4f %.4f)", l.x,
+             l.y, l.z, r.x, r.y, r.z, m.x, m.y, m.z);
+        eyeL_ = l;
+        eyeR_ = r;
+        eyesLogged_ = true;
+      }
+      in.head = eyeCenter(in.head, l, r);
+    }
   } else {
     in.headOrientationValid = in.headPositionValid = false;
     in.headOrientationTracked = in.headPositionTracked = false;

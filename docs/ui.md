@@ -169,14 +169,19 @@ The view menu (the quick bar) under the screen has two captioned groups
 of four tiles, two by two. View: the environment (its picture and name,
 opens the picker), passthrough, brightness with its own minus and plus,
 night. Screen: shape (flat or curved), placement (Follow, Lock, Pinned
-in turn), plane mode and Reset screen. In overlay mode the first row
-holds Background dim (with its own minus and plus, like brightness; its
-name in the caption size, as it is longer than the others) in place of
-environment and passthrough, and the hand dock shows on every page and
+in turn), plane mode and Reset screen. A tile with its own minus and
+plus keeps them at its right end; its name and value take the room left
+and cut with an ellipsis if they must, so the buttons never leave the
+tile. In overlay mode the first row is one wide Background dim tile
+(name and value on the left, minus and plus at the right end, the
+normal title size) in place of environment and passthrough, then
+Brightness and Night, and the hand dock shows on every page and
 with the controls, so the laser alone reaches everything. There the dock
 holds Back and Menu, and a Quit button shows with it under the lower
-right corner: a red pill with a power sign and "Quit". The first press
-asks "Tap again to quit" for 4 s; only a second press quits. Dock and
+right corner: a red pill with a power sign and "Quit". A press held
+0.5 s quits, while a lighter red sweeps across the pill from the left
+(`Button::holdSeconds`); letting go early or moving off drains it, and a
+plain click does nothing. Dock and
 Quit mirror each other: each is flush with its edge of the screen, or
 pushed out past the quick bar (and the controls, when they hang under
 the screen) by the same rule. Each keeps its angular size where it is

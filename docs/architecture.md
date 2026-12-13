@@ -311,7 +311,14 @@ origin: the head is seldom there (a lean, a pinned home off to one side),
 and facing the origin turned the screen a little away from the eyes. The
 screen shown eases its center, width, roll and viewer toward the target
 (`easeShown`) and works its orientation out from those, so it faces the
-head where it is drawn rather than catching up on its own. Settings
+head where it is drawn rather than catching up on its own. The head
+both front ends report is the point midway between the eyes
+(`eyeCenter`), not the runtime's head origin: in overlay mode the HMD
+device pose plus the midpoint of `GetEyeToHeadTransform` for each eye,
+in XR mode the VIEW space plus the midpoint of the two views located in
+it. A head origin off that point (on a sensor, say) turned the screen
+toward one eye. Each logs the eye offsets once at start (`overlay: eyes
+at ...`, `xr: eyes at ...`) and again if they change. Settings
 from before saved a quaternion (`screen.qx` to `.qw`); loading drops it
 and works the orientation out again. The roll changes only through the
 turn rings (see Corner handles), in 15 degree steps, and is saved as

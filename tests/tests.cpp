@@ -95,6 +95,7 @@
 #include "app/player_ui.h"
 #include "ui/collections.h"
 #include "ui/focus.h"
+#include "ui/widgets.h"
 #include "ui/style.h"
 #include "ui/theme.h"
 
@@ -323,6 +324,51 @@ static void testMoveFacesHead() {
   }
 }
 
+static void testEyeCenter() {
+  // A head device origin behind and below the eyes, turned 90 degrees
+  // left: the app's head moves to the point between the eyes, turned with
+  // the head, and keeps the head's orientation.
+  Pose device{{1, 1.6f, 0}, Quat::axisAngle({0, 1, 0}, radians(90))};
+  Pose h = eyeCenter(device, {-0.032f, 0.02f, -0.06f}, {0.032f, 0.02f, -0.06f});
+  CHECK(near(h.position, {0.94f, 1.62f, 0}, 1e-4f));
+  CHECK(near(h.forward(), device.forward(), 1e-5f) && near(h.up(), device.up(), 1e-5f));
+  // Eyes off to one side (an origin under the left eye): the midpoint,
+  // not either eye.
+  h = eyeCenter(Pose{}, {0, 0, 0}, {0.064f, 0, 0});
+  CHECK(near(h.position, {0.032f, 0, 0}, 1e-5f));
+}
+
+static void testHoldButton() {
+  // Overlay mode's Quit: a press held 0.5 s acts, once; a click, a press
+  // let go early or one that moves off does not, and the fill drains.
+  ui::Button b(ui::Icon::Power, "Quit", ui::Button::Style::Pill);
+  b.holdSeconds = 0.5f;
+  int held = 0;
+  b.onHold = [&] { ++held; };
+  const float dt = 1.f / 90;
+  auto run = [&](float s) {
+    for (float t = 0; t < s; t += dt) b.animate(dt);
+  };
+  b.setPressed(true);
+  run(0.3f);
+  CHECK(held == 0 && b.holdAmount() > 0.5f && b.holdAmount() < 0.7f);
+  b.setPressed(false);  // let go early (or moved off: the router clears pressed)
+  run(0.1f);
+  CHECK(held == 0 && b.holdAmount() < 0.2f);
+  run(0.2f);
+  CHECK(b.holdAmount() == 0);
+  b.trigger();  // a click
+  CHECK(held == 0);
+  b.setPressed(true);
+  run(0.55f);
+  CHECK(held == 1 && b.holdAmount() == 1);
+  run(1.f);  // still held: once only
+  CHECK(held == 1);
+  b.setPressed(false);
+  run(0.3f);
+  CHECK(b.holdAmount() == 0);
+}
+
 static void testResize() {
   ScreenPlacement p;
   Pose anchor;
@@ -437,7 +483,7 @@ static void testUnderCornerMirror() {
   dockLeft = -underCornerEdge(1.2f, box, clear);
   quitRight = underCornerEdge(1.2f, box, clear);
   CHECK(near(dockLeft, -quitRight) && near(quitRight, clear + box));
-  // A wide box (an armed Quit) still keeps its outer edge where the dock's is.
+  // A wide box still keeps its outer edge where the dock's is.
   CHECK(near(underCornerEdge(w, 0.5f, 0.6f), w * 0.5f));
   CHECK(near(underCornerEdge(1.2f, 0.5f, clear), clear + 0.5f));
 }
@@ -5974,6 +6020,8 @@ int main() {
   testSidePanel();
   testMove();
   testMoveFacesHead();
+  testEyeCenter();
+  testHoldButton();
   testResize();
   testScreenSizeLimits();
   testUnderCornerMirror();

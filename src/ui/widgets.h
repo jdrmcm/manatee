@@ -161,12 +161,22 @@ class Button : public Node {
   bool primary = false;
   bool quiet = false;
   bool danger = false;  // red glass: quits
+  // Hold to act: with holdSeconds set, a press held that long on the
+  // button calls onHold, while a lighter fill sweeps across it from the
+  // left. Letting go early or moving off drains the fill; a plain click
+  // does nothing.
+  float holdSeconds = 0;
+  std::function<void()> onHold;
+  float holdAmount() const { return hold_; }
+  bool animateSelf(float dt) override;
 
  private:
   Icon icon_;
   std::string label_;
   Style style_;
   bool selected_ = false;
+  float hold_ = 0;     // 0 to 1, how far the hold has come
+  bool held_ = false;  // onHold ran for this press
   ShapedText shaped_;
   bool shapedValid_ = false;
 };

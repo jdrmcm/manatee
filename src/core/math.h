@@ -137,6 +137,14 @@ struct Pose {
   }
 };
 
+// The head moved to the point midway between the eyes, from each eye's
+// offset in the head's frame. The orientation stays. A runtime's head
+// origin can sit off that point (on a sensor, say), and the screen should
+// face the eyes.
+inline Pose eyeCenter(const Pose& head, Vec3 leftEye, Vec3 rightEye) {
+  return {head.transform((leftEye + rightEye) * 0.5f), head.orientation};
+}
+
 struct Ray {
   Vec3 origin;
   Vec3 dir{0, 0, -1};
