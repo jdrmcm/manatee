@@ -25,13 +25,46 @@ class TapHold {
   double since_ = 0;
 };
 
+// Pointer and screen smoothing, all in one place. Everything is time
+// based, so it feels the same at 72 and 120 Hz.
+namespace smoothing {
+// 1 euro filter on the ray direction: cutoff while still (Hz) and its
+// rise per radian/s of motion.
+constexpr float kDirMinCutoff = 1.2f, kDirBeta = 0.9f;
+// 1 euro filter on the ray origin and the controller position: Hz while
+// still, rise per m/s.
+constexpr float kPosMinCutoff = 1.0f, kPosBeta = 20.0f;
+// The screen follows a drag (move, resize, turn) with this time constant,
+// in seconds: within 5% of the target in about 75 ms, exactly on it once
+// it settles.
+constexpr float kDragEase = 0.025f;
+// After a trigger press the ray stays where it was for this long (s),
+// unless the hand turns further than kClickHoldDeg, so pulling the
+// trigger does not nudge a slider or start a drag.
+constexpr float kClickHold = 0.15f, kClickHoldDeg = 2.0f;
+}  // namespace smoothing
+
 // Smooths a ray direction: strong smoothing while the hand is almost still
 // (no tremor on the cursor), little while it moves (no lag).
 class RayFilter {
  public:
-  float minCutoff = 1.2f;  // Hz while still
-  float beta = 0.9f;       // cutoff rise per radian/s of motion
+  float minCutoff = smoothing::kDirMinCutoff;  // Hz while still
+  float beta = smoothing::kDirBeta;            // cutoff rise per radian/s of motion
   Vec3 update(Vec3 dir, float dt);
+  void reset() { started_ = false; }
+
+ private:
+  bool started_ = false;
+  Vec3 value_, rate_;
+};
+
+// The same 1 euro filter on a point (a ray's origin, a controller's
+// position).
+class PointFilter {
+ public:
+  float minCutoff = smoothing::kPosMinCutoff;  // Hz while still
+  float beta = smoothing::kPosBeta;            // cutoff rise per m/s
+  Vec3 update(Vec3 p, float dt);
   void reset() { started_ = false; }
 
  private:

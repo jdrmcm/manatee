@@ -42,9 +42,9 @@ class SurfaceFactory {
   // ALPHA_BLEND blend mode; desktop: a stand-in picture).
   virtual bool supportsPassthrough() const { return false; }
   // True when the front end can darken the world behind the scene with a
-  // black layer of its own (the SteamVR overlay's void, see
-  // SceneFrame::voidLevel).
-  virtual bool supportsVoid() const { return false; }
+  // black layer of its own (the SteamVR overlay's background dim, see
+  // SceneFrame::backgroundDim).
+  virtual bool supportsBackgroundDim() const { return false; }
 };
 
 struct Layer {
@@ -97,7 +97,7 @@ struct SceneFrame {
   float panoramaYaw = 0;
   float panoramaLevel = 0;
   float passthrough = 0;              // 0 the environment .. 1 the real world
-  float voidLevel = 0;                // overlay mode: black behind everything, 0 off .. 1 black
+  float backgroundDim = 0;                // overlay mode: black behind everything, 0 off .. 1 black
   Pose room;                          // how the environment is turned (runtime space)
   // How much of all this shows: 1 normally, down to 0 while the XR
   // session lacks input focus (see FocusFade). Everything above fades

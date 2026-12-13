@@ -10,10 +10,10 @@ has two launch options, standalone VR (`--xr`) and the overlay
 | | Standalone (`--xr`) | Overlay (`--overlay`) |
 |---|---|---|
 | Other apps alongside | no: Manatee is the scene app | yes: games, the room view, flat panels |
-| Controller buttons | all of them (A, B, Y, grip, sticks) | none: the SteamVR laser only |
-| Environments, passthrough switch | yes | no: the void, or whatever runs behind |
+| Controller buttons | all of them (A, B, Y, grip, sticks) | trigger and grip only, while the hand points at Manatee (Manatee's own laser); Back, Menu and Close on the dock and quick bar |
+| Environments, passthrough switch | yes | no: the background dim, or whatever runs behind |
 | Frame rate and timing | its own frames, timed to the display | shares the compositor with the scene app; no display timing for video |
-| Moving the screen | grip, grab bar, corners, turn rings | grab bar, corners, turn rings (the laser's trigger) |
+| Moving the screen | grip, grab bar, corners, turn rings, stick push and pull | grip, grab bar, corners, turn rings; hand distance or the stick (while moving) pushes and pulls |
 
 ```sh
 ~/manatee/app/manatee.sh --overlay --verbose --mute
@@ -46,7 +46,7 @@ are placed as overlays in SteamVR's seated universe:
   `width / (2 pi radius)`, placed at the middle of its surface (the
   layer's pose is the cylinder's axis).
 - Sort order follows the layer order, back to front, starting at 1. The
-  void is 0.
+  background dim is 0.
 - Panels are premultiplied (`VROverlayFlags_IsPremultiplied`); the video
   ignores alpha.
 - A surface that is not in the scene this frame is hidden.
@@ -58,112 +58,128 @@ Vulkan images of its own when it is submitted, so the app can draw the
 next frame into it at once. The loop waits on `WaitFrameSync`, once per
 compositor frame.
 
-`MANATEE_OVERLAY_FLIP=1` turns every texture (and the mouse) upside down,
+`MANATEE_OVERLAY_FLIP=1` turns every texture upside down,
 in case the default row order is wrong on the headset.
 
 ## Input
 
-Overlay mode is laser only. The SteamVR laser is the pointer: every
-overlay that takes hits takes mouse input (`VROverlayInputMethod_Mouse`,
-mouse scale = its texture size) with
-`VROverlayFlags_MakeOverlaysInteractiveIfVisible`, so the laser works
-whenever Manatee shows, not only with the dashboard open. Mouse events
-give a point on an overlay; the front end turns it into the app's mouse
-pointer: a ray from the controller that sent the event (or the head)
-through that point on the layer, so the app's own hit test finds what
-the laser touches. Events from all overlays are handled in the order
-they happened (`eventAgeSeconds`). The trigger selects; smooth scroll
-events (the thumbstick on the laser) are the wheel. SteamVR draws the
-laser and its dot, so the app's rays and cursors are not drawn.
+Overlay mode reads the controllers itself and draws its own laser, as
+WayVR (formerly WlxOverlay-S) does. SteamVR's laser is never used: no
+overlay sets `VROverlayFlags_MakeOverlaysInteractiveIfVisible`, and all
+of them take input method None. That flag turned on SteamVR's laser
+mode, which took the controllers and the focus from the game: the game
+got no input, or paused whenever the laser came near Manatee.
 
-While the trigger is held the ray stays fixed to the controller as it
-was at the press, from the controller's pose predicted for the frame
-(`GetDeviceToAbsoluteTrackingPose`). Mouse events lag the overlay as it
-moves, and steering a drag by them made the screen shake.
+### Pointing
 
-A panel takes the laser only in its box (`Layer::interactive` and the
-hit box, sent as `SetOverlayIntersectionMask`), so the room above the
-controls for scrub previews does not cover the screen, and a panel that
-takes no hits takes no laser. The header does not say which edge mask
-rectangles are measured from: they are taken from the top;
-`MANATEE_OVERLAY_MASK=bottom` measures from the bottom edge, `=off`
-leaves the masks out. `ComputeOverlayIntersection` ignores masks, so
-this could not be found out from SSH.
+Each frame, each hand's aim pose (an `IVRInput` pose action on
+`openxr_aim`, predicted for the frame) gives a ray. Once the aim pose
+has been seen, its offset from the raw controller pose is kept; when the
+aim pose is missing for a moment, the raw pose with that offset stands
+in, so the ray never jumps between the two. Only before the aim pose has
+ever been seen is the raw pose used as it is. The log names the source
+when it really changes (`overlay input: right hand aims from the aim
+pose (IVRInput)`).
 
-SteamVR moves an overlay itself while the thumbstick is held with the
-laser on it. Putting the screen back each frame fought that move and made
-it shake, so the screen now takes it: each frame the front end reads the
-screen's transform back, and if SteamVR changed it, the new position
-(turned from SteamVR's standing universe into the seated one) becomes
-the screen's place (`App::screenMovedTo`), facing the viewer from there,
-with the panels and handles following. Other overlays are still put
-back. The log says `overlay screen: moved by SteamVR (by N), taken as
-the screen's place`.
+The ray is tested against the part of each overlay that takes hits, the
+panel boxes and the handles included, in the app's own geometry
+(`OverlaySurface::rayHits`). A hand points at Manatee inside that area
+grown by 3% of the distance to it, and stops only outside one grown by 8%, 0.3
+s after the last hit; where the app's cursor (from its filtered ray) is
+on Manatee, the hand points at it too, so the trigger always counts
+where the cursor shows. Only a press that starts while the hand points
+counts, and it keeps the hand going until the release, so a drag does
+not drop at the edge, and a button already held in a game does nothing
+when the hand sweeps across Manatee. The log says `overlay input: right
+hand points at Manatee` and `... points away`.
+
+While a hand points at Manatee (or holds a drag) it is a controller
+pointer, as in the standalone mode, and goes through the same path:
+hover, clicks, drags, handles, click stability, and the ray filters and
+eased drag (architecture.md, Input). The app filters the ray once and
+draws the laser and its cursor from it, so beam, dot and the dragged
+screen move together in the same frame. Ray tilt is off here: the ray
+must be the one the pointing test uses.
+
+The laser is 6 mm wide and a little brighter than the standalone ray. It
+starts 8 cm past the controller and fades in over the next 20 cm, so
+nothing is drawn at the hand or near the eyes. It is five pieces, each a
+small overlay that turns about its own axis toward the eye from the
+closest point on it (`overlayCards`; with the eye on the axis it takes a
+fixed side), so a long beam does not warp where it passes near the head.
+It does not fade while the hand rests, and fades in and out over about
+60 ms as the hand starts and stops pointing.
+
+### Controller buttons
+
+Only the trigger and grip, through `IVRInput` at normal priority
+(`share/manatee/openvr/actions.json`, bindings for the Frame controller
+in `bindings_frame_controller.json`): the trigger selects (its pull, with
+the same hysteresis as the standalone mode), grip grabs the screen. The
+stick counts only while a hand holds a press it started on Manatee, and
+then only its up and down, which push the screen away and pull it closer
+while that press moves the screen (grip on it, or the trigger on the
+grab bar), as in the standalone mode; no sideways resize, no navigation.
+A, B, Y, stick clicks and the stick at any other time are left to the
+game: moving in a game kept setting them off. Back, Menu and Close are on the dock and the
+quick bar. Each hand counts only while it points at Manatee or holds a
+press it started there; otherwise it is ignored. The log says each press
+acted on, and presses ignored at most every 5 s.
+
+The game still sees the presses Manatee acts on. `MANATEE_OVERLAY_CLAIM=point`
+(a test, off by default) asks for the action set at overlay global
+priority (`k_nActionSetOverlayGlobalPriorityMin`) while a hand points at
+Manatee; the log says when the claim starts and ends and whether each
+hand's grip stays "active" under it.
 
 ### Moving and sizing the screen
 
 The handles are the same as in the standalone mode (see ui.md,
 Handles): the grab bar under the screen, the bracket at each corner and
-the turn arc beyond it. The front end shows each one as a small overlay
-of its own on top of the layers, drawn from the scene's overlay shapes
-(`overlayCards`), so the laser can take it; each reaches 1.2% of its
-distance past the shape, since a thin pill is hard to hit. A card is
-drawn again only when what it shows changes. Holding the trigger on the
-grab bar and moving the hand moves the screen, as squeeze does in the
-standalone mode: the ray follows the controller pose, and moving the
-hand toward or away from the screen pulls or pushes it. The brackets
-resize and the arcs turn as in the standalone mode. Dragging the picture
-itself also moves it, as before.
+the turn arc beyond it, each a small overlay of its own drawn from the
+scene's overlay shapes. Each reaches 1.2% of its distance past the
+shape for the pointing test, since a thin pill is hard to hit. A card is
+drawn again only when what it shows changes, and keeps its overlay and
+sort order by its group, so handles coming and going do not move the
+others. Trigger on the grab bar, or grip anywhere on the screen, moves
+it: the ray follows the controller, and moving the hand toward or away
+from the screen, or the stick up or down, pushes or pulls it. The
+brackets resize and the arcs turn.
 
-### Controller buttons
-
-`IVRInput` is still set up (`share/manatee/openvr/actions.json`, Frame
-controller bindings: A, B, Y, grip, the sticks), but on the Frame no
-action ever reaches the overlay app. The scene app is `vrlink.client`
-even with no game running, and it keeps the buttons: every action is
-"not active". In one run the actions were active for the first 60 ms and
-went inactive as soon as Manatee's overlays showed, so the laser mode
-that `VROverlayFlags_MakeOverlaysInteractiveIfVisible` turns on may be
-what takes them. Asking for them at overlay global priority
-(`k_nActionSetOverlayGlobalPriorityMin`) while the laser was on Manatee
-did not make them active either, and it made the claim flicker on and
-off every 10 to 100 ms: claiming seems to take the controller from
-SteamVR's own laser, the laser drops, the overlay gets a mouse leave,
-the claim ends, the laser comes back. So nothing is claimed. For tests,
-`MANATEE_OVERLAY_CLAIM=hover` claims while the laser is on Manatee and
-`=always` all the time. The log still says whether any button arrived:
-
-```
-overlay: scene app now vrlink.client
-overlay input: back is not active (scene app vrlink.client, not claimed)
-overlay input: no controller button reached the overlay app this run
-```
+SteamVR used to move the screen itself with the thumbstick while its
+laser was on it, and the app took those moves. With input method None
+on every overlay SteamVR no longer moves them, so that code is gone. A
+SteamVR recenter (`VREvent_SeatedZeroPoseReset`) recenters the app, as a
+change of LOCAL space does in the standalone mode, and sets every
+overlay's transform again.
 
 ### By laser alone
 
-Every page works with the laser alone. The dock shows on every page and
-with the player's controls, not only for tracked hands. Menu opens the
-quick bar, and in overlay mode its first row holds Void and Close; Close
-quits. In the player, a click on the picture shows the controls and the
-dock; there the dock's Back closes an open picker, else leaves the
-player at once (it never just hides the controls, as B does first).
-On the library pages it closes the topmost thing as B does.
+Every page works with the trigger alone. The dock shows on every page
+and with the player's controls, not only for tracked hands. Menu opens
+the quick bar, and in overlay mode its first row holds Background dim
+and Close; Close quits. In the player, a click on the picture shows the
+controls and the dock; there the dock's Back closes an open picker, then
+the comments, then Up Next, then leaves the player (it never just hides
+the controls, as B does first in the standalone mode). On the library
+pages it closes the topmost thing, as B does there.
 
-## The void
+## Background dim
 
 A black overlay 40 m ahead of the head and 400 m wide, so it fills the
 view (78 degrees each way), sorted behind everything (sort order 0; the
 screen, panels and handles sort from 1, in layer order). It is placed in
-the world each frame at the head's predicted pose. It used to be fixed to
-the headset (`SetOverlayTransformTrackedDeviceRelative`, 10 m ahead), and
-then SteamVR drew it over the screen whatever its sort order: the screen
-dimmed and then went black as the void came up. The log names each
+the world each frame at the head's predicted pose. It used to be fixed
+to the headset (`SetOverlayTransformTrackedDeviceRelative`, 10 m ahead),
+and then SteamVR drew it over the screen whatever its sort order: the
+screen dimmed and then went black as the dim came up. The log names each
 overlay's sort order when it first shows (`overlay screen: shown, sort
-order 1, ...`) and the void's at start. Its alpha is the quick bar's Void tile: Off, 25, 50, 75
-or 100%. It starts off each run and is not saved. Its texture is set from
-memory (`SetOverlayRaw`), so it does not depend on the GL path. In overlay
-mode the Void tile takes the place of Environment and Passthrough on the
-quick bar, and no panorama is loaded.
+order 1, ...`) and the dim's at start (`overlay dim: ready, sort order
+0`). Its alpha is the quick bar's Background dim tile: Off, 25, 50, 75
+or 100%. It starts off each run and is not saved. Its texture is set
+from memory (`SetOverlayRaw`), so it does not depend on the GL path. In
+overlay mode the Background dim tile takes the place of Environment and
+Passthrough on the quick bar, and no panorama is loaded.
 
 ## Other things
 
@@ -178,7 +194,7 @@ quick bar, and no panorama is loaded.
 
 Close on the quick bar, a script's `quit`, `VREvent_Quit` and the quit
 signals all end the loop the same way: the app shuts down (each surface
-destroys its overlay), the void goes, then `VR_Shutdown`.
+destroys its overlay), the dim overlay goes, then `VR_Shutdown`.
 
 ## What is tested
 
@@ -204,16 +220,20 @@ one in the headset:
   buttons).
 
 Still to check in the headset: that the screen shows the right way up and
-in the right place, laser clicks, curved screens, the void, and buttons
+in the right place, laser clicks, curved screens, the background dim, and buttons
 with and without a game running.
 
 ## Not done yet
 
-- No environments or panoramas: there is no projection layer. The void is
+- Controllers only: without a tracked controller (hand tracking, or a
+  controller that lost tracking) there is no pointer. The Steam menu
+  still closes Manatee.
+
+- No environments or panoramas: there is no projection layer. The background dim is
   the only thing behind the screen besides what SteamVR shows.
-- The app's rays and cursors are not drawn (SteamVR draws its laser).
 - The handles show only after the laser has moved on the screen, as in
   the standalone mode; SteamVR's own grab bar is always there.
+- A game also sees the presses Manatee acts on (see Controller buttons).
 - Haptics (the tick when turning the screen) are not played.
 - No 3D, in either mode: the app has no side-by-side or top-bottom video
   layout yet. When it gets one, the screen overlay can take

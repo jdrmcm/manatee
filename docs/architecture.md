@@ -38,7 +38,7 @@ src/
     desktop/            SDL3 window and the offscreen headless mode
     xr/                 OpenXR session, actions, layers; graphics binding
     overlay/            SteamVR overlay app (OpenVR): an overlay per layer,
-                        laser mouse, IVRInput, the void (see overlay.md)
+                        its own laser, IVRInput, the background dim (see overlay.md)
 tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
@@ -93,9 +93,11 @@ Every loop iteration, in both front ends:
    - Desktop: `SceneRenderer` draws the same layers as meshes from a virtual
      head, then the overlay, then encodes to sRGB for the window.
    - SteamVR overlay (`--overlay`): each layer becomes an OpenVR overlay,
-     curved ones through overlay curvature, and each handle becomes a
-     small overlay of its own; there is no projection layer, so no
-     environment, and SteamVR draws the laser ([overlay.md](overlay.md)).
+     curved ones through overlay curvature, and each handle, ray and
+     cursor becomes a small overlay of its own; there is no projection
+     layer, so no environment. The front end reads the trigger and grip
+     and feeds a hand in as a pointer only while it points at Manatee;
+     the other buttons stay with the game ([overlay.md](overlay.md)).
 5. `App::presented` tells mpv a frame reached the display.
 
 The desktop loop sleeps on events when nothing moves. mpv wakes it when a
@@ -406,9 +408,22 @@ the screen. It works in any mode and never touches hand or mouse rays. A
 bumper, T on a desktop or the Settings page turns it on or off; a short
 notice over the top of the screen says which ("Ray tilt on"), and the
 angle eases in over about a quarter second so the ray does not jump. It
-is remembered (`ray.tilt`). Controller and hand rays then go through a 1
-euro filter (`RayFilter`): steady when the hand is still, no lag when it
-moves.
+is remembered (`ray.tilt`). Controller and hand rays then go through 1
+euro filters, the direction (`RayFilter`) and the origin
+(`PointFilter`): steady when the hand is still, no lag when it moves.
+All the smoothing numbers sit in `smoothing::` in `input/gestures.h`,
+and all of it is time based, so it feels the same at 72 and 120 Hz.
+
+Click stability: for 0.15 s after a trigger press the ray stays where it
+was at the press, unless the hand turns more than 2 degrees, so pulling
+the trigger does not nudge a slider or start a drag (SteamVR's own panels
+do the same).
+
+During a drag (move, resize or turn) the hit test follows the ray at
+once, but the screen shown eases after it with a 25 ms time constant
+(about 75 ms to come within 5%), and keeps that quick ease for 0.3 s
+after the release, so it lands on the target; then the slower ease used
+for other moves (recenter, Reset screen) takes over again.
 
 ### Pointer model
 

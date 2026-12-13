@@ -385,36 +385,38 @@ void PlayerUI::buildQuickBar() {
   env_ = tile(view, Icon::Landscape, "Environment", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
   env_->chevron = true;
   passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
-  // Overlay mode: the void, black behind the screen, in steps, in place of
+  // Overlay mode: the background dim, black behind the screen, in steps, in place of
   // the environment and passthrough. Built like the brightness tile.
-  voidTile_ = view->add<Box>();
-  voidTile_->tile = true;
-  voidTile_->radius = th.radiusCard;
-  voidTile_->axis = Axis::Row;
-  voidTile_->align = Align::Center;
-  voidTile_->width = kTileW;
-  voidTile_->height = Tile::kHeight;
-  voidTile_->padding = Insets{12, 0, 10, 0};
-  voidTile_->gap = th.space2;
-  voidTile_->visible = false;
-  voidTile_->add<IconWell>(Icon::Landscape);
-  Node* voidWords = voidTile_->add<Node>();
-  voidWords->axis = Axis::Column;
-  voidWords->padding = Insets{4, 0, 0, 0};
-  voidWords->grow = 1;
-  voidWords->add<Label>("Void", th.textBody, FontWeight::SemiBold);
-  voidValue_ = voidWords->add<Label>("Off", th.textSmall, FontWeight::Medium);
-  voidValue_->color = th.textDim;
-  voidLess_ = voidTile_->add<Button>(Icon::Minus);
-  voidLess_->width = voidLess_->height = 48;
-  voidLess_->iconSize = 22;
-  voidLess_->onActivate = [this] { if (act_.voidLevel) act_.voidLevel(-1); };
-  voidMore_ = voidTile_->add<Button>(Icon::Plus);
-  voidMore_->width = voidMore_->height = 48;
-  voidMore_->iconSize = 22;
-  voidMore_->onActivate = [this] { if (act_.voidLevel) act_.voidLevel(1); };
+  dimTile_ = view->add<Box>();
+  dimTile_->tile = true;
+  dimTile_->radius = th.radiusCard;
+  dimTile_->axis = Axis::Row;
+  dimTile_->align = Align::Center;
+  dimTile_->width = kTileW;
+  dimTile_->height = Tile::kHeight;
+  dimTile_->padding = Insets{12, 0, 6, 0};
+  dimTile_->gap = th.space1;
+  dimTile_->visible = false;
+  dimTile_->add<IconWell>(Icon::Landscape);
+  Node* dimWords = dimTile_->add<Node>();
+  dimWords->axis = Axis::Column;
+  dimWords->padding = Insets{4, 0, 0, 0};
+  dimWords->grow = 1;
+  // The name is longer than the other tiles': a size smaller, so the
+  // minus and plus keep their room.
+  dimWords->add<Label>("Background dim", th.textSmall, FontWeight::SemiBold);
+  dimValue_ = dimWords->add<Label>("Off", th.textSmall, FontWeight::Medium);
+  dimValue_->color = th.textDim;
+  dimLess_ = dimTile_->add<Button>(Icon::Minus);
+  dimLess_->width = dimLess_->height = 44;
+  dimLess_->iconSize = 22;
+  dimLess_->onActivate = [this] { if (act_.backgroundDim) act_.backgroundDim(-1); };
+  dimMore_ = dimTile_->add<Button>(Icon::Plus);
+  dimMore_->width = dimMore_->height = 44;
+  dimMore_->iconSize = 22;
+  dimMore_->onActivate = [this] { if (act_.backgroundDim) act_.backgroundDim(1); };
   // Overlay mode has no system menu of its own to quit from: a tile
-  // beside the void closes Manatee.
+  // beside the background dim closes Manatee.
   close_ = tile(view, Icon::Close, "Close", [this] { if (act_.quit) act_.quit(); });
   close_->setValue("Quit Manatee");
   close_->visible = false;
@@ -579,15 +581,15 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   char pct[16];
   std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
   level_->setText(pct);
-  if (voidTile_->visible != v.voidAvailable) {
-    voidTile_->setVisible(v.voidAvailable);
-    close_->setVisible(v.voidAvailable);
-    env_->setVisible(!v.voidAvailable);
-    passthrough_->setVisible(!v.voidAvailable);
+  if (dimTile_->visible != v.dimAvailable) {
+    dimTile_->setVisible(v.dimAvailable);
+    close_->setVisible(v.dimAvailable);
+    env_->setVisible(!v.dimAvailable);
+    passthrough_->setVisible(!v.dimAvailable);
   }
-  if (v.voidAvailable) {
-    std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.voidLevel * 100)));
-    voidValue_->setText(v.voidLevel <= 0.001f ? "Off" : pct);
+  if (v.dimAvailable) {
+    std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.backgroundDim * 100)));
+    dimValue_->setText(v.backgroundDim <= 0.001f ? "Off" : pct);
   }
   night_->setOn(v.night);
   night_->setValue(v.night ? "On" : "Off");

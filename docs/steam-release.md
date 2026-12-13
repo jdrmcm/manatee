@@ -55,10 +55,11 @@ The release has two launch options, both running `manatee.sh`:
   passthrough, its own frame timing; nothing else runs beside it.
 - **Overlay**: launch type "Launch SteamVR Overlay", arguments
   `--overlay` ([overlay.md](overlay.md)). Manatee floats over a game,
-  SteamVR's room view or flat panels; it is laser only (controller
-  buttons do not reach an overlay app on the Frame), has no environments
-  or passthrough switch (the void darkens what is behind), and shares
-  the compositor's frame rate with the scene app.
+  SteamVR's room view or flat panels. It draws its own laser, uses only
+  the trigger and grip, and acts on a hand only while it points at
+  Manatee (a game still sees those presses), has no environments or passthrough switch (the background
+  dim darkens what is behind), and shares the compositor's frame rate
+  with the scene app.
 
 Add the overlay option once overlay mode has passed the checks in the
 headset.
@@ -74,7 +75,9 @@ build:
   the container's (the program needs glibc 2.38; the container should use
   SteamOS's newer glibc), that the OpenXR loader finds SteamVR, that
   microSD cards under `/run/media` are visible to Files and downloads, and
-  that UxPlay reaches avahi over D-Bus.
+  that the app can listen on UDP 5353 beside avahi-daemon and UxPlay
+  reaches the app's unix socket (AirPlay announcing, see
+  architecture.md).
 - Background downloads run from a systemd user unit that the app writes,
   pointing at `manatee.sh` in the install folder. It runs outside Steam
   and its container. Check that this is allowed and that it survives an

@@ -1596,6 +1596,28 @@ static void testInputAndPlaybackRules() {
   Vec3 out;
   for (int i = 0; i < 30; ++i) out = f.update(Quat::axisAngle({0, 1, 0}, radians(20)).rotate({0, 0, -1}), 1.f / 90);
   CHECK(std::fabs(degrees(std::atan2(-out.x, -out.z)) - 20) < 1.0f);
+  // The point filter: hand tremor (1 mm at 8 Hz) is damped, a 10 cm move
+  // arrives, and the result hardly depends on the frame rate.
+  {
+    PointFilter pf;
+    float worstP = 0;
+    for (int i = 0; i < 180; ++i) {
+      Vec3 o = pf.update({0.001f * std::sin(i / 90.f * 8 * 2 * kPi), 0, 0}, 1.f / 90);
+      if (i > 45) worstP = std::max(worstP, std::fabs(o.x));
+    }
+    CHECK(worstP < 0.0005f);
+    Vec3 o;
+    for (int i = 0; i < 30; ++i) o = pf.update({0.1f, 0, 0}, 1.f / 90);
+    CHECK(std::fabs(o.x - 0.1f) < 0.01f);
+    auto after = [](float hz) {
+      PointFilter f;
+      Vec3 v;
+      for (int i = 0; i <= int(0.1f * hz); ++i) v = f.update({0, 0, 0}, 1 / hz);
+      for (int i = 0; i < int(0.1f * hz); ++i) v = f.update({0.05f, 0, 0}, 1 / hz);
+      return v.x;
+    };
+    CHECK(std::fabs(after(72) - after(120)) < 0.004f);
+  }
   Vec3 up = tiltRay({0, 0, -1}, {1, 0, 0}, 30);
   CHECK(near(up, {0, 0.5f, -0.8660f}));
 

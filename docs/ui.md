@@ -157,7 +157,8 @@ of four tiles, two by two. View: the environment (its picture and name,
 opens the picker), passthrough, brightness with its own minus and plus,
 night. Screen: shape (flat or curved), placement (Follow, Lock, Pinned
 in turn), plane mode and Reset screen. In overlay mode the first row
-holds Void (with its own minus and plus, like brightness) and Close in
+holds Background dim (with its own minus and plus, like brightness; its
+name in the caption size, as it is longer than the others) and Close in
 place of environment and passthrough, and the hand dock shows on every
 page and with the controls, so the laser alone reaches everything. There
 the dock holds Back and Menu.

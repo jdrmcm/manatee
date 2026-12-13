@@ -39,6 +39,20 @@ Vec3 RayFilter::update(Vec3 dir, float dt) {
   return value_;
 }
 
+Vec3 PointFilter::update(Vec3 p, float dt) {
+  if (!started_ || !(dt > 0)) {
+    started_ = true;
+    value_ = p;
+    rate_ = {};
+    return p;
+  }
+  Vec3 raw = (p - value_) / dt;
+  rate_ = lerp(rate_, raw, alpha(1.0f, dt));
+  float cutoff = minCutoff + beta * length(rate_);
+  value_ = lerp(value_, p, alpha(cutoff, dt));
+  return value_;
+}
+
 Vec3 tiltRay(Vec3 dir, Vec3 right, float degreesUp) {
   if (degreesUp == 0) return dir;
   Vec3 axis = length(right) > 0.5f ? right : cross(dir, Vec3{0, 1, 0});

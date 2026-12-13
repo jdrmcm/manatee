@@ -7,27 +7,19 @@
   ],
   "actions": [
     {
-      "name": "/actions/player/in/accept",
-      "type": "boolean"
-    },
-    {
-      "name": "/actions/player/in/back",
-      "type": "boolean"
-    },
-    {
-      "name": "/actions/player/in/menu",
-      "type": "boolean"
-    },
-    {
-      "name": "/actions/player/in/stick_click",
-      "type": "boolean"
+      "name": "/actions/player/in/select",
+      "type": "vector1"
     },
     {
       "name": "/actions/player/in/grab",
       "type": "boolean"
     },
     {
-      "name": "/actions/player/in/navigate",
+      "name": "/actions/player/in/aim",
+      "type": "pose"
+    },
+    {
+      "name": "/actions/player/in/push",
       "type": "vector2"
     }
   ],
@@ -41,12 +33,10 @@
     {
       "language_tag": "en_US",
       "/actions/player": "Player",
-      "/actions/player/in/accept": "Accept",
-      "/actions/player/in/back": "Back",
-      "/actions/player/in/menu": "Controls",
-      "/actions/player/in/stick_click": "Play or pause, hold to recenter",
-      "/actions/player/in/navigate": "Navigate",
-      "/actions/player/in/grab": "Grab the screen"
+      "/actions/player/in/grab": "Grab the screen",
+      "/actions/player/in/aim": "Aim",
+      "/actions/player/in/select": "Select",
+      "/actions/player/in/push": "Push or pull the screen while moving it"
     }
   ]
 }

@@ -53,6 +53,9 @@ constexpr float kHandleRestAlpha = 0.6f;
 // Overlay shape groups: corner brackets are 0..3.
 constexpr int kRingGroup = 10;      // turn arcs, 10..13
 constexpr int kGrabBarGroup = 100;  // the grab bar
+constexpr int kRayGroup = 200;      // rays, by pointer, kRaySegments each
+constexpr int kRaySegments = 5;
+constexpr int kCursorGroup = 230;   // cursors, by pointer
 constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
 constexpr double kCursorIdle = 1.6;       // cursor and handles fade after this
 constexpr float kClickSlopDeg = 1.5f;     // a press that turns further than this is a drag, not a click
@@ -199,7 +202,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   brightness_ = clampf(config_.getFloat("view.brightness", 1.0f), 0.3f, 1.0f);
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
-  voidAvailable_ = surfaces_->supportsVoid();
+  dimAvailable_ = surfaces_->supportsBackgroundDim();
   if (!tintPass_.init()) return false;
   if (!backdropPass_.init()) return false;
   mainQueue_.setWake(wake);
@@ -261,7 +264,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.openEnvironments = [this] { mainQueue_.post([this] { openEnvironmentPicker(); }); };
   a.selectEnvironment = [this](const std::string& id) { setEnvironment(id); };
   a.brightness = [this](int d) { stepBrightness(d); };
-  a.voidLevel = [this](int d) { stepVoid(d); };
+  a.backgroundDim = [this](int d) { stepBackgroundDim(d); };
   a.quit = [this] {
     LOGI("quit from the quick bar");
     requestQuit();
@@ -280,9 +283,10 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.back = [this] {
     mainQueue_.post([this] {
       // Overlay mode: the dock shows only with the controls, so its Back
-      // in the player goes up a level as B does (picker, comments, Up
-      // Next, then out of playback) but skips hiding the controls.
-      if (voidAvailable_ && mode_ == Mode::Play) {
+      // in the player goes up a level as B does in the standalone mode
+      // (picker, comments, Up Next, then out of playback) but skips
+      // hiding the controls.
+      if (dimAvailable_ && mode_ == Mode::Play) {
         if (ui_->pickerKind() != PlayerUI::Picker::None)
           ui_->closePicker(focus_, routers());
 #if MANATEE_YOUTUBE
@@ -532,16 +536,6 @@ std::vector<ui::PointerRouter*> App::routers() {
   return r;
 }
 
-void App::screenMovedTo(Vec3 center) {
-  Vec3 local = anchors_.anchor().inverse().transform(center - offset_);
-  placement_.center = local;
-  placement_.face();
-  shownPlacement_ = placement_;
-  geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
-  configDirty_ = true;
-  touchActivity();
-}
-
 void App::setScreenWidth(float meters) {
   placement_.width = clampf(meters, ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
   configDirty_ = true;
@@ -769,10 +763,10 @@ void App::setEnvironmentDim(bool on) {
 
 bool App::stepEnvironment(float dt) {
   bool moving = false;
-  // Overlay mode shows no environment (the void stands in for it); the
+  // Overlay mode shows no environment (the background dim stands in for it); the
   // choice stays saved for the OpenXR mode.
   static const std::string kVoid = kVoidEnvironment;
-  const EnvironmentInfo& want = findEnvironment(envs_, voidAvailable_ ? kVoid : envId_);
+  const EnvironmentInfo& want = findEnvironment(envs_, dimAvailable_ ? kVoid : envId_);
   if (want.id != envShownId_) {
     // Fade the old one out, then swap.
     envFade_.set(0);
@@ -1476,11 +1470,11 @@ void App::stepBrightness(int steps) {
   touchActivity();
 }
 
-void App::stepVoid(int steps) {
-  if (!voidAvailable_) return;
-  float v = clampf(std::round((voidLevel_ + steps * 0.25f) * 4) / 4, 0.f, 1.f);
-  if (v == voidLevel_) return;
-  voidLevel_ = v;
+void App::stepBackgroundDim(int steps) {
+  if (!dimAvailable_) return;
+  float v = clampf(std::round((backgroundDim_ + steps * 0.25f) * 4) / 4, 0.f, 1.f);
+  if (v == backgroundDim_) return;
+  backgroundDim_ = v;
   touchActivity();
 }
 
@@ -2457,14 +2451,37 @@ void App::update(const InputFrame& in) {
   bool tilting = rayTilt_.step(dt);
   for (auto& p : inx.pointers) {
     if (!p.active) {
-      if (p.id >= 0 && p.id < 3) rayFilters_[p.id].reset();
+      if (p.id >= 0 && p.id < 3) {
+        rayFilters_[p.id].reset();
+        originFilters_[p.id].reset();
+        clickHold_[p.id] = {};
+      }
       continue;
     }
     p.ray.origin = p.ray.origin - offset_;
     if (p.source == PointerSource::Hand) handsLastSeen_ = time_;
-    rayTilt_.apply(p);
-    if (p.source != PointerSource::Mouse && p.id >= 0 && p.id < 3)
+    // Overlay mode tests where a hand points with its own ray, so the ray
+    // the app uses must not tilt away from it.
+    if (!dimAvailable_) rayTilt_.apply(p);
+    if (p.id < 0 || p.id >= 3) continue;
+    if (p.source != PointerSource::Mouse) {
       p.ray.dir = rayFilters_[p.id].update(p.ray.dir, dt);
+      p.ray.origin = originFilters_[p.id].update(p.ray.origin, dt);
+    }
+    // Click stability: for a moment after the trigger goes down the ray
+    // stays where it was, unless the hand turns well past it.
+    ClickHold& ch = clickHold_[p.id];
+    if (p.select && !ch.selectWas) {
+      ch.until = time_ + smoothing::kClickHold;
+      ch.ray = p.ray;
+    }
+    ch.selectWas = p.select;
+    if (p.select && time_ < ch.until) {
+      if (angleBetween(p.ray.dir, ch.ray.dir) > radians(smoothing::kClickHoldDeg))
+        ch.until = -1;
+      else
+        p.ray = ch.ray;
+    }
   }
   video_->poll();
   mainQueue_.drain();
@@ -2541,11 +2558,18 @@ void App::update(const InputFrame& in) {
   ensureScreenSurface();
   ensureBrowserSurface();
 
-  // Ease the shown placement toward the target, except while dragging.
+  // Ease the shown placement toward the target: closely during a drag and
+  // until it settles after one, else more slowly (recenter, reset).
+  // The quick ease hands back to the normal one 0.3 s after the release,
+  // also when the target keeps moving (Follow).
   if (manipPointer_ >= 0) {
-    shownPlacement_ = placement_;
-  } else {
-    float k = smoothK(dt, 0.13f);
+    dragSettling_ = true;
+    lastDragAt_ = time_;
+  } else if (dragSettling_ && time_ - lastDragAt_ > 0.3) {
+    dragSettling_ = false;
+  }
+  {
+    float k = smoothK(dt, dragSettling_ ? smoothing::kDragEase : 0.13f);
     ScreenPlacement& s = shownPlacement_;
     Vec3 dc = placement_.center - s.center;
     float dw = placement_.width - s.width;
@@ -2559,6 +2583,7 @@ void App::update(const InputFrame& in) {
       s.width = placement_.width;
       s.orientation = placement_.orientation;
     }
+    s.roll = placement_.roll;
     s.curved = placement_.curved;
   }
   geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
@@ -2581,8 +2606,8 @@ void App::update(const InputFrame& in) {
     v.passthrough = passthroughOn_;
     v.passthroughAvailable = passthroughAvailable_;
     v.brightness = brightness_;
-    v.voidAvailable = voidAvailable_;
-    v.voidLevel = voidLevel_;
+    v.dimAvailable = dimAvailable_;
+    v.backgroundDim = backgroundDim_;
     v.night = night_;
     v.plane = planeMode_;
     v.follow = followOn_;
@@ -2626,6 +2651,9 @@ void App::update(const InputFrame& in) {
     }
     handlePointer(*found, ctx, dt);
   }
+  // A drag set the target geometry for its hits; the frame shows the eased
+  // screen.
+  if (dragSettling_) geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
 
   // Typed text goes to the browser's text field.
   if (!inx.text.empty() && mode_ == Mode::Browse) {
@@ -2705,7 +2733,7 @@ void App::update(const InputFrame& in) {
   // Hands have no Back or Menu button: a dock shows while hands are in use.
   // In overlay mode controller buttons may not reach the app at all, so it
   // shows with the controls and on every page: the laser alone is enough.
-  bool dockForLaser = voidAvailable_ && (mode_ != Mode::Play || controlsShown_);
+  bool dockForLaser = dimAvailable_ && (mode_ != Mode::Play || controlsShown_);
   dockFade_.set(dockForLaser || time_ - handsLastSeen_ < 4.0 ? 1.f : 0.f);
   moving |= dockFade_.step(dt);
   badgeFade_.set(stab_.fallback() && !planeMode_ ? 1.f : 0.f);
@@ -2879,6 +2907,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   }
   ctx.isActive = true;
   ctx.drawRay = p.drawRay;
+  ctx.shown = p.shown;
   ctx.origin = p.ray.origin;
   ctx.dir = p.ray.dir;
   ctx.source = p.source;
@@ -2921,8 +2950,8 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         std::snprintf(deg, sizeof deg, "%d\xC2\xB0", int(std::lround(degrees(placement_.roll))));
         showNotice(placement_.roll == 0 ? std::string("Level") : std::string(deg));
       }
+      // Hits during the drag use the target; what shows eases after it.
       geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
-      shownPlacement_ = placement_;
       if (auto h = geom_.hit(p.ray, 1e6f)) {
         ctx.hasHit = true;
         ctx.hitPoint = h->point;
@@ -3082,7 +3111,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     ctx.pendingClick = false;
     // A controller trigger pointed at nothing accepts the focused item, so
     // stick and trigger are enough with the ray anywhere.
-    if (selPress && p.source == PointerSource::Controller && manipPointer_ < 0) {
+    if (selPress && p.source == PointerSource::Controller && manipPointer_ < 0 && !dimAvailable_) {
       if (mode_ == Mode::Play)
         handleKey(NavKey::Accept);
       else
@@ -3643,7 +3672,7 @@ void App::buildScene() {
   scene_.panoramaYaw = shown.yaw;
   scene_.panoramaLevel = envFade_.value * shown.dim * (envDim_ ? lerpf(kPlayDim, 1, ambient_.value) : 1.f);
   scene_.passthrough = passthrough_.value;
-  scene_.voidLevel = voidLevel_;
+  scene_.backgroundDim = backgroundDim_;
   scene_.room = anchors_.room();
   scene_.shown = focusFade_.value();
 
@@ -3749,16 +3778,47 @@ void App::buildScene() {
     double idle = time_ - p.lastMove;
     float a = idle < kCursorIdle ? 1.f : clampf(float(1 - (idle - kCursorIdle) / 0.4), 0, 1);
     if (p.selectDown) a = 1;
+    // Overlay mode: the laser is Manatee's own and shows while the hand
+    // points at it, as SteamVR's would; the front end fades it.
+    if (dimAvailable_) a = 1;
+    a *= clampf(p.shown, 0, 1);
     if (a <= 0.001f) continue;
+    int id = int(&p - pointers_);
     Vec3 end = p.hasHit ? p.hitPoint : p.origin + p.dir * 1.2f;
-    if (p.drawRay) {
+    if (p.drawRay && !dimAvailable_) {
       OverlayShape r;
       r.kind = OverlayShape::Kind::Ray;
       r.a = p.origin + p.dir * 0.03f;
       r.b = end;
       r.width = 0.0035f;
       r.color = Color::hex(0xF4F5F7FF).withAlpha(0.5f * a);
+      r.group = kRayGroup + id * kRaySegments;
       scene_.overlay.push_back(r);
+    } else if (p.drawRay) {
+      // Overlay mode: Manatee's own laser, a little thicker and brighter
+      // than the standalone ray. It starts 8 cm past the controller and
+      // fades in over the next 20 cm, so nothing is drawn at the hand or
+      // near the eyes. In a few pieces: each faces the eye on its own,
+      // which keeps a long beam from warping when it passes near the head.
+      float len = dot(end - p.origin, p.dir);
+      const float stops[kRaySegments + 1] = {0.08f, 0.14f, 0.20f, 0.28f, 0.5f, 1.0f};
+      const float fade[kRaySegments] = {0.15f, 0.4f, 0.7f, 1.f, 1.f};
+      for (int sgi = 0; sgi < kRaySegments; ++sgi) {
+        // The last two stops are fractions of what is left after 28 cm.
+        auto at = [&](int k) {
+          return k < 4 ? stops[k] : stops[3] + (len - stops[3]) * stops[k];
+        };
+        float t0 = at(sgi), t1 = std::min(at(sgi + 1), len);
+        if (t1 - t0 < 0.005f) continue;
+        OverlayShape r;
+        r.kind = OverlayShape::Kind::Ray;
+        r.a = p.origin + p.dir * t0;
+        r.b = p.origin + p.dir * t1;
+        r.width = 0.006f;
+        r.color = Color::hex(0xF4F5F7FF).withAlpha(0.7f * fade[sgi] * a);
+        r.group = kRayGroup + id * kRaySegments + sgi;
+        scene_.overlay.push_back(r);
+      }
     }
     if (p.hasHit) {
       OverlayShape d;
@@ -3768,6 +3828,7 @@ void App::buildScene() {
       d.pose = {p.hitPoint + n * (std::max(p.hitT, 0.3f) * 0.004f), lookRotation(-n, std::fabs(n.y) > 0.9f ? Vec3{0, 0, -1} : Vec3{0, 1, 0})};
       d.size = {radius * 2, radius * 2};
       d.color = Color::hex(0xF4F5F7FF).withAlpha(a);
+      d.group = kCursorGroup + id;
       scene_.overlay.push_back(d);
     }
   }

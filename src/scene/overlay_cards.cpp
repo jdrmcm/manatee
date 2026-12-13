@@ -23,9 +23,14 @@ std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& input, Ve
       float len = length(axis);
       if (len < 1e-4f) continue;
       Vec3 mid = (s.a + s.b) * 0.5f;
-      // Turned about its own axis to face the eye, as the renderer draws it.
-      Vec3 side = cross(axis, eye - mid);
-      if (length(side) < 1e-6f) continue;
+      // Turned about its own axis to face the eye, as the renderer draws it:
+      // toward the eye from the closest point on the segment, which stays
+      // steady when the eye comes near the beam. With the eye on the axis
+      // any turn shows it end on; take a fixed side then.
+      Vec3 closest = s.a + axis * clampf(dot(eye - s.a, axis) / (len * len), 0, 1);
+      Vec3 side = cross(axis, eye - closest);
+      if (length(side) < 1e-6f * len) side = cross(axis, std::fabs(axis.y) < 0.9f * len ? Vec3{0, 1, 0} : Vec3{1, 0, 0});
+      if (length(side) < 1e-9f) continue;
       Vec3 z = normalize(cross(normalize(side), axis * (1.0f / len)));
       OverlayCard c;
       c.pose = {mid, lookRotation(-z, axis)};

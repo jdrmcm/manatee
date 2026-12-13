@@ -1,12 +1,13 @@
 // SteamVR overlay front end. Manatee runs as an OpenVR overlay app
 // (VRApplication_Overlay) and floats over whatever else runs: a VR game,
 // SteamVR's room view, flat app panels. Each layer of the scene (the screen,
-// each UI panel) is one overlay. Clicks of the SteamVR laser come back as
-// overlay mouse events and become the app's pointer; the player's buttons
-// come through IVRInput where SteamVR lets them reach an overlay app. A
-// black overlay fixed to the head (the void) can darken everything behind
-// the screen. libopenvr_api.so is loaded at run time from SteamVR's own
-// copy, so nothing of OpenVR is bundled. See docs/overlay.md.
+// each UI panel) is one overlay. SteamVR's own laser is never used (its
+// laser mode takes the controllers and the focus from the game): Manatee
+// reads the controllers through IVRInput, acts on a hand only while it
+// points at Manatee, and draws its own laser and cursor. A black overlay in
+// front of the head (the background dim) can darken everything behind the
+// screen. libopenvr_api.so is loaded at run time from SteamVR's own copy,
+// so nothing of OpenVR is bundled. See docs/overlay.md.
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -125,17 +126,6 @@ const bool kFlip = [] {
   return v && std::strcmp(v, "1") == 0;
 }();
 
-// Intersection mask rectangles: the header does not say which edge they
-// are measured from. Taken from the top, like texture pixels;
-// MANATEE_OVERLAY_MASK=bottom measures from the bottom edge like the
-// mouse, =off leaves the masks out. (ComputeOverlayIntersection ignores
-// masks, so this could not be found out from SSH.)
-const char* const kMask = [] {
-  const char* v = std::getenv("MANATEE_OVERLAY_MASK");
-  return v && *v ? v : "top";
-}();
-const bool kMaskFromBottom = std::strcmp(kMask, "bottom") == 0;
-const bool kMaskOff = std::strcmp(kMask, "off") == 0;
 
 // The world point at (u, v) of a layer, both 0..1 from the top left.
 Vec3 pointOn(const Layer& l, float u, float v) {
@@ -173,6 +163,25 @@ class OverlaySurface : public Surface {
   vr::VROverlayHandle_t handle() const { return handle_; }
   // Shown and taking the laser.
   bool takesLaser() const { return visible_ && interactive_; }
+  // Whether a ray meets the part of this overlay that takes hits, grown on
+  // every side by `grow` times the distance from the ray's origin to where
+  // it meets the overlay. Curved overlays are taken as flat through the
+  // middle of their surface: close enough for pointing.
+  bool rayHits(const Ray& ray, float grow) const {
+    if (!takesLaser() || !inScene) return false;
+    Pose pose = layer.pose;
+    if (layer.shape == Layer::Shape::Cylinder && layer.radius > 0) pose = layer.pose * Pose{{0, 0, -layer.radius}, {}};
+    Vec3 n = pose.orientation.rotate({0, 0, 1});
+    float den = dot(ray.dir, n);
+    if (std::fabs(den) < 1e-5f) return false;
+    float t = dot(pose.position - ray.origin, n) / den;
+    if (t <= 0) return false;
+    float margin = grow * std::max(t, 0.3f);
+    Vec3 l = pose.inverseTransform(ray.at(t));
+    float x0 = (layer.hitX - 0.5f) * layer.width - margin, x1 = (layer.hitX + layer.hitW - 0.5f) * layer.width + margin;
+    float y1 = (0.5f - layer.hitY) * layer.height + margin, y0 = (0.5f - layer.hitY - layer.hitH) * layer.height - margin;
+    return l.x >= x0 && l.x <= x1 && l.y >= y0 && l.y <= y1;
+  }
   const std::string& name() const { return name_; }
 
   // Hands a newly drawn image to SteamVR.
@@ -192,10 +201,7 @@ class OverlaySurface : public Surface {
   }
 
   // Places the overlay as the layer says, setting only what changed.
-  // `adopt`: when SteamVR moved this overlay, keep its move (movedTo
-  // says where) instead of putting it back.
-  void place(const Layer& l, uint32_t sort, float alpha, bool adopt = false) {
-    moved = false;
+  void place(const Layer& l, uint32_t sort, float alpha) {
     layer = l;
     inScene = true;
     Pose pose = l.pose;
@@ -206,51 +212,14 @@ class OverlaySurface : public Surface {
       pose = l.pose * Pose{{0, 0, -l.radius}, {}};
       curvature = std::min(l.width / (2 * kPi * l.radius), 1.f);
     }
+    // No overlay takes SteamVR input, so SteamVR does not move them; the
+    // transform is set when it changes, and again after a recenter
+    // (forceTransform).
     vr::HmdMatrix34_t m = toMatrix(pose);
-    // SteamVR moves an overlay itself while the thumbstick is held on the
-    // laser. The screen takes that move as its new place (the app then
-    // moves the panels and handles with it); any other overlay is put
-    // back. SteamVR reports the transform in another universe, so the
-    // check compares what it reports now with what it reported after the
-    // last set.
-    bool force = false;
-    vr::ETrackingUniverseOrigin origin;
-    vr::HmdMatrix34_t now;
-    if (matrixSet_ && ov_->GetOverlayTransformAbsolute(handle_, &origin, &now) == vr::VROverlayError_None) {
-      if (!readBack_) {
-        reported_ = now;
-        readBack_ = true;
-      } else {
-        float diff = 0;
-        for (int r = 0; r < 3; ++r)
-          for (int c = 0; c < 4; ++c) diff = std::max(diff, std::fabs(now.m[r][c] - reported_.m[r][c]));
-        if (diff > 1e-3f) {
-          if (adopt) {
-            moved = true;
-            forceNext_ = true;
-            movedOrigin = origin;
-            movedTo = now;
-            reported_ = now;
-            if (movedLogs_++ < 5) LOGI("overlay %s: moved by SteamVR (by %.3f), taken as the screen's place", name_.c_str(), diff);
-          } else {
-            force = true;
-            if (movedLogs_++ < 5) LOGI("overlay %s: moved by SteamVR (by %.3f), put back", name_.c_str(), diff);
-          }
-        }
-      }
-    }
-    // Moved by SteamVR: left where it is this frame; the app's new place
-    // comes with the next.
-    // The frame after a move the app's place always goes back to SteamVR,
-    // even if it rounds to the old one, so the two never disagree.
-    if (!moved && forceNext_) {
-      force = true;
-      forceNext_ = false;
-    }
-    if (!moved && (force || !matrixSet_ || std::memcmp(&m, &matrix_, sizeof m) != 0)) {
+    if (forceNext_ || !matrixSet_ || std::memcmp(&m, &matrix_, sizeof m) != 0) {
       matrix_ = m;
       matrixSet_ = true;
-      readBack_ = false;
+      forceNext_ = false;
       ov_->SetOverlayTransformAbsolute(handle_, kUniverse, &m);
     }
     setHits(l);
@@ -279,28 +248,11 @@ class OverlaySurface : public Surface {
       visible_ = true;
     }
   }
-  // The laser takes this overlay only where the app takes hits: a panel's
-  // box, nothing on a panel that takes none. Elsewhere it passes through
-  // to what is behind.
-  void setHits(const Layer& l) {
-    if (l.interactive != interactive_) {
-      interactive_ = l.interactive;
-      ov_->SetOverlayInputMethod(handle_, l.interactive ? vr::VROverlayInputMethod_Mouse : vr::VROverlayInputMethod_None);
-    }
-    float box[4] = {l.hitX, l.hitY, l.hitW, l.hitH};
-    if (!l.interactive || kMaskOff || std::memcmp(box, box_, sizeof box) == 0) return;
-    std::memcpy(box_, box, sizeof box);
-    vr::VROverlayIntersectionMaskPrimitive_t r{};
-    r.m_nPrimitiveType = vr::OverlayIntersectionPrimitiveType_Rectangle;
-    // In mouse units (texture pixels). kMaskFromBottom: measured like the
-    // mouse, from the bottom edge.
-    float y = kMaskFromBottom ? (1 - l.hitY - l.hitH) : l.hitY;
-    r.m_Primitive.m_Rectangle = {l.hitX * width, y * height, l.hitW * width, l.hitH * height};
-    bool whole = l.hitX <= 0 && l.hitY <= 0 && l.hitW >= 1 && l.hitH >= 1;
-    vr::EVROverlayError e = ov_->SetOverlayIntersectionMask(handle_, whole ? nullptr : &r, whole ? 0 : 1);
-    if (e != vr::VROverlayError_None && maskLogs_++ < 3)
-      LOGE("overlay %s: SetOverlayIntersectionMask failed: %s", name_.c_str(), ov_->GetOverlayErrorNameFromEnum(e));
-  }
+  // Whether the app takes hits on this overlay (for Manatee's own laser).
+  void setHits(const Layer& l) { interactive_ = l.interactive; }
+
+  // Sets the transform again on the next place (after a recenter).
+  void forceTransform() { forceNext_ = true; }
 
   void hide() {
     inScene = false;
@@ -311,10 +263,6 @@ class OverlaySurface : public Surface {
 
   Layer layer;           // as placed last
   bool inScene = false;  // in the scene this frame
-  // SteamVR moved it (place with `adopt`): where to, as SteamVR reports it.
-  bool moved = false;
-  vr::ETrackingUniverseOrigin movedOrigin = kUniverse;
-  vr::HmdMatrix34_t movedTo{};
   uint64_t cardKey = 0;  // handle cards: what the texture holds
 
  private:
@@ -327,23 +275,21 @@ class OverlaySurface : public Surface {
   uint64_t errors_ = 0;
   // What SteamVR has, to skip calls that change nothing.
   vr::HmdMatrix34_t matrix_{};
-  vr::HmdMatrix34_t reported_{};
-  bool matrixSet_ = false, readBack_ = false, interactive_ = true, forceNext_ = false;
+  bool matrixSet_ = false, interactive_ = true, forceNext_ = false;
   float box_[4] = {0, 0, 1, 1};
-  int movedLogs_ = 0, maskLogs_ = 0;
   float width_ = -1, curvature_ = -1, aspect_ = -1, alpha_ = -1;
   uint32_t sort_ = UINT32_MAX;
   bool blend_ = false, flagsSet_ = false, visible_ = false, everShown_ = false;
 };
 
-// The void: a black overlay in front of the head, far off and wide enough
+// The background dim: a black overlay in front of the head, far off and wide enough
 // to fill the view (78 degrees each way), sorted behind everything else.
 // It is placed in the world each frame at the head's predicted pose, not
 // fixed to the headset: fixed to the headset (and nearer than the
 // screen) it was drawn over the screen on the Frame, whatever its sort
 // order, so SteamVR seems to draw headset-fixed overlays after the
 // others. Placed in the world it is sorted with Manatee's own overlays.
-constexpr float kVoidDistance = 40.0f, kVoidWidth = 400.0f;
+constexpr float kDimDistance = 40.0f, kDimWidth = 400.0f;
 
 class OverlayFrontend : public SurfaceFactory, public ScriptHost {
  public:
@@ -359,14 +305,10 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
       LOGE("overlay %s: CreateOverlay failed: %s", name, overlay_->GetOverlayErrorNameFromEnum(e));
       handle = vr::k_ulOverlayHandleInvalid;
     } else {
-      overlay_->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_Mouse);
-      vr::HmdVector2_t scale{{float(w), float(h)}};
-      overlay_->SetOverlayMouseScale(handle, &scale);
-      // The laser works on the overlay whenever it shows, not only with
-      // the dashboard open.
-      overlay_->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, true);
-      overlay_->SetOverlayFlag(handle, vr::VROverlayFlags_SendVRSmoothScrollEvents, true);
-      overlay_->SetOverlayFlag(handle, vr::VROverlayFlags_EnableClickStabilization, true);
+      // No SteamVR input on any overlay: SteamVR's laser mode would take
+      // the controllers and the focus from the game. Manatee reads the
+      // controllers and draws its own laser instead.
+      overlay_->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_None);
       if (kFlip) {
         vr::VRTextureBounds_t b{0, 1, 1, 0};
         overlay_->SetOverlayTextureBounds(handle, &b);
@@ -377,10 +319,10 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
   }
   bool supportsCylinderLayers() const override { return true; }
   bool supportsPassthrough() const override { return false; }
-  bool supportsVoid() const override { return true; }
+  bool supportsBackgroundDim() const override { return true; }
 
-  // Scripts: pointer commands act as the laser on the screen (0..1 across
-  // and down it); keys go in as they are.
+  // Scripts: pointer commands act as a right hand pointing at the screen
+  // (0..1 across and down it); keys go in as they are.
   void scriptPoint(float nx, float ny) override {
     simPointer_ = true;
     simAim_ = {nx, ny};
@@ -390,7 +332,7 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
     (grab ? simGrab_ : simSelect_) = down;
   }
   void scriptKey(NavKey k) override { scriptKeys_.push_back(k); }
-  void scriptWheel(float n) override { wheel_ += n; }
+  void scriptWheel(float) override {}
   void scriptStick(float, float) override {}
   void scriptHead(float, float) override {}
   void scriptScreenshot(const std::string&) override { LOGW("script: shot is not supported in overlay mode"); }
@@ -402,13 +344,11 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
  private:
   bool initVr();
   void initInput();
-  void initVoid();
+  void initDim();
   void pollSystemEvents();
-  void pollOverlayEvents();
   InputFrame readInput(double now, float dt);
   Pose devicePose(vr::TrackedDeviceIndex_t d, bool& valid) const;
-  void dropMouse();
-  void readActions(InputFrame& in, double now);
+  void readHands(InputFrame& in, double now);
   void present();
   void shutdown();
   std::string sceneApp();
@@ -431,52 +371,52 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
   static constexpr int kCardPx = 512;
   SceneRenderer renderer_;
   // By the shapes' group: corner brackets 0..3, turn arcs 10..13, the
-  // grab bar 100. Each handle keeps its overlay while others come and go,
+  // grab bar 100, laser pieces 200.., cursors 230.. Each handle keeps its overlay while others come and go,
   // so the laser stays on it.
   std::map<int, std::unique_ptr<OverlaySurface>> cards_;
   void presentCards(const SceneFrame& scene, uint32_t& sort, float alpha);
-  void adoptScreenMove(OverlaySurface& s);
   bool quit_ = false;
   vr::TrackedDevicePose_t poses_[vr::k_unMaxTrackedDeviceCount] = {};
 
-  vr::VROverlayHandle_t void_ = vr::k_ulOverlayHandleInvalid;
-  float voidShown_ = -1;
+  vr::VROverlayHandle_t dim_ = vr::k_ulOverlayHandleInvalid;
+  float dimShown_ = -1;
 
-  // The laser on an overlay, from its mouse events.
-  struct Mouse {
-    vr::VROverlayHandle_t over = vr::k_ulOverlayHandleInvalid;
-    float u = 0.5f, v = 0.5f;  // 0..1 from the top left
-    uint32_t buttons = 0;      // EVRMouseButton bits
-    vr::TrackedDeviceIndex_t device = vr::k_unTrackedDeviceIndexInvalid;
-    bool inside = false;
-  } mouse_;
-  float wheel_ = 0;
-  bool moved_ = false;
-
-  // IVRInput: the player's buttons, if SteamVR passes them to an overlay.
+  // IVRInput at normal priority: the player's buttons, per hand. A hand's
+  // input counts only while it points at Manatee or holds a press it
+  // started there; otherwise the game has it to itself.
   vr::VRActionSetHandle_t actionSet_ = vr::k_ulInvalidActionSetHandle;
-  struct Button {
-    const char* name;
-    vr::VRActionHandle_t handle = vr::k_ulInvalidActionHandle;
-    bool active = false, down = false, logged = false;
-  };
-  Button accept_{"accept"}, back_{"back"}, menu_{"menu"}, stickClick_{"stick_click"};
-  vr::VRActionHandle_t navigate_ = vr::k_ulInvalidActionHandle, grab_ = vr::k_ulInvalidActionHandle;
+  // Only the trigger and grip, and the stick while a press holds a move
+  // of the screen: buttons and sticks otherwise belong to the game.
+  vr::VRActionHandle_t select_ = vr::k_ulInvalidActionHandle, grab_ = vr::k_ulInvalidActionHandle;
+  vr::VRActionHandle_t aim_ = vr::k_ulInvalidActionHandle, push_ = vr::k_ulInvalidActionHandle;
   vr::VRInputValueHandle_t handSource_[2] = {vr::k_ulInvalidInputValueHandle, vr::k_ulInvalidInputValueHandle};
-  bool gripDown_[2] = {false, false};
-  Vec2 stick_;
-  bool navActive_ = false, navLogged_ = false;
-  bool claimAlways_ = false, claimHover_ = false, claimed_ = false;
+  struct Hand {
+    bool pointing = false;   // the aim ray is on Manatee (with hysteresis)
+    double offAt = 0;        // pointing ends after a short hold
+    bool engaged = false;    // a press started while pointing is held
+    bool selectWas = false;  // select hysteresis, as in the OpenXR mode
+    bool gripWas = false, selectPressWas = false;
+    bool selectOurs = false, gripOurs = false;  // the press started while pointing
+    float shown = 0;         // the laser's fade
+    // The aim pose's offset from the raw controller pose, once the aim
+    // pose has been seen: held while the aim pose is briefly missing, so
+    // the ray never jumps to the raw pose.
+    bool haveAimOffset = false;
+    Pose aimOffset;
+    int aimSource = -1;      // last logged: 0 raw, 1 aim pose, 2 held offset
+    double ignoredLog = -10; // ignored presses are logged at most every 5 s
+    bool activeLogged = false, active = false;
+  } hands_[2];
+  // MANATEE_OVERLAY_CLAIM=point: overlay global priority while a hand
+  // points at Manatee, so the game does not also see those presses. A
+  // test; off by default.
+  bool claimPoint_ = [] {
+    const char* v = std::getenv("MANATEE_OVERLAY_CLAIM");
+    return v && std::strcmp(v, "point") == 0;
+  }();
+  bool claimed_ = false;
   float predictSeconds_ = 0;
   Pose head_;
-  // A press (laser trigger or grip) keeps its ray on the controller.
-  struct Hold {
-    bool on = false;
-    vr::TrackedDeviceIndex_t device = vr::k_unTrackedDeviceIndexInvalid;
-    Vec3 localDir{0, 0, -1};
-    Ray ray;
-  } hold_;
-  TapHold stickTap_{0.6};
   uint64_t pressCount_ = 0;
   std::string sceneApp_;
 
@@ -512,61 +452,52 @@ bool OverlayFrontend::initVr() {
   return true;
 }
 
-void OverlayFrontend::initVoid() {
-  std::string key = "manatee." + std::to_string(getpid()) + ".void";
-  vr::EVROverlayError e = overlay_->CreateOverlay(key.c_str(), "Manatee void", &void_);
+void OverlayFrontend::initDim() {
+  std::string key = "manatee." + std::to_string(getpid()) + ".dim";
+  vr::EVROverlayError e = overlay_->CreateOverlay(key.c_str(), "Manatee background dim", &dim_);
   if (e != vr::VROverlayError_None) {
-    LOGE("overlay void: CreateOverlay failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
-    void_ = vr::k_ulOverlayHandleInvalid;
+    LOGE("overlay dim: CreateOverlay failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
+    dim_ = vr::k_ulOverlayHandleInvalid;
     return;
   }
   // Black, from memory: it does not depend on the GL texture path.
   uint8_t black[4 * 4 * 4] = {};
   for (int i = 3; i < int(sizeof black); i += 4) black[i] = 255;
-  e = overlay_->SetOverlayRaw(void_, black, 4, 4, 4);
+  e = overlay_->SetOverlayRaw(dim_, black, 4, 4, 4);
   if (e != vr::VROverlayError_None)
-    LOGE("overlay void: SetOverlayRaw failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
-  overlay_->SetOverlayWidthInMeters(void_, kVoidWidth);
-  e = overlay_->SetOverlaySortOrder(void_, 0);
+    LOGE("overlay dim: SetOverlayRaw failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
+  overlay_->SetOverlayWidthInMeters(dim_, kDimWidth);
+  e = overlay_->SetOverlaySortOrder(dim_, 0);
   if (e != vr::VROverlayError_None)
-    LOGE("overlay void: SetOverlaySortOrder failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
-  LOGI("overlay void: ready, sort order 0, in the world %.0f m ahead of the head (off until the quick bar's Void "
+    LOGE("overlay dim: SetOverlaySortOrder failed: %s", overlay_->GetOverlayErrorNameFromEnum(e));
+  LOGI("overlay dim: ready, sort order 0, in the world %.0f m ahead of the head (off until the quick bar's Background dim "
        "turns it up); Manatee's other overlays sort from 1",
-       kVoidDistance);
+       kDimDistance);
 }
 
 void OverlayFrontend::initInput() {
-  // Claiming the buttons at overlay global priority is off: on the Frame
-  // no action became active even then, and claiming while the laser was on
-  // Manatee made the laser drop and come back many times a second. For
-  // tests only: MANATEE_OVERLAY_CLAIM=hover claims while the laser is on
-  // Manatee, =always all the time.
-  if (const char* v = std::getenv("MANATEE_OVERLAY_CLAIM")) {
-    claimHover_ = std::strcmp(v, "hover") == 0;
-    claimAlways_ = std::strcmp(v, "always") == 0;
-  }
   if (!input_) return;
   char real[PATH_MAX];
   std::string manifest = assetPath("openvr/actions.json");
   if (realpath(manifest.c_str(), real)) manifest = real;
   vr::EVRInputError e = input_->SetActionManifestPath(manifest.c_str());
   if (e != vr::VRInputError_None) {
-    LOGE("overlay input: SetActionManifestPath(%s) failed: %d; no controller buttons", manifest.c_str(), int(e));
+    LOGE("overlay input: SetActionManifestPath(%s) failed: %d; no controller input", manifest.c_str(), int(e));
     input_ = nullptr;
     return;
   }
   input_->GetActionSetHandle("/actions/player", &actionSet_);
-  for (Button* b : {&accept_, &back_, &menu_, &stickClick_})
-    input_->GetActionHandle((std::string("/actions/player/in/") + b->name).c_str(), &b->handle);
-  input_->GetActionHandle("/actions/player/in/navigate", &navigate_);
-  input_->GetActionHandle("/actions/player/in/grab", &grab_);
+  auto action = [&](const char* name, vr::VRActionHandle_t& h) {
+    input_->GetActionHandle((std::string("/actions/player/in/") + name).c_str(), &h);
+  };
+  action("select", select_);
+  action("grab", grab_);
+  action("aim", aim_);
+  action("push", push_);
   input_->GetInputSourceHandle("/user/hand/left", &handSource_[0]);
   input_->GetInputSourceHandle("/user/hand/right", &handSource_[1]);
-  LOGI("overlay input: actions from %s; claim: %s. Press A, B, Y, grip, a d-pad direction or a "
-       "stick click; each press shows here as an \"overlay input:\" line",
-       manifest.c_str(), claimAlways_ ? "always (MANATEE_OVERLAY_CLAIM=always)"
-                         : claimHover_ ? "while the laser is on Manatee (MANATEE_OVERLAY_CLAIM=hover)"
-                                       : "never (laser only)");
+  LOGI("overlay input: actions from %s, normal priority%s; a hand counts while it points at Manatee", manifest.c_str(),
+       claimPoint_ ? ", overlay global priority while pointing (MANATEE_OVERLAY_CLAIM=point)" : "");
 }
 
 std::string OverlayFrontend::sceneApp() {
@@ -596,6 +527,14 @@ void OverlayFrontend::pollSystemEvents() {
         quit_ = true;
         break;
       case vr::VREvent_SceneApplicationChanged: logSceneApp(); break;
+      case vr::VREvent_SeatedZeroPoseReset:
+        // The seated origin moved (a recenter): follow it, as the OpenXR
+        // mode follows a change of LOCAL space, and set every overlay's
+        // transform again.
+        LOGI("overlay: SteamVR recentered");
+        if (app_) app_->recenter(true);
+        for (OverlaySurface* s : live_) s->forceTransform();
+        break;
       case vr::VREvent_TrackedDeviceUserInteractionStarted:
         if (e.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd && app_) {
           LOGI("overlay: headset on");
@@ -613,146 +552,171 @@ void OverlayFrontend::pollSystemEvents() {
   }
 }
 
-void OverlayFrontend::pollOverlayEvents() {
-  // Events from all overlays in the order they happened: the laser can
-  // move from one overlay to the next within a frame.
-  struct Ev {
-    vr::VREvent_t e;
-    const OverlaySurface* s;
-  };
-  std::vector<Ev> evs;
-  for (OverlaySurface* s : live_) {
-    if (s->handle() == vr::k_ulOverlayHandleInvalid) continue;
-    vr::VREvent_t e;
-    while (overlay_->PollNextOverlayEvent(s->handle(), &e, sizeof e)) evs.push_back({e, s});
-  }
-  std::stable_sort(evs.begin(), evs.end(),
-                   [](const Ev& a, const Ev& b) { return a.e.eventAgeSeconds > b.e.eventAgeSeconds; });
-  for (const Ev& ev : evs) {
-    const vr::VREvent_t& e = ev.e;
-    const OverlaySurface* s = ev.s;
-    switch (e.eventType) {
-      case vr::VREvent_MouseMove:
-      case vr::VREvent_MouseButtonDown:
-      case vr::VREvent_MouseButtonUp: {
-        // Mouse co-ordinates are in GL space: 0,0 at the bottom left.
-        mouse_.over = s->handle();
-        mouse_.u = e.data.mouse.x / float(std::max(s->width, 1));
-        mouse_.v = 1 - e.data.mouse.y / float(std::max(s->height, 1));
-        if (kFlip) mouse_.v = 1 - mouse_.v;
-        if (e.trackedDeviceIndex < vr::k_unMaxTrackedDeviceCount) mouse_.device = e.trackedDeviceIndex;
-        mouse_.inside = true;
-        if (e.eventType == vr::VREvent_MouseButtonDown) mouse_.buttons |= e.data.mouse.button;
-        if (e.eventType == vr::VREvent_MouseButtonUp) mouse_.buttons &= ~e.data.mouse.button;
-        moved_ = true;
-        simPointer_ = false;
-        break;
-      }
-      case vr::VREvent_FocusEnter:
-        mouse_.over = s->handle();
-        mouse_.inside = true;
-        break;
-      case vr::VREvent_FocusLeave:
-        // A leave with a button still down: taken to mean the release
-        // will not come (SteamVR is expected to keep a held press on the
-        // overlay it started on until the release).
-        if (mouse_.over == s->handle()) dropMouse();
-        break;
-      case vr::VREvent_ScrollSmooth:
-      case vr::VREvent_ScrollDiscrete:
-        wheel_ += e.data.scroll.ydelta;
-        moved_ = true;
-        break;
-      default: break;
-    }
-  }
-}
-
-void OverlayFrontend::readActions(InputFrame& in, double now) {
-  if (!input_ || actionSet_ == vr::k_ulInvalidActionSetHandle) return;
-  // At normal priority the scene app keeps the buttons; see initInput for
-  // the claim, a test only.
-  bool claim = claimAlways_ || (claimHover_ && (mouse_.inside || hold_.on));
-  if (claim != claimed_) {
-    claimed_ = claim;
-    LOGI("overlay input: %s (scene app %s)",
-         claim ? "laser on Manatee, claiming the buttons" : "laser off Manatee, buttons go back", sceneApp_.c_str());
-  }
-  vr::VRActiveActionSet_t set{};
-  set.ulActionSet = actionSet_;
-  set.ulRestrictedToDevice = vr::k_ulInvalidInputValueHandle;
-  set.nPriority = claim ? vr::k_nActionSetOverlayGlobalPriorityMin : 0;
-  if (input_->UpdateActionState(&set, sizeof set, 1) != vr::VRInputError_None) {
-    for (Button* b : {&accept_, &back_, &menu_, &stickClick_}) b->down = false;
-    gripDown_[0] = gripDown_[1] = false;
-    stick_ = {};
-    return;
-  }
-  auto read = [&](Button& b) {
-    vr::InputDigitalActionData_t d{};
-    if (input_->GetDigitalActionData(b.handle, &d, sizeof d, vr::k_ulInvalidInputValueHandle) != vr::VRInputError_None)
-      d = {};
-    // Whether SteamVR gives the action to this app at all: with a scene
-    // app running it may keep the buttons for itself.
-    if (d.bActive != b.active || !b.logged) {
-      b.logged = true;
-      b.active = d.bActive;
-      LOGI("overlay input: %s is %s (scene app %s, %s)", b.name, d.bActive ? "active" : "not active",
-           sceneApp_.c_str(), claim ? "claimed" : "not claimed");
-    }
-    bool pressed = d.bActive && d.bState && !b.down;
-    b.down = d.bActive && d.bState;
-    if (pressed) {
-      ++pressCount_;
-      LOGI("overlay input: %s pressed, reached the overlay app (scene app %s)", b.name, sceneApp_.c_str());
-    }
-    return pressed;
-  };
-  if (read(accept_)) in.keys.push_back(NavKey::Accept);
-  if (read(back_)) in.keys.push_back(NavKey::Back);
-  if (read(menu_)) in.keys.push_back(NavKey::Menu);
-  read(stickClick_);
-  TapHold::Event ev = stickTap_.update(stickClick_.down, now);
-  if (ev == TapHold::Event::Tap) in.keys.push_back(NavKey::PlayPause);
-  if (ev == TapHold::Event::Hold) in.keys.push_back(NavKey::Recenter);
-  // Grip, per hand: grabs the screen as in the OpenXR mode.
-  for (int h = 0; h < 2; ++h) {
-    vr::InputDigitalActionData_t d{};
-    bool ok = input_->GetDigitalActionData(grab_, &d, sizeof d, handSource_[h]) == vr::VRInputError_None;
-    bool down = ok && d.bActive && d.bState;
-    if (down && !gripDown_[h]) {
-      ++pressCount_;
-      LOGI("overlay input: grip (%s) pressed, reached the overlay app (scene app %s)", h ? "right" : "left",
-           sceneApp_.c_str());
-    }
-    gripDown_[h] = down;
-  }
-  vr::InputAnalogActionData_t a{};
-  if (input_->GetAnalogActionData(navigate_, &a, sizeof a, vr::k_ulInvalidInputValueHandle) == vr::VRInputError_None &&
-      a.bActive) {
-    stick_ = {a.x, a.y};
-    if (std::fabs(a.x) > 0.1f || std::fabs(a.y) > 0.1f) in.userActive = true;
-  } else {
-    stick_ = {};
-  }
-  if (a.bActive != navActive_ || !navLogged_) {
-    navActive_ = a.bActive;
-    navLogged_ = true;
-    LOGI("overlay input: navigate (sticks) is %s (scene app %s)", a.bActive ? "active" : "not active",
-         sceneApp_.c_str());
-  }
-  if (!in.keys.empty()) in.userActive = true;
-}
-
 Pose OverlayFrontend::devicePose(vr::TrackedDeviceIndex_t d, bool& valid) const {
   valid = d < vr::k_unMaxTrackedDeviceCount && poses_[d].bPoseIsValid;
   return valid ? fromMatrix(poses_[d].mDeviceToAbsoluteTracking) : Pose{};
 }
 
-void OverlayFrontend::dropMouse() {
-  mouse_.inside = false;
-  mouse_.buttons = 0;
-  hold_.on = false;
+// Each hand as a controller pointer, as in the OpenXR mode: its aim ray
+// (the app filters it and draws the laser and the cursor from it, so beam,
+// dot and drag share one ray), and its buttons, which count only while the
+// hand points at Manatee or holds a press it started there.
+void OverlayFrontend::readHands(InputFrame& in, double now) {
+  bool anyPointing = hands_[0].pointing || hands_[1].pointing || hands_[0].engaged || hands_[1].engaged;
+  bool claim = claimPoint_ && anyPointing;
+  if (claim != claimed_) {
+    claimed_ = claim;
+    LOGI("overlay input: %s", claim ? "claiming the buttons (a hand points at Manatee)" : "buttons go back to the game");
+  }
+  bool actions = false;
+  if (input_ && actionSet_ != vr::k_ulInvalidActionSetHandle) {
+    vr::VRActiveActionSet_t set{};
+    set.ulActionSet = actionSet_;
+    set.ulRestrictedToDevice = vr::k_ulInvalidInputValueHandle;
+    set.nPriority = claim ? vr::k_nActionSetOverlayGlobalPriorityMin : 0;
+    actions = input_->UpdateActionState(&set, sizeof set, 1) == vr::VRInputError_None;
+  }
+  for (int h = 0; h < 2; ++h) {
+    Hand& hd = hands_[h];
+    vr::VRInputValueHandle_t src = handSource_[h];
+    auto digital = [&](vr::VRActionHandle_t a, bool* active = nullptr) {
+      vr::InputDigitalActionData_t d{};
+      bool ok = actions && input_->GetDigitalActionData(a, &d, sizeof d, src) == vr::VRInputError_None;
+      if (active) *active = ok && d.bActive;
+      return ok && d.bActive && d.bState;
+    };
+    // The aim pose. Once it has been seen, a moment without it keeps its
+    // last offset from the raw controller pose, so the ray stays where the
+    // aim pose would be; only before it has ever been seen is the raw pose
+    // used as it is.
+    vr::TrackedDeviceIndex_t dev = system_->GetTrackedDeviceIndexForControllerRole(
+        h ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand);
+    bool rawValid = false;
+    Pose raw = devicePose(dev, rawValid);
+    Pose aim;
+    bool valid = false;
+    int source = 0;
+    if (actions && aim_ != vr::k_ulInvalidActionHandle) {
+      vr::InputPoseActionData_t d{};
+      if (input_->GetPoseActionDataForNextFrame(aim_, kUniverse, &d, sizeof d, src) == vr::VRInputError_None &&
+          d.bActive && d.pose.bPoseIsValid) {
+        aim = fromMatrix(d.pose.mDeviceToAbsoluteTracking);
+        valid = true;
+        source = 1;
+        if (rawValid) {
+          hd.aimOffset = raw.inverse() * aim;
+          hd.haveAimOffset = true;
+        }
+      }
+    }
+    if (!valid && rawValid) {
+      aim = hd.haveAimOffset ? raw * hd.aimOffset : raw;
+      valid = true;
+      source = hd.haveAimOffset ? 2 : 0;
+    }
+    // Log a change of source, not a brief gap the held offset covers.
+    int logged = source == 2 ? 1 : source;
+    if (valid && logged != hd.aimSource) {
+      hd.aimSource = logged;
+      LOGI("overlay input: %s hand aims from the %s", h ? "right" : "left",
+           logged ? "aim pose (IVRInput)" : "raw controller pose (no aim pose yet)");
+    }
+    Ray ray{aim.position, aim.forward()};
+    if (simPointer_ && h == 1) {
+      // A script's right hand: aimed at a point on the screen.
+      for (const OverlaySurface* s : live_)
+        if (s->layer.screen && s->inScene) {
+          Vec3 target = pointOn(s->layer, simAim_.x, simAim_.y);
+          Vec3 origin = s->layer.pose.transform({0.18f, -0.32f, 2.2f});
+          ray = {origin, normalize(target - origin)};
+          valid = true;
+        }
+    }
+
+    // Pointing, with hysteresis: on inside the hit area grown by 3% of the
+    // distance, off only outside one grown by 8%, after a short hold. The
+    // app's own hit with its filtered ray (last frame) counts too, so
+    // where the cursor shows on Manatee the trigger always counts.
+    bool hit = valid && app_->pointerOnManatee(h);
+    if (valid)
+      for (const OverlaySurface* s : live_)
+        if (s->rayHits(ray, hd.pointing ? 0.08f : 0.03f)) hit = true;
+    if (hit) hd.offAt = now + 0.3;
+    bool pointing = valid && (hit || now < hd.offAt);
+    if (pointing != hd.pointing) {
+      hd.pointing = pointing;
+      LOGI("overlay input: %s hand %s", h ? "right" : "left", pointing ? "points at Manatee" : "points away");
+    }
+
+    // Select: the trigger, with hysteresis on its pull (or a click).
+    vr::InputAnalogActionData_t sd{};
+    float pull = actions && input_->GetAnalogActionData(select_, &sd, sizeof sd, src) == vr::VRInputError_None &&
+                         sd.bActive
+                     ? sd.x
+                     : 0.f;
+    bool selDown = hd.selectWas ? pull > 0.35f : pull > 0.7f;
+    hd.selectWas = selDown;
+    bool active = false;
+    bool gripDown = digital(grab_, &active);
+    // A real press on the right hand ends a script's simulated one.
+    if (h == 1 && simPointer_ && ((selDown && !hd.selectPressWas) || (gripDown && !hd.gripWas))) simPointer_ = false;
+    if (simPointer_ && h == 1) {
+      selDown = simSelect_;
+      gripDown = simGrab_;
+    }
+    if (active != hd.active || !hd.activeLogged) {
+      hd.activeLogged = true;
+      hd.active = active;
+      LOGI("overlay input: %s hand's grip is %s (scene app %s%s)", h ? "right" : "left",
+           active ? "active" : "not active", sceneApp_.c_str(), claimed_ ? ", claimed" : "");
+    }
+
+    // Only a press that starts while the hand points at Manatee counts, and
+    // it keeps the hand engaged until its release; a button already held
+    // (in a game) when the hand sweeps across Manatee does nothing.
+    bool selEdge = selDown && !hd.selectPressWas, gripEdge = gripDown && !hd.gripWas;
+    hd.selectPressWas = selDown;
+    hd.gripWas = gripDown;
+    if (selEdge) hd.selectOurs = pointing;
+    if (gripEdge) hd.gripOurs = pointing;
+    if (!selDown) hd.selectOurs = false;
+    if (!gripDown) hd.gripOurs = false;
+    hd.engaged = hd.selectOurs || hd.gripOurs;
+    bool counts = pointing || hd.engaged;
+    bool anyPressed = selEdge || gripEdge;
+    if (anyPressed && pointing) {
+      ++pressCount_;
+      LOGI("overlay input: %s hand press acted on (scene app %s)", h ? "right" : "left", sceneApp_.c_str());
+    } else if (anyPressed && now - hd.ignoredLog > 5) {
+      hd.ignoredLog = now;
+      LOGI("overlay input: %s hand press ignored (not pointing at Manatee)", h ? "right" : "left");
+    }
+
+    // The laser fades in while the hand counts and out after.
+    float target = counts ? 1.f : 0.f;
+    hd.shown += (target - hd.shown) * (1.0f - std::exp(-std::max(in.dt, 0.f) / 0.06f));
+    if (std::fabs(hd.shown - target) < 0.01f) hd.shown = target;
+
+    PointerState p;
+    p.id = h;
+    p.source = PointerSource::Controller;
+    p.active = valid && hd.shown > 0.01f;
+    p.ray = ray;
+    p.right = aim.right();
+    p.shown = hd.shown;
+    p.select = hd.selectOurs;
+    p.grab = hd.gripOurs;
+    if (p.select || p.grab) in.userActive = true;
+    // The stick's up and down push and pull the screen, only while this
+    // hand holds a press it started on Manatee: the app uses it only while
+    // that press moves the screen. No sideways (resize) and no navigation.
+    if (hd.engaged) {
+      vr::InputAnalogActionData_t d{};
+      if (actions && input_->GetAnalogActionData(push_, &d, sizeof d, src) == vr::VRInputError_None && d.bActive)
+        p.stick = {0, std::fabs(d.y) > 0.15f ? d.y : 0.f};
+    }
+    in.pointers.push_back(p);
+  }
 }
 
 InputFrame OverlayFrontend::readInput(double now, float dt) {
@@ -766,89 +730,7 @@ InputFrame OverlayFrontend::readInput(double now, float dt) {
   head_ = in.head;
   in.headOrientationValid = in.headPositionValid = hp.bPoseIsValid;
   in.headOrientationTracked = in.headPositionTracked = hp.bPoseIsValid && hp.eTrackingResult == vr::TrackingResult_Running_OK;
-
-  readActions(in, now);
-
-  // The laser: a mouse-like pointer from the controller (or the head)
-  // through the point it touches, so the app's own hit test lands where
-  // SteamVR's laser does. SteamVR draws the laser and its dot itself.
-  PointerState p;
-  p.id = 2;
-  p.source = PointerSource::Mouse;
-  p.drawRay = false;
-  const SceneFrame& scene = app_->scene();
-  const OverlaySurface* over = nullptr;
-  float u = mouse_.u, v = mouse_.v;
-  if (simPointer_) {
-    for (const Layer& l : scene.layers)
-      if (l.screen) over = dynamic_cast<const OverlaySurface*>(l.surface);
-    u = simAim_.x;
-    v = simAim_.y;
-  } else if (mouse_.inside || mouse_.buttons || hold_.on) {
-    for (const OverlaySurface* s : live_)
-      if (s->handle() == mouse_.over && s->inScene && s->takesLaser()) over = s;
-    // The overlay under the laser went away, hid or stopped taking the
-    // laser: no release will come from it.
-    if (!over) dropMouse();
-  }
-  bool select = simPointer_ ? simSelect_ : (mouse_.buttons & vr::VRMouseButton_Left) != 0;
-  int gripHand = gripDown_[1] ? 1 : gripDown_[0] ? 0 : -1;
-  bool grab = simPointer_ ? simGrab_
-                          : gripHand >= 0 || (mouse_.buttons & (vr::VRMouseButton_Right | vr::VRMouseButton_Middle)) != 0;
-
-  if (hold_.on && !select && !grab) hold_.on = false;
-  if (hold_.on) {
-    // While a button is held the ray stays fixed to the controller, as
-    // it was at the press: mouse events lag the overlay as it moves, and
-    // steering by them made drags shake.
-    bool valid;
-    Pose c = devicePose(hold_.device, valid);
-    if (valid) {
-      hold_.ray = {c.position, normalize(c.orientation.rotate(hold_.localDir))};
-    }
-    p.active = true;
-    p.ray = hold_.ray;
-  } else if (over) {
-    Vec3 target = pointOn(over->layer, u, v);
-    vr::TrackedDeviceIndex_t dev = mouse_.device;
-    // Grip on the other hand grabs from that hand.
-    if (gripHand >= 0) {
-      vr::TrackedDeviceIndex_t g = system_->GetTrackedDeviceIndexForControllerRole(
-          gripHand ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand);
-      if (g != vr::k_unTrackedDeviceIndexInvalid) dev = g;
-    }
-    bool valid = false;
-    Pose c = simPointer_ || dev == vr::k_unTrackedDeviceIndex_Hmd ? Pose{} : devicePose(dev, valid);
-    Vec3 origin = valid ? c.position : in.head.position;
-    if (simPointer_) origin = over->layer.pose.transform({0.18f, -0.32f, 2.2f});
-    if (length(target - origin) < 1e-3f) origin = in.head.position;
-    p.active = true;
-    p.ray = {origin, normalize(target - origin)};
-    if ((select || grab) && valid) {
-      hold_.on = true;
-      hold_.device = dev;
-      hold_.localDir = c.orientation.conjugate().rotate(p.ray.dir);
-      hold_.ray = p.ray;
-    }
-  }
-  p.select = select && p.active;
-  p.grab = grab && p.active;
-  // While grabbing, the stick pushes, pulls and resizes the screen as in
-  // the OpenXR mode; otherwise it navigates. SteamVR's scroll events come
-  // from the same stick, so they only count when the stick action is not
-  // there.
-  if (p.grab && navActive_) {
-    p.stick = stick_;
-    wheel_ = 0;
-  } else {
-    in.navStick = stick_;
-  }
-  p.push = wheel_;
-  wheel_ = 0;
-  if (moved_ || p.select || p.grab) in.userActive = true;
-  moved_ = false;
-  in.pointers.push_back(p);
-
+  readHands(in, now);
   for (NavKey k : scriptKeys_) in.keys.push_back(k);
   scriptKeys_.clear();
   return in;
@@ -867,66 +749,50 @@ void OverlayFrontend::present() {
   }
   glFlush();
   for (auto& [s, l] : layers) s->submit();
-  for (auto& [s, l] : layers) {
-    s->place(*l, sort++, alpha, l->screen);
-    if (s->moved) adoptScreenMove(*s);
-  }
+  for (auto& [s, l] : layers) s->place(*l, sort++, alpha);
   presentCards(scene, sort, alpha);
   for (OverlaySurface* s : live_)
     if (!s->inScene) s->hide();
 
-  if (void_ != vr::k_ulOverlayHandleInvalid) {
-    float level = std::clamp(scene.voidLevel * alpha, 0.f, 1.f);
+  if (dim_ != vr::k_ulOverlayHandleInvalid) {
+    float level = std::clamp(scene.backgroundDim * alpha, 0.f, 1.f);
     if (level > 0.001f) {
-      vr::HmdMatrix34_t m = toMatrix(head_ * Pose{{0, 0, -kVoidDistance}, {}});
-      overlay_->SetOverlayTransformAbsolute(void_, kUniverse, &m);
+      vr::HmdMatrix34_t m = toMatrix(head_ * Pose{{0, 0, -kDimDistance}, {}});
+      overlay_->SetOverlayTransformAbsolute(dim_, kUniverse, &m);
     }
-    if (level != voidShown_) {
+    if (level != dimShown_) {
       if (level > 0.001f) {
-        overlay_->SetOverlayAlpha(void_, level);
-        if (voidShown_ <= 0.001f) overlay_->ShowOverlay(void_);
+        overlay_->SetOverlayAlpha(dim_, level);
+        if (dimShown_ <= 0.001f) overlay_->ShowOverlay(dim_);
       } else {
-        overlay_->HideOverlay(void_);
+        overlay_->HideOverlay(dim_);
       }
-      LOGI("overlay void: %d%%", int(std::lround(level * 100)));
-      voidShown_ = level;
+      LOGI("overlay dim: %d%%", int(std::lround(level * 100)));
+      dimShown_ = level;
     }
   }
 }
 
-// SteamVR moved the screen's overlay: the app takes it as the screen's
-// new place.
-void OverlayFrontend::adoptScreenMove(OverlaySurface& s) {
-  Pose p = fromMatrix(s.movedTo);
-  if (s.movedOrigin == vr::TrackingUniverseStanding && kUniverse == vr::TrackingUniverseSeated) {
-    Pose seatedToStanding = fromMatrix(system_->GetSeatedZeroPoseToStandingAbsoluteTrackingPose());
-    p = seatedToStanding.inverse() * p;
-  } else if (s.movedOrigin != kUniverse) {
-    return;
-  }
-  app_->screenMovedTo(p.position);
-}
-
-// Corner handles and the grab bar as small overlays on top of the layers,
-// so the laser can take them. Rays and cursors are left out: SteamVR draws
-// its own laser and dot. A card's texture is drawn again only when what it
-// shows changed.
+// Corner handles, the grab bar, Manatee's laser and its cursor as small
+// overlays on top of the layers. A card's texture is drawn again only when
+// what it shows changed.
 void OverlayFrontend::presentCards(const SceneFrame& scene, uint32_t& sort, float alpha) {
   Vec3 eye = head_.position;
   std::vector<OverlayCard> cards;
   for (OverlayCard& c : overlayCards(scene.overlay, eye)) {
-    if (c.shapes.empty() || c.shapes[0]->kind == OverlayShape::Kind::Ray ||
-        c.shapes[0]->kind == OverlayShape::Kind::Disc || c.shapes[0]->group < 0)
-      continue;
-    // Thin shapes are hard to hit with the laser: the card reaches a bit
-    // past them.
-    float pad = std::max(length(c.pose.position - eye), 0.4f) * 0.012f;
-    c.half.x += pad;
-    c.half.y += pad;
+    if (c.shapes.empty() || c.shapes[0]->group < 0) continue;
+    // Handles take Manatee's own laser: their card reaches a bit past the
+    // thin shape. Rays and cursors keep theirs tight.
+    OverlayShape::Kind k = c.shapes[0]->kind;
+    if (k != OverlayShape::Kind::Ray && k != OverlayShape::Kind::Disc) {
+      float pad = std::max(length(c.pose.position - eye), 0.4f) * 0.012f;
+      c.half.x += pad;
+      c.half.y += pad;
+    }
     cards.push_back(std::move(c));
   }
   uint32_t base = sort;
-  sort += 9;
+  sort += 21;
   for (const OverlayCard& c : cards) {
     int group = c.shapes[0]->group;
     auto& slot = cards_[group];
@@ -974,9 +840,18 @@ void OverlayFrontend::presentCards(const SceneFrame& scene, uint32_t& sort, floa
     l.width = c.half.x * 2;
     l.height = c.half.y * 2;
     l.blend = true;
-    // A fixed sort order for each handle, after the layers.
-    uint32_t order = group < 10 ? uint32_t(group) : group < 100 ? 4 + uint32_t(group - 10) : 8;
-    o.place(l, base + std::min(order, 8u), alpha);
+    // Rays and cursors do not take the laser (a ray would always find its
+    // own beam).
+    OverlayShape::Kind kind = c.shapes[0]->kind;
+    l.interactive = kind != OverlayShape::Kind::Ray && kind != OverlayShape::Kind::Disc;
+    // A fixed sort order for each, after the layers: corner brackets, turn
+    // arcs, the grab bar, then the lasers and their cursors on top.
+    uint32_t order = group < 10    ? uint32_t(group)
+                     : group < 100 ? 4 + uint32_t(group - 10)
+                     : group < 200 ? 8
+                     : group < 230 ? 9 + uint32_t(group - 200)
+                                   : 19 + uint32_t(group - 230);
+    o.place(l, base + std::min(order, 20u), alpha);
   }
 }
 
@@ -986,8 +861,8 @@ void OverlayFrontend::shutdown() {
     app_->shutdown();
     app_.reset();
   }
-  if (overlay_ && void_ != vr::k_ulOverlayHandleInvalid) overlay_->DestroyOverlay(void_);
-  void_ = vr::k_ulOverlayHandleInvalid;
+  if (overlay_ && dim_ != vr::k_ulOverlayHandleInvalid) overlay_->DestroyOverlay(dim_);
+  dim_ = vr::k_ulOverlayHandleInvalid;
   if (vrUp_) {
     api_.shutdownInternal();
     vrUp_ = false;
@@ -1006,7 +881,7 @@ int OverlayFrontend::run() {
     shutdown();
     return 1;
   }
-  initVoid();
+  initDim();
   initInput();
   logSceneApp();
 
@@ -1047,11 +922,12 @@ int OverlayFrontend::run() {
     }
     pollSystemEvents();
     if (quit_) break;
-    pollOverlayEvents();
     double now = std::chrono::duration<double>(Clock::now() - start).count();
     float dt = last > 0 ? float(now - last) : 0.f;
     last = now;
     script_.step(now, *this);
+    // A script's simulated right hand ends with the script.
+    if (simPointer_ && !script_.active()) simPointer_ = false;
     InputFrame in = readInput(now, dt);
     app_->update(in);
     app_->renderSurfaces();

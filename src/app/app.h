@@ -122,10 +122,11 @@ class App : public browse::BrowserHost {
   void resetOrUndoScreen() { resetUndoable() ? undoResetScreen() : resetScreen(); }
   // Scripts: the screen's center (anchor space, meters) and roll (degrees).
   void placeScreen(Vec3 center, float rollDeg);
-  // The front end moved the screen itself (SteamVR's own overlay moving):
-  // its center is now at `center`, in the runtime's space. The screen
-  // takes it as its place and faces the viewer from there.
-  void screenMovedTo(Vec3 center);
+  // Overlay mode: whether this pointer's ray is on Manatee (a panel, the
+  // screen or a handle) as the app last saw it, after its filters.
+  bool pointerOnManatee(int id) const {
+    return id >= 0 && id < 3 && pointers_[id].isActive && pointers_[id].hasHit;
+  }
   bool resetUndoable() const { return resetUndo_.until > time_; }
   // Scripts: a SCREEN line with the screen's place and size.
   void printScreen();
@@ -165,9 +166,9 @@ class App : public browse::BrowserHost {
   // Opens the environment picker over the quick bar.
   void openEnvironmentPicker();
   void stepBrightness(int steps);
-  // Overlay mode: the void behind the screen, 0 to 1 in quarter steps.
+  // Overlay mode: the background dim behind the screen, 0 to 1 in quarter steps.
   // Starts off each run and is not saved.
-  void stepVoid(int steps);
+  void stepBackgroundDim(int steps);
   void setNight(bool on);
   // Controller rays point 30 degrees higher while on (ray.tilt).
   void setRayTilt(bool on) override;
@@ -306,6 +307,7 @@ class App : public browse::BrowserHost {
     double lastMove = -100;
     bool isActive = false;
     bool drawRay = true;
+    float shown = 1;  // the front end's fade for its ray and cursor
     bool selectDown = false;
     bool browserPress = false;  // the press went to a browser node
     Vec3 origin, dir;
@@ -434,6 +436,17 @@ class App : public browse::BrowserHost {
   int64_t backgroundSince_ = 0;  // downloads.background_since when the run started
   Vec3 offset_;              // app world to runtime space
   RayFilter rayFilters_[3];
+  PointFilter originFilters_[3];
+  // Click stability: the ray held at a trigger press (see smoothing::kClickHold).
+  struct ClickHold {
+    bool selectWas = false;
+    double until = -1;
+    Ray ray;
+  } clickHold_[3];
+  // The shown screen follows a drag closely (smoothing::kDragEase) until
+  // it has settled on the target after the release.
+  bool dragSettling_ = false;
+  double lastDragAt_ = -100;
   RayTilt rayTilt_;
   std::FILE* trace_ = nullptr;
   Lifecycle lifecycle_ = Lifecycle::Focused;
@@ -451,8 +464,8 @@ class App : public browse::BrowserHost {
   std::string envUserDir_, envThumbDir_;
   uint64_t envVersion_ = 1;  // goes up when the list or a thumbnail changes
   float brightness_ = 1.0f;
-  bool voidAvailable_ = false;
-  float voidLevel_ = 0;
+  bool dimAvailable_ = false;
+  float backgroundDim_ = 0;
   bool night_ = false;
   bool passthroughAvailable_ = false;
   ui::Smoothed passthrough_{0, 0.16f};

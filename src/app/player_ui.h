@@ -34,7 +34,7 @@ struct PlayerActions {
   std::function<void()> openEnvironments;  // the environment picker
   std::function<void(const std::string&)> selectEnvironment;
   std::function<void(int)> brightness;  // steps up or down
-  std::function<void(int)> voidLevel;   // steps up or down (overlay mode)
+  std::function<void(int)> backgroundDim;   // steps up or down (overlay mode)
   std::function<void()> quit;           // overlay mode: close Manatee
   std::function<void()> toggleNight;
   std::function<void()> togglePlane;
@@ -50,10 +50,10 @@ struct ViewState {
   bool passthrough = false;
   bool passthroughAvailable = false;
   float brightness = 1;
-  // Overlay mode: the void (black behind the screen) takes the place of
-  // the environment and passthrough.
-  bool voidAvailable = false;
-  float voidLevel = 0;
+  // Overlay mode: the background dim (black behind the screen) takes the
+  // place of the environment and passthrough.
+  bool dimAvailable = false;
+  float backgroundDim = 0;
   bool night = false;
   bool plane = false;
   bool follow = true;
@@ -111,7 +111,7 @@ class PlayerUI {
   ui::Box* noticeBox() const { return noticeBox_; }
   void setNotice(const std::string& text);
   // The first tile, where focus lands when the quick bar opens.
-  ui::Node* quickFirst() const { return voidTile_ && voidTile_->visible ? static_cast<ui::Node*>(voidLess_) : env_; }
+  ui::Node* quickFirst() const { return dimTile_ && dimTile_->visible ? static_cast<ui::Node*>(dimLess_) : env_; }
   ui::Node* planeButton() const { return plane_; }
   ui::Node* resetButton() const { return reset_; }
   // The Reset screen tile offers Undo instead.
@@ -165,10 +165,10 @@ class PlayerUI {
   ui::Button* dimmer_ = nullptr;
   ui::Button* brighter_ = nullptr;
   ui::Label* level_ = nullptr;
-  ui::Box* voidTile_ = nullptr;
-  ui::Button* voidLess_ = nullptr;
-  ui::Button* voidMore_ = nullptr;
-  ui::Label* voidValue_ = nullptr;
+  ui::Box* dimTile_ = nullptr;
+  ui::Button* dimLess_ = nullptr;
+  ui::Button* dimMore_ = nullptr;
+  ui::Label* dimValue_ = nullptr;
   ui::Tile* close_ = nullptr;
   ui::Tile* night_ = nullptr;
   ui::Tile* plane_ = nullptr;

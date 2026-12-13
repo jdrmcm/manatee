@@ -22,6 +22,7 @@ struct PointerState {
   float push = 0;             // extra push (+) / pull (-) this frame, e.g. mouse wheel
   bool drawRay = true;        // false for the mouse (the ray starts at the eye)
   Vec3 right;                 // the controller's +X in world space, zero if unknown
+  float shown = 1;            // how much of its ray and cursor shows (the overlay laser fades)
 };
 
 // RayTilt: turns the controller ray tilt on or off.

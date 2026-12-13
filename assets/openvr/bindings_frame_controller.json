@@ -4,84 +4,6 @@
     "/actions/player": {
       "sources": [
         {
-          "path": "/user/hand/right/input/a",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/accept"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/left/input/dpad_down",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/accept"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/right/input/b",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/back"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/left/input/dpad_left",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/back"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/right/input/y",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/menu"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/left/input/dpad_up",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/player/in/menu"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/left/input/thumbstick",
-          "mode": "joystick",
-          "inputs": {
-            "position": {
-              "output": "/actions/player/in/navigate"
-            },
-            "click": {
-              "output": "/actions/player/in/stick_click"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/right/input/thumbstick",
-          "mode": "joystick",
-          "inputs": {
-            "position": {
-              "output": "/actions/player/in/navigate"
-            },
-            "click": {
-              "output": "/actions/player/in/stick_click"
-            }
-          }
-        },
-        {
           "path": "/user/hand/left/input/grip",
           "mode": "trigger",
           "inputs": {
@@ -98,6 +20,52 @@
               "output": "/actions/player/in/grab"
             }
           }
+        },
+        {
+          "path": "/user/hand/left/input/trigger",
+          "mode": "trigger",
+          "inputs": {
+            "pull": {
+              "output": "/actions/player/in/select"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/trigger",
+          "mode": "trigger",
+          "inputs": {
+            "pull": {
+              "output": "/actions/player/in/select"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/left/input/thumbstick",
+          "mode": "joystick",
+          "inputs": {
+            "position": {
+              "output": "/actions/player/in/push"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/thumbstick",
+          "mode": "joystick",
+          "inputs": {
+            "position": {
+              "output": "/actions/player/in/push"
+            }
+          }
+        }
+      ],
+      "poses": [
+        {
+          "output": "/actions/player/in/aim",
+          "path": "/user/hand/left/pose/openxr_aim"
+        },
+        {
+          "output": "/actions/player/in/aim",
+          "path": "/user/hand/right/pose/openxr_aim"
         }
       ]
     }
