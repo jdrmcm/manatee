@@ -358,6 +358,90 @@ static void testResize() {
   m.end();
 }
 
+// The screen's width in view stays between 30 and 100 degrees: corners,
+// the stick, a far push, a near pull, a script and loading all stop there.
+static void testScreenSizeLimits() {
+  using M = ScreenManipulator;
+  auto angleDeg = [](float w, float d) { return degrees(2 * std::atan(w * 0.5f / d)); };
+  CHECK(near(angleDeg(M::minWidthAt(2.4f), 2.4f), 30, 0.01f));
+  CHECK(near(angleDeg(M::maxWidthAt(2.4f), 2.4f), 100, 0.01f));
+  CHECK(near(M::clampWidth(0.1f, 2.4f), M::minWidthAt(2.4f)));
+  CHECK(near(M::clampWidth(50, 2.4f), M::maxWidthAt(2.4f)));
+  CHECK(near(M::clampWidth(2.8f, 2.4f), 2.8f));  // the default is inside
+  CHECK(M::maxWidthAt(30) <= M::kMaxWidth && M::minWidthAt(30) < M::maxWidthAt(30));
+
+  Pose anchor;
+  // A corner dragged far inward stops at the smallest size, far outward
+  // at the largest.
+  ScreenPlacement p;
+  ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  Vec3 corner = g.point(g.width * 0.5f + 0.01f, g.height * 0.5f + 0.01f);
+  auto h = g.hit({{0, 0, 0}, normalize(corner)}, g.handleReach());
+  CHECK(h.has_value());
+  if (!h) return;
+  ScreenManipulator m;
+  m.beginResize(p, g, 1, h->local);
+  m.updateResize(p, g, {{0, 0, 0}, normalize(g.point(0.05f, 0.03f))});
+  CHECK(near(p.width, M::minWidthAt(2.4f)));
+  m.updateResize(p, g, {{0, 0, 0}, normalize(g.point(g.width * 3, g.height * 3))});
+  CHECK(near(p.width, M::maxWidthAt(2.4f)));
+  m.end();
+
+  // Pushed far away, a small screen grows to keep 30 degrees; pulled in, a
+  // big one shrinks to keep 100.
+  ScreenPlacement s;
+  s.width = M::minWidthAt(2.4f);
+  ScreenGeometry sg = ScreenGeometry::make(s, anchor, 16.f / 9.f, 0);
+  Ray r = rayAt(0, 0);
+  m.beginMove(s, anchor, r, sg.hit(r)->t);
+  for (int i = 0; i < 90; ++i) m.updateMove(s, anchor, r, anchor.position, 1.0f, 1.0f / 60);
+  float d = length(s.center);
+  CHECK(d > 6);
+  CHECK(near(angleDeg(s.width, d), 30, 0.05f));
+  m.end();
+  ScreenPlacement b;
+  b.width = M::maxWidthAt(2.4f);
+  ScreenGeometry bg = ScreenGeometry::make(b, anchor, 16.f / 9.f, 0);
+  m.beginMove(b, anchor, r, bg.hit(r)->t);
+  for (int i = 0; i < 60; ++i) m.updateMove(b, anchor, r, anchor.position, -1.0f, 1.0f / 60);
+  d = length(b.center);
+  CHECK(d < 1.2f);
+  CHECK(near(angleDeg(b.width, d), 100, 0.05f));
+  m.end();
+
+  // Anything else that sets the size or the distance: clampSize holds it.
+  ScreenPlacement q;
+  q.center = {0, 0, -9};
+  q.width = 1;
+  q.clampSize();
+  CHECK(near(angleDeg(q.width, 9), 30, 0.01f));
+  // A saved placement too small for its distance loads at the limit.
+  Config c;
+  q.width = 0.3f;
+  q.save(c);
+  ScreenPlacement l;
+  l.load(c);
+  CHECK(near(l.center, {0, 0, -9}) && near(angleDeg(l.width, 9), 30, 0.01f));
+}
+
+// The dock under the lower left corner and Quit under the lower right
+// mirror each other: flush with the screen's edges, or both pushed out by
+// the same amount to clear the quick bar.
+static void testUnderCornerMirror() {
+  float w = 2.8f, box = 0.2f;
+  // Nothing in the middle: flush with both edges.
+  float dockLeft = -underCornerEdge(w, box, 0), quitRight = underCornerEdge(w, box, 0);
+  CHECK(near(dockLeft, -w * 0.5f) && near(quitRight, w * 0.5f));
+  // A narrow screen with the quick bar: both pushed out past it, the same.
+  float clear = 0.9f;
+  dockLeft = -underCornerEdge(1.2f, box, clear);
+  quitRight = underCornerEdge(1.2f, box, clear);
+  CHECK(near(dockLeft, -quitRight) && near(quitRight, clear + box));
+  // A wide box (an armed Quit) still keeps its outer edge where the dock's is.
+  CHECK(near(underCornerEdge(w, 0.5f, 0.6f), w * 0.5f));
+  CHECK(near(underCornerEdge(1.2f, 0.5f, clear), clear + 0.5f));
+}
+
 // The handles lie outside the picture: its corners stay clickable, a
 // resize zone starts at the corner and goes out, and the turn ring lies
 // beyond it.
@@ -5891,6 +5975,8 @@ int main() {
   testMove();
   testMoveFacesHead();
   testResize();
+  testScreenSizeLimits();
+  testUnderCornerMirror();
   testHandles();
   testOverlayCards();
   testRotate();

@@ -8,6 +8,21 @@ namespace mt {
 
 void ScreenPlacement::face() { orientation = faceViewer(center - viewer, roll); }
 
+void ScreenPlacement::clampSize() { width = ScreenManipulator::clampWidth(width, length(center - viewer)); }
+
+float ScreenManipulator::minWidthAt(float distance) {
+  return std::max(kMinWidth, 2 * distance * std::tan(kMinAngle * 0.5f));
+}
+
+float ScreenManipulator::maxWidthAt(float distance) {
+  return std::max(minWidthAt(distance), std::min(kMaxWidth, 2 * distance * std::tan(kMaxAngle * 0.5f)));
+}
+
+float ScreenManipulator::clampWidth(float width, float distance) {
+  if (!std::isfinite(width)) width = ScreenPlacement{}.width;
+  return clampf(width, minWidthAt(distance), maxWidthAt(distance));
+}
+
 void ScreenPlacement::save(Config& c) const {
   c.setFloat("screen.x", center.x);
   c.setFloat("screen.y", center.y);
@@ -29,6 +44,7 @@ void ScreenPlacement::load(Config& c) {
   if (!(d > ScreenManipulator::kMinDistance * 0.9f) || !(d < ScreenManipulator::kMaxDistance * 1.1f)) *this = {};
   viewer = {};
   face();
+  clampSize();
 }
 
 float snapRoll(float raw) {
@@ -213,6 +229,7 @@ void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const
   if (cd > kMaxDistance) c = p.viewer + normalize(v) * kMaxDistance;
   p.center = c;
   p.face();
+  p.clampSize();
 }
 
 void ScreenManipulator::beginResize(const ScreenPlacement& p, const ScreenGeometry& g, int corner, Vec2 hitLocal) {
@@ -238,7 +255,7 @@ void ScreenManipulator::updateResize(ScreenPlacement& p, const ScreenGeometry&, 
   Vec2 q{sx * (h->local.x - grabDelta_.x), sy * (h->local.y - grabDelta_.y)};
   // Project onto the corner diagonal: one scale factor keeps the aspect.
   float s = (q.x * half0_.x + q.y * half0_.y) / (half0_.x * half0_.x + half0_.y * half0_.y);
-  p.width = clampf(width0_ * s, kMinWidth, kMaxWidth);
+  p.width = clampWidth(width0_ * s, length(p.center - p.viewer));
 }
 
 void ScreenManipulator::beginRotate(const ScreenPlacement& p, const ScreenGeometry& g, Vec2 hitLocal) {

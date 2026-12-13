@@ -544,7 +544,8 @@ std::vector<ui::PointerRouter*> App::routers() {
 }
 
 void App::setScreenWidth(float meters) {
-  placement_.width = clampf(meters, ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
+  placement_.width = meters;
+  placement_.clampSize();
   configDirty_ = true;
   touchActivity();
 }
@@ -610,6 +611,7 @@ void App::placeScreen(Vec3 center, float rollDeg) {
   placement_.roll = radians(rollDeg);
   placement_.viewer = {};
   placement_.face();
+  placement_.clampSize();
   configDirty_ = true;
   touchActivity();
 }
@@ -2594,6 +2596,8 @@ void App::update(const InputFrame& in) {
       placement_.viewer = anchors_.anchor().inverse().transform(head_.position);
       placement_.face();
     }
+    // Whatever changed the size or the distance, the size limits hold.
+    placement_.clampSize();
     float k = smoothK(dt, dragSettling_ ? smoothing::kDragEase : 0.13f);
     moving |= easeShown(shownPlacement_, placement_, k, dragSettling_);
   }
@@ -2960,8 +2964,8 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         manip_.updateMove(placement_, anchors_.anchor(), p.ray, head_.position, p.stick.y, dt, p.push);
         // Stick sideways while grabbing resizes: no arm movement needed.
         if (std::fabs(p.stick.x) > 0.2f)
-          placement_.width = clampf(placement_.width * std::exp(p.stick.x * dt * 1.0f), ScreenManipulator::kMinWidth,
-                                    ScreenManipulator::kMaxWidth);
+          placement_.width = ScreenManipulator::clampWidth(placement_.width * std::exp(p.stick.x * dt * 1.0f),
+                                                           length(placement_.center - placement_.viewer));
       } else if (manip_.mode() == ScreenManipulator::Mode::Resize) {
         manip_.updateResize(placement_, geom_, p.ray);
       } else if (manip_.updateRotate(placement_, p.ray)) {
@@ -3342,16 +3346,18 @@ void App::layoutPanels() {
     return geom_.radius * (1 - std::cos(th));
   };
   const float margin = 20;  // transparent texture margin, px
-  auto size = [&](HostedPanel* h) {
-    h->pl.metersPerPx = mpp;
-    h->pl.width = h->panel->width * mpp;
-    h->pl.height = h->panel->height * mpp;
+  auto sizeAt = [&](HostedPanel* h, float m) {
+    h->pl.metersPerPx = m;
+    h->pl.width = h->panel->width * m;
+    h->pl.height = h->panel->height * m;
   };
+  auto size = [&](HostedPanel* h) { sizeAt(h, mpp); };
 
   // Controls: over the bottom of the picture, or under it when the
   // picture is too narrow to hold them. On a picture so tall that its
-  // bottom is far below the eyes they stop higher up, and the view menu
-  // hangs under them over the picture.
+  // bottom is far below the eyes they stop higher up. What hangs under the
+  // screen (quick bar, dock, Quit, badge) stays under it either way; the
+  // screen's largest size (ScreenManipulator::kMaxAngle) keeps it in reach.
   PanelPlacement& cpl = controlsH_->pl;
   float boxW = (ui_->controls.width - 2 * margin) * mpp;
   float boxH = (PlayerUI::kControlsH - 2 * margin) * mpp;
@@ -3370,8 +3376,7 @@ void App::layoutPanels() {
     float z = controlsBelow_ ? underZ : curveLift(cpl.width * 0.5f) + dist * 0.012f;
     cpl.pose = geom_.pose * Pose{{0, y, z}, {}};
     cpl.sharedOffset = {-cpl.width * 0.5f, -(y + cpl.height * 0.5f)};
-    if (controlsBelow_ || raised) underTop = bottom - 12 * mpp;
-    if (raised) underZ = z;
+    if (controlsBelow_) underTop = bottom - 12 * mpp;
   }
   Pose cl = geom_.pose.inverse() * Pose{cpl.pose.position, {}};
   // Top of the visible controls box, screen-local.
@@ -3453,44 +3458,61 @@ void App::layoutPanels() {
   // of the controls when they hang there too).
   float quickHalf = ui_->quickBox() ? ui_->quickBox()->frame.w * 0.5f * mpp : 0;
   if (controlsBelow_ && controlsH_->shown) quickHalf = std::max(quickHalf, boxW * 0.5f);
+  float underClear = quickH_->shown ? quickHalf + 24 * mpp : 0;
+  // The panels under the lower corners keep their angular size where they
+  // are: a big flat screen's corners lie much further off than its middle.
+  auto cornerMpp = [&](float side) {
+    float d = length(geom_.point(side * geom_.width * 0.5f, -geom_.height * 0.5f) - head_.position);
+    return std::max(d, 0.4f) * std::tan(radians(1.0f)) / kPanelPxPerDegree;
+  };
+  // A panel centred at arc length x along the bottom: on the surface (a
+  // little in front of it) and turned toward the head. A flat panel
+  // placed at x on a curved screen would float off its end.
+  Vec3 headLocal = geom_.pose.inverseTransform(head_.position);
+  auto underPose = [&](float x, float y) {
+    Vec3 p{x, y, underZ};
+    if (!geom_.flat()) {
+      float th = x / geom_.radius, r = geom_.radius - underZ;
+      p = {r * std::sin(th), y, geom_.radius - r * std::cos(th)};
+    }
+    float yaw = std::atan2(headLocal.x - p.x, headLocal.z - p.z);
+    return geom_.pose * Pose{p, Quat::axisAngle({0, 1, 0}, yaw)};
+  };
   {
     PanelPlacement& d = dockH_->pl;
-    size(dockH_);
-    float boxHalf = d.width * 0.5f - margin * mpp;
-    float x = -geom_.width * 0.5f + boxHalf;
-    if (quickH_->shown) x = std::min(x, -quickHalf - 24 * mpp - boxHalf);
-    float y = underTop - d.height * 0.5f + margin * mpp;
-    d.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
+    float m = cornerMpp(-1);
+    sizeAt(dockH_, m);
+    float boxHalf = d.width * 0.5f - margin * m;
+    float x = -underCornerEdge(geom_.width, 2 * boxHalf, underClear) + boxHalf;
+    float y = underTop - d.height * 0.5f + margin * m;
+    d.pose = underPose(x, y);
     d.sharedOffset = {x - d.width * 0.5f, -(y + d.height * 0.5f)};
   }
-  // Quit (overlay mode): lower right, across from the dock. Its box keeps
-  // to the right of its panel. It stays clear of the corner's bracket and
-  // its grab zone along the bottom edge, of the grab bar and of the quick
-  // bar.
+  // Quit (overlay mode): lower right, the dock's mirror image: flush with
+  // the right edge, pushed out by the same rule. Its box keeps to the
+  // right of its panel.
   float quitBottom = underTop;
   if (quitH_) {
     PanelPlacement& q = quitH_->pl;
-    size(quitH_);
-    float boxW = ui_->quitBox()->frame.w > 0 ? ui_->quitBox()->frame.w * mpp : (q.width - 2 * margin * mpp);
-    float right = geom_.width * 0.5f - geom_.cornerZone() * ScreenGeometry::kAlongEdge * 1.25f;
-    GrabBar bar = grabBar();
-    right = std::max(right, bar.halfLength + bar.reach + 12 * mpp + boxW);
-    if (quickH_->shown) right = std::max(right, quickHalf + 24 * mpp + boxW);
-    float x = right + margin * mpp - q.width * 0.5f;
-    float y = underTop - q.height * 0.5f + margin * mpp;
-    q.pose = geom_.pose * Pose{{x, y, underZ + curveLift(right)}, {}};
+    float m = cornerMpp(1);
+    sizeAt(quitH_, m);
+    float boxW = ui_->quitBox()->frame.w > 0 ? ui_->quitBox()->frame.w * m : (q.width - 2 * margin * m);
+    float right = underCornerEdge(geom_.width, boxW, underClear);
+    float x = right + margin * m - q.width * 0.5f;
+    float y = underTop - q.height * 0.5f + margin * m;
+    q.pose = underPose(x, y);
     q.sharedOffset = {x - q.width * 0.5f, -(y + q.height * 0.5f)};
-    if (quitH_->shown) quitBottom = y - q.height * 0.5f + margin * mpp - 12 * mpp;
+    if (quitH_->shown) quitBottom = y - q.height * 0.5f + margin * m - 12 * m;
   }
   // Tracking badge: lower right, mirrored; under Quit when that shows.
   {
     PanelPlacement& b = badgeH_->pl;
-    size(badgeH_);
-    float boxHalf = b.width * 0.5f - margin * mpp;
-    float x = geom_.width * 0.5f - boxHalf;
-    if (quickH_->shown) x = std::max(x, quickHalf + 24 * mpp + boxHalf);
-    float y = quitBottom - b.height * 0.5f + margin * mpp;
-    b.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
+    float m = cornerMpp(1);
+    sizeAt(badgeH_, m);
+    float boxHalf = b.width * 0.5f - margin * m;
+    float x = underCornerEdge(geom_.width, 2 * boxHalf, underClear) - boxHalf;
+    float y = quitBottom - b.height * 0.5f + margin * m;
+    b.pose = underPose(x, y);
     b.sharedOffset = {x - b.width * 0.5f, -(y + b.height * 0.5f)};
   }
 

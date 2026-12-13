@@ -39,4 +39,11 @@ constexpr float kSideOverMarginPx = 36;  // from the screen's edges, over it
 // screen-local meters (the top of the player controls).
 SidePanelFit fitSidePanel(const ScreenGeometry& g, Vec3 viewer, Vec2 px, float mpp, bool wasOver, float overBottom);
 
+// The outer edge of a box hung under a lower corner of the screen, meters
+// from the screen's middle along its width: flush with the screen's edge,
+// or further out to keep `clearHalf` (half of what sits in the middle,
+// with the gap) free. The dock (left) and Quit (right) both use it, so
+// they mirror each other.
+float underCornerEdge(float screenWidth, float boxWidth, float clearHalf);
+
 }  // namespace mt

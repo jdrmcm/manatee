@@ -30,6 +30,9 @@ struct ScreenPlacement {
 
   // Orientation from the center, the viewer and the roll.
   void face();
+  // Keeps the width within the size limits for the screen's distance from
+  // the viewer (ScreenManipulator::clampWidth).
+  void clampSize();
   // Settings keys screen.x, .y, .z, .width, .curved, .roll. Loading drops
   // the orientation older versions saved (screen.qx to .qw): it could
   // hold a slight tilt.
@@ -115,6 +118,18 @@ class ScreenManipulator {
 
   static constexpr float kMinDistance = 0.5f, kMaxDistance = 30.0f;
   static constexpr float kMinWidth = 0.3f, kMaxWidth = 40.0f;
+  // The screen's width in view stays between these angles, seen from the
+  // viewer as a flat screen would be (2 atan(width / 2 / distance)). The
+  // player's panels keep their angular size, so a narrower screen could
+  // not hold them: at 30 degrees the controls (about 24) still fit over
+  // the picture. At 100 degrees the bottom of a 16:9 picture lies 34
+  // degrees below its middle and what hangs under it stays in reach. A
+  // screen pushed away grows to keep the smallest angle; one pulled in
+  // shrinks to keep the largest.
+  static constexpr float kMinAngle = radians(30), kMaxAngle = radians(100);
+  static float minWidthAt(float distance);
+  static float maxWidthAt(float distance);
+  static float clampWidth(float width, float distance);
 
  private:
   Mode mode_ = Mode::None;

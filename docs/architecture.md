@@ -287,6 +287,19 @@ the hand moves or turns; only pushing and pulling (stick, wheel) change
 that distance, and they scale it exponentially.
 Corners resize about the center with the aspect kept.
 
+The width in view stays between 30 and 100 degrees, as a flat screen of
+that width at that distance from the viewer would be
+(`ScreenManipulator::kMinAngle`, `kMaxAngle`, `clampWidth`). The
+panels keep their angular size, so the smallest is what the controls
+need to fit over the picture (they are about 24 degrees wide); the
+largest keeps the bottom of a 16:9 picture 34 degrees below its middle,
+so what hangs under it stays in reach. Resizes and moves clamp inside
+the manipulator; a push away grows the screen at the smallest size, a
+pull in shrinks it at the largest. The app clamps the target placement
+each frame too (`ScreenPlacement::clampSize`), which covers scripts,
+Reset screen and anything else, and loading clamps a saved placement.
+The fixed limits (0.3 to 40 m wide, 0.5 to 30 m away) still hold.
+
 The screen's orientation is never stored or carried over from the hand:
 `faceViewer(center - viewer, roll)` works it out each time from the
 center and the viewer (yaw and pitch toward the viewer, the sideways axis
@@ -542,7 +555,15 @@ previews; only the box takes hits. The panels hang on the screen's
 geometry but keep their angular size; `layoutPanels` puts the controls
 under the screen when the picture is narrower than 1.2 times their
 width, and no lower than 22 degrees below the screen's middle on a tall
-one (ui.md, Player panels).
+one (ui.md, Player panels). The quick bar, dock, Quit and badge always
+hang under the screen's bottom edge, below the grab bar. Dock and Quit
+use one rule (`underCornerEdge`, `scene/side_panel.h`), so they mirror
+each other: the outer edge of each box is flush with its edge of the
+screen, or further out to clear the quick bar. The panels at the
+corners take their scale from their own distance to the head (a big
+flat screen's corners lie far off) and turn to face it; on a curved
+screen they sit on the cylinder at their arc length, since a flat
+offset would put them off its ends.
 
 Reset screen (`App::resetScreen`) sets the placement to the default
 (keeping curved) and recenters the anchor, so the shown placement and the

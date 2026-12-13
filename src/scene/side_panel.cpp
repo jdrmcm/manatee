@@ -1,5 +1,6 @@
 #include "scene/side_panel.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mt {
@@ -110,6 +111,10 @@ SidePanelFit fitSidePanel(const ScreenGeometry& g, Vec3 viewer, Vec2 px, float m
   f.height = h;
   f.metersPerPx = mpp * s;
   return f;
+}
+
+float underCornerEdge(float screenWidth, float boxWidth, float clearHalf) {
+  return std::max(screenWidth * 0.5f, clearHalf + boxWidth);
 }
 
 }  // namespace mt

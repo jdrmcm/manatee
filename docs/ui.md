@@ -145,6 +145,16 @@ the screen's size or distance: they are drawn at 32 px per degree
 degrees and 24 px labels 0.75 degrees. The controls are about 23 by 5
 degrees, the view menu about 21 by 12.
 
+So the screen keeps a size that holds them: its width in view stays
+between 30 and 100 degrees (`ScreenManipulator::kMinAngle` and
+`kMaxAngle`, measured as a flat screen's width seen from the head). At 30
+degrees the controls (about 24) still fit over the picture; at 100 the
+bottom of a 16:9 picture lies 34 degrees below its middle, so what hangs
+under it stays in reach. Corners, the stick, scripts and saved
+placements stop at the limits. A screen pushed further away than its
+smallest size allows grows to keep 30 degrees; one pulled in too close
+shrinks to keep 100.
+
 The controls over the bottom of the picture hold the bar, the time gone
 and the time left under its ends with the chapter between them, and one
 row: audio and subtitles on the left, back 10 s, Play (largest)
@@ -152,7 +162,8 @@ and forward 10 s in the middle, comments on the right. On a picture too
 narrow to hold them (less than 1.2 times their width) they hang under
 the screen instead, with the view menu under them. On a picture so tall
 that its bottom lies more than 22 degrees below its middle they stop at
-22 degrees, and the view menu hangs under them over the picture.
+22 degrees over the picture. The view menu, the dock, Quit and the badge
+stay under the screen in every case.
 
 The view menu (the quick bar) under the screen has two captioned groups
 of four tiles, two by two. View: the environment (its picture and name,
@@ -165,8 +176,11 @@ environment and passthrough, and the hand dock shows on every page and
 with the controls, so the laser alone reaches everything. There the dock
 holds Back and Menu, and a Quit button shows with it under the lower
 right corner: a red pill with a power sign and "Quit". The first press
-asks "Tap again to quit" for 4 s; only a second press quits. It sits
-clear of the corner's bracket, the grab bar and the quick bar.
+asks "Tap again to quit" for 4 s; only a second press quits. Dock and
+Quit mirror each other: each is flush with its edge of the screen, or
+pushed out past the quick bar (and the controls, when they hang under
+the screen) by the same rule. Each keeps its angular size where it is
+and turns toward the head; on a curved screen it sits on the curve.
 
 Reset screen sits last, in the corner furthest from where focus lands.
 It brings the screen back to the default size and distance (2.8 m wide

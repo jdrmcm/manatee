@@ -160,9 +160,9 @@ the quick bar, and in overlay mode its first row holds Background dim.
 A red Quit button (a power sign and "Quit") shows with the dock, under
 the lower right corner across from it. The first press turns it into
 "Tap again to quit"; a second press within 4 s quits, and otherwise it
-goes back to Quit (also when it hides). It keeps clear of the corner's
-bracket and its grab zone along the bottom edge, of the grab bar and of
-the quick bar; the tracking badge, when it shows, goes under it. In the player, a click on the picture shows the
+goes back to Quit (also when it hides). It mirrors the dock: flush with
+the screen's right edge, pushed out past the quick bar by the same rule
+as the dock on the left; the tracking badge, when it shows, goes under it. In the player, a click on the picture shows the
 controls and the dock; there the dock's Back closes an open picker, then
 the comments, then Up Next, then leaves the player (it never just hides
 the controls, as B does first in the standalone mode). On the library
