@@ -282,8 +282,9 @@ property write is `mpv_set_property_async`. `MANATEE_MPV_LOG=v` (or
 curved, roll) in anchor space. The anchor is a level pose: the head's
 position and yaw at the last recenter. Recenter eases the anchor to the
 current head, so the screen glides back in front. Grabbing keeps the
-grabbed point under the ray; pushing and pulling scale the distance
-exponentially (stick, wheel) and add boosted hand motion along the ray.
+grabbed point under the ray at the distance it had at the press, however
+the hand moves or turns; only pushing and pulling (stick, wheel) change
+that distance, and they scale it exponentially.
 Corners resize about the center with the aspect kept.
 
 The screen's orientation is never stored or carried over from the hand:

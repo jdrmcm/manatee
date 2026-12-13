@@ -179,8 +179,9 @@ name under each and an accent check and ring on the current one.
 The screen's handles follow SteamVR's own panels: a thin grey pill
 centred under the screen (the grab bar: press and drag to move the
 screen) and a thin rounded bracket just outside each corner (drag to
-resize). At rest they are grey (#B4B8C0) at 60%; under the ray one turns
-solid white and grows a little. They fade in while a pointer is on the
+resize). A moved screen keeps its distance from the hand; the stick up
+or down pushes or pulls it. At rest they are grey (#B4B8C0) at 60%;
+under the ray one turns solid white and grows a little. They fade in while a pointer is on the
 screen and out after it rests. The same handles show in both modes.
 
 The turn handle beyond each screen corner is a thin arc that shows only

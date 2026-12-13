@@ -109,13 +109,12 @@ class ScreenManipulator {
 
   static constexpr float kMinDistance = 0.5f, kMaxDistance = 30.0f;
   static constexpr float kMinWidth = 0.3f, kMaxWidth = 40.0f;
-  static constexpr float kHandGain = 2.5f;  // extra push/pull per meter of hand motion
 
  private:
   Mode mode_ = Mode::None;
   // Move
-  float dist0_ = 0, distScale_ = 1;
-  Vec3 origin0_, dir0_, offsetLocal_;
+  float dist_ = 0;  // from the ray's origin to the grabbed point
+  Vec3 offsetLocal_;
   // Resize
   int corner_ = 0;
   Vec2 grabDelta_, half0_;

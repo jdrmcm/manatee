@@ -156,10 +156,7 @@ void ScreenManipulator::beginMove(const ScreenPlacement& p, const Pose& anchor, 
   Vec3 d = normalize(inv.orientation.rotate(ray.dir));
   Vec3 hitPoint = o + d * hitT;
   mode_ = Mode::Move;
-  dist0_ = hitT;
-  distScale_ = 1;
-  origin0_ = o;
-  dir0_ = d;
+  dist_ = hitT;
   offsetLocal_ = p.orientation.conjugate().rotate(p.center - hitPoint);
 }
 
@@ -170,11 +167,10 @@ void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const
   Vec3 o = inv.transform(ray.origin);
   Vec3 d = normalize(inv.orientation.rotate(ray.dir));
   // Thumbstick scales distance exponentially, so it feels the same near and far.
-  distScale_ *= std::exp(stickPush * dt * 1.4f + notches * 0.12f);
-  // Hand motion along the original ray adds a boosted push or pull.
-  float hand = dot(o - origin0_, dir0_) * kHandGain;
-  float dist = (dist0_ + hand) * distScale_;
-  Vec3 grab = o + d * std::max(dist, 0.05f);
+  // Nothing else changes the distance: the grabbed point stays at it along
+  // the ray, however the hand moves or turns.
+  dist_ *= std::exp(stickPush * dt * 1.4f + notches * 0.12f);
+  Vec3 grab = o + d * std::max(dist_, 0.05f);
   // The grabbed point stays under the ray; the screen turns to face the
   // viewer about it. A few rounds settle the center and the facing
   // together; the orientation always comes fresh from the center.

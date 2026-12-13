@@ -13,7 +13,7 @@ has two launch options, standalone VR (`--xr`) and the overlay
 | Controller buttons | all of them (A, B, Y, grip, sticks) | trigger and grip only, while the hand points at Manatee (Manatee's own laser); Back, Menu and Close on the dock and quick bar |
 | Environments, passthrough switch | yes | no: the background dim, or whatever runs behind |
 | Frame rate and timing | its own frames, timed to the display | shares the compositor with the scene app; no display timing for video |
-| Moving the screen | grip, grab bar, corners, turn rings, stick push and pull | grip, grab bar, corners, turn rings; hand distance or the stick (while moving) pushes and pulls |
+| Moving the screen | grip, grab bar, corners, turn rings, stick push and pull | grip, grab bar, corners, turn rings; the stick (while moving) pushes and pulls |
 
 ```sh
 ~/manatee/app/manatee.sh --overlay --verbose --mute
@@ -142,9 +142,8 @@ shape for the pointing test, since a thin pill is hard to hit. A card is
 drawn again only when what it shows changes, and keeps its overlay and
 sort order by its group, so handles coming and going do not move the
 others. Trigger on the grab bar, or grip anywhere on the screen, moves
-it: the ray follows the controller, and moving the hand toward or away
-from the screen, or the stick up or down, pushes or pulls it. The
-brackets resize and the arcs turn.
+it: the screen follows the ray and keeps its distance, and the stick up
+or down pushes or pulls it. The brackets resize and the arcs turn.
 
 SteamVR used to move the screen itself with the thumbstick while its
 laser was on it, and the app took those moves. With input method None

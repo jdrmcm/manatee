@@ -221,6 +221,23 @@ static void testMove() {
   auto h2 = g2.hit(r2);
   CHECK(h2.has_value() && near(h2->local.x, h->local.x, 0.01f) && near(h2->local.y, h->local.y, 0.01f));
 
+  // Moving the hand toward the screen does not push or pull it: the
+  // grabbed point stays the grabbed distance along the ray. The same with
+  // the hand moved back and turned.
+  Ray r3{r2.dir * 0.3f, r2.dir};
+  m.updateMove(p, anchor, r3, 0, 0.016f);
+  ScreenGeometry g3 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  auto h3 = g3.hit(r3);
+  CHECK(h3.has_value() && near(h3->t, h->t, 0.01f));
+  Ray r4 = rayAt(10, -5);
+  r4.origin = {0.1f, -0.2f, 0.25f};
+  m.updateMove(p, anchor, r4, 0, 0.016f);
+  ScreenGeometry g4 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
+  auto h4 = g4.hit(r4);
+  CHECK(h4.has_value() && near(h4->t, h->t, 0.01f));
+  CHECK(near(h4->local.x, h->local.x, 0.01f) && near(h4->local.y, h->local.y, 0.01f));
+  m.updateMove(p, anchor, r2, 0, 0.016f);
+
   // Thumbstick forward for a second pushes it away.
   float d0 = length(p.center);
   for (int i = 0; i < 60; ++i) m.updateMove(p, anchor, r2, 1.0f, 1.0f / 60);
