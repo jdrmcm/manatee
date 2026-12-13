@@ -1,14 +1,16 @@
 // When to ask for hardware decoding. A V4L2 decoder node (the Steam Frame's
 // /dev/video-dec0) gets mpv's v4l2m2m-copy first, then mpv's safe list.
-// Streams the hardware got wrong or failed on go to software, and the same
-// codec and bit depth class skip the hardware for the rest of the session.
+// A stream the hardware fails on goes to software for that file. After
+// three such files in a row, its codec and bit depth class skips the
+// hardware for the rest of the session. One that gives wrong pictures skips
+// it at once.
 // 10-bit HEVC goes to the hardware only when the Q10C converter
 // (video/q10c/) works on this device.
 #pragma once
 
 #include <filesystem>
 #include <fstream>
-#include <set>
+#include <map>
 #include <string>
 
 #include <unistd.h>
@@ -64,8 +66,9 @@ class DecodePolicy {
   static std::string key(const std::string& codec, bool deep) { return codec + (deep ? "/deep" : "/8-bit"); }
   // The Q10C converter works: 10-bit HEVC may go to the hardware.
   void setTenBitHevc(bool on) { tenBitHevc_ = on; }
+  // Start this class in software.
   bool failed(const std::string& key) const {
-    if (failed_.count(key)) return true;
+    if (auto it = fails_.find(key); it != fails_.end() && it->second >= kMaxFailures) return true;
     if (!v4l2_) return false;
     if (key == "hevc/deep") return !tenBitHevc_;
     return key.ends_with("/deep");
@@ -75,10 +78,17 @@ class DecodePolicy {
   bool tooDeep(const std::string& profile, int depth) const {
     return v4l2_ && (depth > 10 || profile.find("12") != std::string::npos);
   }
-  void recordFailure(const std::string& key) { failed_.insert(key); }
+  // Files of one class that fail in a row before the class stays in software.
+  static constexpr int kMaxFailures = 3;
+  // The hardware failed on a file of this class. Returns the failures in a row.
+  int recordFailure(const std::string& key) { return ++fails_[key]; }
+  // A file of this class played in hardware to its end: count again from 0.
+  void recordSuccess(const std::string& key) { fails_.erase(key); }
+  // The hardware gets this class wrong every time: software from now on.
+  void block(const std::string& key) { fails_[key] = kMaxFailures; }
 
  private:
-  std::set<std::string> failed_;
+  std::map<std::string, int> fails_;  // failures in a row, by class
   bool v4l2_ = false;
   bool tenBitHevc_ = false;
 };

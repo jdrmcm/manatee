@@ -1640,14 +1640,24 @@ static void testInputAndPlaybackRules() {
   CHECK(chooseRefreshRate({}, 24) == 0);
 
   // Decode policy: 10-bit streams must not come out of an 8-bit decoder,
-  // and a failure sticks to its codec and profile.
+  // and three failures in a row keep a codec and profile in software.
   CHECK(deepProfile("Main 10") && deepProfile("High 10") && deepProfile("Profile 2"));
   CHECK(!deepProfile("Main") && !deepProfile("High") && !deepProfile("Profile 0"));
   CHECK(eightBitFormat("nv12") && !eightBitFormat("yuv420p10") && !eightBitFormat("p010"));
   CHECK(deepFormat("yuv420p10") && deepFormat("p010") && !deepFormat("nv12") && !deepFormat("yuv420p"));
   DecodePolicy pol;
-  pol.recordFailure(DecodePolicy::key("hevc", true));
-  CHECK(pol.failed("hevc/deep") && !pol.failed(DecodePolicy::key("hevc", false)));
+  CHECK(pol.recordFailure(DecodePolicy::key("hevc", true)) == 1 && !pol.failed("hevc/deep"));
+  CHECK(pol.recordFailure("hevc/deep") == 2 && !pol.failed("hevc/deep"));
+  pol.recordSuccess("hevc/deep");  // a file in hardware starts the count again
+  CHECK(pol.recordFailure("hevc/deep") == 1 && pol.recordFailure("hevc/deep") == 2 && !pol.failed("hevc/deep"));
+  CHECK(pol.recordFailure("hevc/deep") == 3 && pol.failed("hevc/deep"));
+  CHECK(!pol.failed(DecodePolicy::key("hevc", false)));
+  pol.recordFailure("h264/8-bit");
+  pol.recordFailure("h264/8-bit");
+  pol.recordSuccess("hevc/8-bit");  // another class's success leaves the count
+  CHECK(pol.recordFailure("h264/8-bit") == 3 && pol.failed("h264/8-bit"));
+  pol.block("vp9/8-bit");  // wrong pictures: software at once
+  CHECK(pol.failed("vp9/8-bit") && !pol.failed("vp9/deep"));
   DecodePolicy v4l2("v4l2m2m-copy,auto-safe");
   CHECK(v4l2.failed("hevc/deep") && !v4l2.failed("hevc/8-bit") && !DecodePolicy("auto-safe").failed("hevc/deep"));
   v4l2.setTenBitHevc(true);

@@ -286,6 +286,10 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
     LOGW("mpv rejected the audio file");
   d_->pendingSubs = extra.subtitles;
   d_->pickTracks = extra.pickTracks;
+  // The last file showed hardware pictures to its end (or until replaced)
+  // with no hardware error: its class counts failures from 0 again.
+  if (d_->hwShown && !d_->hwDropped && d_->hwErrors == 0 && !d_->videoKey.empty())
+    d_->policy.recordSuccess(d_->videoKey);
   d_->videoKey.clear();
   d_->videoCodec.clear();
   d_->videoDeep = false;
@@ -427,13 +431,28 @@ static void firstVideo(const mpv_node* list, std::string& codec, std::string& pr
 }
 
 // The hardware failed on the current file (mpv has already moved to
-// software) or gives the wrong picture (switch now). The same codec and
-// bit depth class skip the hardware for the rest of the session.
+// software) or gives the wrong picture (switch now). A failure may be a
+// one-off (a V4L2 buffer request that fails once), so the next file of the
+// same codec and bit depth class tries the hardware again, until three in a
+// row fail. Wrong pictures come from what the decoder can output, so they
+// come back every time: that class skips the hardware at once.
 static void dropHardware(MpvBackend::Impl* d, const char* why, bool switchNow) {
   if (d->hwDropped) return;
   d->hwDropped = true;
-  if (!d->videoKey.empty()) d->policy.recordFailure(d->videoKey);
-  LOGI("hardware decoding %s for %s: software for the rest of the session", why, d->videoKey.c_str());
+  const char* key = d->videoKey.c_str();
+  if (d->videoKey.empty()) {
+    LOGI("hardware decoding %s: software for this file", why);
+  } else if (switchNow) {
+    d->policy.block(d->videoKey);
+    LOGI("hardware decoding %s for %s: software for the rest of the session", why, key);
+  } else {
+    int n = d->policy.recordFailure(d->videoKey);
+    if (n >= DecodePolicy::kMaxFailures)
+      LOGI("hardware decoding %s for %s, %d files in a row: software for the rest of the session", why, key, n);
+    else
+      LOGI("hardware decoding %s for %s (%d of %d in a row): software for this file", why, key, n,
+           DecodePolicy::kMaxFailures);
+  }
   if (!switchNow) return;
   const char* no = "no";
   mpv_set_property_async(d->mpv, 0, "file-local-options/hwdec", MPV_FORMAT_STRING, &no);
@@ -527,7 +546,8 @@ void MpvBackend::poll() {
             LOGI("10-bit HEVC: %s", on ? "hardware, Q10C converted on the GPU" : "software");
           }
           if (d_->policy.failed(d_->videoKey) || d_->policy.tooDeep(profile, d_->loadDepth)) {
-            // Failed earlier this session: straight to software.
+            // Failed too often this session, or known not to work: straight
+            // to software.
             d_->hwDropped = true;
             const char* no = "no";
             mpv_set_property_async(d_->mpv, kReqLocalHwdec, "file-local-options/hwdec", MPV_FORMAT_STRING, &no);

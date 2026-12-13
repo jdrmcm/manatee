@@ -177,16 +177,22 @@ is there, else `auto-safe` (`video/decode_policy.h`). The policy:
   (AV1 on the Steam Frame, a busy or failing decoder), mpv falls back to
   software on its own; the patched libavcodec makes those cases fail with
   an error instead of a wrong picture or a hang.
-- A failure is remembered by codec and bit depth class (`hevc/deep`) for
-  the session: an `on_preloaded` hook sets `file-local-options/hwdec=no`
-  for the next such file, so it starts in software. The same hook applies
-  the audio and subtitle choice (see Audio and subtitle choice).
+- A failure sends only that file to software. Failures are counted by
+  codec and bit depth class (`hevc/deep`): after three files of a class
+  fail in a row, an `on_preloaded` hook sets `file-local-options/hwdec=no`
+  for the class's later files this session, so they start in software. A
+  file that shows hardware pictures to its end (or until the next file
+  loads) with no hardware error resets the count. One failure can be a
+  one-off, such as a V4L2 capture buffer request that fails once. The same
+  hook applies the audio and subtitle choice (see Audio and subtitle
+  choice).
 - With V4L2 first, streams known to have more than 8 bits (from the codec
   profile, or the bit depth Jellyfin reports) start in software, except
   10-bit HEVC when the Q10C converter works. 12-bit always starts in
   software.
 - If the hardware hands over 8-bit pictures for a 10-bit profile, the file
-  is moved to software at once.
+  is moved to software at once, and so is the class for the rest of the
+  session: the decoder's output formats do not change between files.
 - If the hardware fails in the middle of a file, mpv's software decoder
   starts at the next packet and has no reference pictures until the next
   keyframe: H.264 freezes, HEVC shows broken pictures. The app then seeks
@@ -238,8 +244,9 @@ expected; every capture buffer's size must match the Q10C layout; the
 first five pictures of each decoder must look like pictures (neighbouring
 samples close, not noise); and any Vulkan error (device lost, a fence
 that does not signal in 2 s) turns the converter off. A failed conversion
-fails the decode, mpv moves to software, and the decode policy keeps
-`hevc/deep` in software for the session. `MANATEE_Q10C=0` turns it off.
+fails the decode, mpv moves to software, and the decode policy counts it
+as a `hevc/deep` failure (three in a row keep it in software for the
+session). `MANATEE_Q10C=0` turns it off.
 
 The app asks the same library whether it works (on a background thread at
 start, about 20 ms) and only then lets 10-bit HEVC go to the hardware.

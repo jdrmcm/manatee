@@ -349,8 +349,8 @@ and went on from 4.8 s with no drops, and a capture after it shows a clean
 picture. The worst case is a failure just before a keyframe in a 4K 10-bit
 file with 10 s keyframe intervals: software then decodes 10 s of 4K to get
 back, and the picture held for about 3 s (failure at 9.8 s of hevc10-4k).
-No error shows in the app in any case, and the rest of the session starts
-that codec and depth in software.
+No error shows in the app in any case. The next file of that codec and
+depth tries the hardware again (see Policy).
 
 ### The end-of-file hang (fixed)
 
@@ -396,10 +396,15 @@ named as a decoder), see `video/decode_policy.h` and `architecture.md`.
 - 10-bit H.264 and VP9 and anything over 10 bits go to software.
 - AV1 has no V4L2 decoder; mpv's Vulkan attempt fails at once and dav1d
   decodes it.
-- Any codec and bit depth that fails starts in software for the rest of
-  the session. A failure in the middle of a file goes on in software from
-  the same position (see above). `--hwdec` or `video.hwdec` turns the
-  policy off.
+- A file the hardware fails on goes on in software, from the same
+  position when the failure comes mid-file (see above). The next file of
+  the same codec and bit depth tries the hardware again, since a failure
+  can be a one-off (a capture buffer request that fails once). After three
+  failed files in a row, that codec and depth starts in software for the
+  rest of the session; a file that plays in hardware with no error resets
+  the count. Hardware that gives 8-bit pictures for a 10-bit stream does
+  so every time, so that codec and depth goes to software at once.
+  `--hwdec` or `video.hwdec` turns the policy off.
 
 ### Measurements (tested)
 
