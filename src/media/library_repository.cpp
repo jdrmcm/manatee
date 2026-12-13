@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -469,6 +470,7 @@ void LibraryRepository::syncPass() {
     }
     states_->markSynced(l.itemId, l.updated);
   }
+  if (reached) clearStaleResumes(send);
   // Fresh user data for what is downloaded, so offline pages start from
   // the server's state next time.
   std::vector<DownloadEntry> entries = downloads_->entries();
@@ -523,6 +525,41 @@ void LibraryRepository::syncPass() {
   });
 }
 
+// Once per user. Before the resume rule, a stop past 90% stayed unplayed
+// here while the server counted it as played, and the sync then sent the
+// position back: a finished item with a resume point, listed in Continue
+// Watching on every client. This clears those, but only where the server's
+// position is this device's own unplayed save and past 90%, a place the
+// server never keeps a resume point itself. Resume points from other
+// devices and rewatches (played here) stay.
+template <class Send>
+void LibraryRepository::clearStaleResumes(Send& send) {
+  const std::string& user = opts_.session.userId;
+  std::string key = "resumefix/" + user, done;
+  if (store_->get(key, done) && done == "1") return;
+  net::Response res = send("GET", "/UserItems/Resume?userId=" + user + "&limit=200&mediaTypes=Video", "");
+  if (!res.ok()) return;
+  json j = json::parse(res.body, nullptr, false);
+  if (!j.is_object()) return;
+  bool all = true;
+  int cleared = 0;
+  for (const Item& it : jf::parseItems(j)) {
+    if (!it.user.played || it.runtime <= 0 || it.user.position < it.runtime * kMaxResumeShare) continue;
+    LocalState l;
+    if (!states_->get(it.id, l) || l.played || l.dirty || std::fabs(l.position - it.user.position) > 1.0) continue;
+    json body = {{"Played", true}, {"PlaybackPositionTicks", 0}};
+    if (!send("POST", "/UserItems/" + it.id + "/UserData?userId=" + user, body.dump()).ok()) {
+      all = false;
+      continue;
+    }
+    states_->save(it.id, 0, true);
+    if (states_->get(it.id, l)) states_->markSynced(it.id, l.updated);
+    ++cleared;
+  }
+  if (cleared) LOGI("SYNC cleared %d stale resume points", cleared);
+  if (all) store_->put(key, "1");
+}
+
 // ---------------------------------------------------------------- routing
 
 Repository& LibraryRepository::src() {
@@ -555,8 +592,15 @@ void LibraryRepository::home(Callback<Home> cb) {
   auto fix = [this](Home& h) {
     if (offline_) return;
     for (auto& f : h.featured) overlay(f);
-    for (auto& row : h.rows)
+    for (auto& row : h.rows) {
       for (auto& it : row.items) overlay(it);
+      // Local progress can finish an item (or move it before 5%) before
+      // the server hears of it. A played item with a resume point stays:
+      // the server lists those for a rewatch.
+      if (row.kind == RowKind::ContinueWatching)
+        std::erase_if(row.items, [](const Item& it) { return !resumePoint(it.user.position, it.runtime); });
+    }
+    std::erase_if(h.rows, [](const Row& r) { return r.kind == RowKind::ContinueWatching && r.items.empty(); });
   };
   bool pending;
   {
@@ -761,11 +805,12 @@ void LibraryRepository::finishPlayable(Playable& p, bool fromServer) {
   if (!fromServer) {
     const Item& it = p.item;
     p.startPosition = 0;
-    if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+    if (resumable(it))
       p.startPosition = it.user.position;
   } else {
     LocalState l;
-    if (states_->get(p.item.id, l) && l.dirty && !l.played && l.position > 10) p.startPosition = l.position;
+    if (states_->get(p.item.id, l) && l.dirty)
+      p.startPosition = !l.played && resumePoint(l.position, p.item.runtime) ? l.position : 0;
   }
   // Audio and subtitles: the user's pick for this show or movie, else the
   // library's default, else the server's preference.
@@ -915,7 +960,7 @@ void LibraryRepository::webPlayable(const Item& item, Callback<Playable> cb) {
         // Resume from this device's own progress.
         Item& it = r.value.item;
         states_->apply(it, false);
-        if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+        if (resumable(it))
           r.value.startPosition = it.user.position;
       }
       cb(r);
@@ -1032,7 +1077,13 @@ void LibraryRepository::reportProgress(const Playable& p, double position, bool 
 }
 
 void LibraryRepository::reportStop(const Playable& p, double position) {
-  savePosition(p, position);
+  // The resume rule (media/model.h). PlaybackSession tells the server
+  // about a finish with setPlayed.
+  StopResult r = stopResult(position, p.item.runtime);
+  if (r == StopResult::Played)
+    states_->save(p.item.id, 0, true);
+  else
+    savePosition(p, r == StopResult::NoResume ? 0 : position);
   if (!offline_ && online_ && !isWebId(p.item.id)) {
     online_->reportStop(p, position);
     scheduleSync(3000);
@@ -1041,8 +1092,10 @@ void LibraryRepository::reportStop(const Playable& p, double position) {
 }
 
 void LibraryRepository::savePosition(const Playable& p, double position) {
+  // A clean row may be older than the item (finished on another device
+  // since), so only an unsent change beats the item's own state.
   LocalState l;
-  bool played = states_->get(p.item.id, l) ? l.played : p.item.user.played;
+  bool played = states_->get(p.item.id, l) && l.dirty ? l.played : p.item.user.played;
   states_->save(p.item.id, position, played);
 }
 

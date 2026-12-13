@@ -179,6 +179,25 @@ struct Item {
   Details details;
 };
 
+// The resume rule, with the same numbers as Jellyfin's defaults
+// (MinResumePct 5, MaxResumePct 90), so the app and the server agree on
+// what is finished and what goes in Continue Watching. A stop before 5% of
+// the runtime keeps no resume point; a stop at 90% or later counts as
+// played and clears it.
+constexpr double kMinResumeShare = 0.05;
+constexpr double kMaxResumeShare = 0.90;
+
+enum class StopResult { NoResume, Resume, Played };
+// What stopping at `position` (seconds) leaves. With the runtime unknown
+// (0) the position stays as it is.
+StopResult stopResult(double position, double runtime);
+// A position worth resuming from: 5% to 90% of the runtime, or past 10 s
+// when the runtime is unknown.
+bool resumePoint(double position, double runtime);
+// Not played and at a resume point: Continue Watching, Resume buttons and
+// the start position.
+bool resumable(const Item& i);
+
 // Titles from the request service that are not in the library have ids
 // like "tmdb:movie:603" or "tmdb:tv:1399"; their artwork refs use the item
 // id "tmdb" and the TMDB file path as the tag.

@@ -12,6 +12,12 @@
 //    item marked unwatched offline stays watched if the server says so.
 //  - The resume position with the later time wins: the local save time
 //    against the server's last played date.
+//  - Except when the server counts the item as played and this device
+//    does not: then the server's position stands. Jellyfin counts a stop
+//    past 90% as played and drops its resume point; sending the local
+//    position back would put a finished item in Continue Watching. A
+//    rewatch keeps the item played here (savePosition keeps the flag), so
+//    its newer position still goes up. Finishing saves position 0.
 //  - Nothing is sent when the server already agrees (within a second).
 #pragma once
 

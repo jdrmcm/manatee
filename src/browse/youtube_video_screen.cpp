@@ -214,7 +214,7 @@ class YoutubeVideoScreen : public Screen {
     meta_->setParts(parts);
     overview_->setText(it.overview);
     overview_->setVisible(!it.overview.empty());
-    bool resume = it.user.inProgress() && it.runtime > 0;
+    bool resume = media::resumable(it) && it.runtime > 0;
     play_->setLabel(resume ? "Resume" : "Play");
     play_->setProgress(resume ? float(it.user.position / it.runtime) : -1.f);
     restart_->setVisible(resume);

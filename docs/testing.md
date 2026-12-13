@@ -621,7 +621,9 @@ With `--library` it serves a small library instead: a movie, a show with
 two seasons of two episodes (all playing `--media`), artwork, external
 subtitles, a user with subtitle preferences, and user data that playback
 and `POST /UserItems/{id}/UserData` change (each change is logged as a
-`USERDATA` line). Options for download tests:
+`USERDATA` line). A stop report follows Jellyfin's rule: past 90% of the
+runtime the item counts as played, under 5% the resume point goes.
+Options for download tests:
 
 | Option | Effect |
 |---|---|

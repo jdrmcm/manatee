@@ -124,7 +124,7 @@ void sortByName(std::vector<Item>& v) {
 const Item* nextIn(const std::vector<Item>& eps) {
   int last = -1;
   for (int i = 0; i < int(eps.size()); ++i) {
-    if (eps[i].user.inProgress()) return &eps[i];
+    if (resumable(eps[i])) return &eps[i];
     if (eps[i].user.played) last = i;
   }
   if (last < 0) return nullptr;
@@ -187,10 +187,10 @@ void OfflineRepository::home(Callback<Home> cb) {
   // Continue Watching: started items, last touched first.
   std::vector<Item> resume;
   for (auto& m : lib.movies)
-    if (m.user.inProgress()) resume.push_back(m);
+    if (resumable(m)) resume.push_back(m);
   for (auto& [sid, eps] : lib.episodes)
     for (auto& e : eps)
-      if (e.user.inProgress()) resume.push_back(e);
+      if (resumable(e)) resume.push_back(e);
   auto touched = [&](const Item& i) {
     auto t = lib.touched.find(i.id);
     return t == lib.touched.end() ? 0 : t->second;
@@ -199,7 +199,7 @@ void OfflineRepository::home(Callback<Home> cb) {
   // Next Up: shows under way, next episode not started.
   std::vector<Item> next;
   for (auto& [sid, eps] : lib.episodes)
-    if (const Item* n = nextIn(eps); n && !n->user.inProgress()) next.push_back(*n);
+    if (const Item* n = nextIn(eps); n && !resumable(*n)) next.push_back(*n);
   std::stable_sort(next.begin(), next.end(), [&](auto& a, auto& b) {
     int64_t ta = 0, tb = 0;
     for (auto& e : lib.episodes[a.seriesId]) ta = std::max(ta, touched(e));
@@ -289,8 +289,8 @@ void OfflineRepository::libraryPage(const LibraryQuery& q, Callback<ItemPage> cb
   for (auto& it : all) {
     if (!q.genre.empty() && std::find(it.genres.begin(), it.genres.end(), q.genre) == it.genres.end()) continue;
     if (q.decade > 0 && (it.year < q.decade || it.year >= q.decade + 10)) continue;
-    bool started = it.user.inProgress() || (it.kind == ItemKind::Series && !it.user.played &&
-                                            it.user.unplayedCount < int(lib.episodes[it.id].size()));
+    bool started = resumable(it) || (it.kind == ItemKind::Series && !it.user.played &&
+                                   it.user.unplayedCount < int(lib.episodes[it.id].size()));
     if (q.watched == WatchFilter::Unwatched && it.user.played) continue;
     if (q.watched == WatchFilter::Watched && !it.user.played) continue;
     if (q.watched == WatchFilter::InProgress && !started) continue;
@@ -347,7 +347,7 @@ void OfflineRepository::playable(const Item& item, Callback<Playable> cb) {
   if (!downloads_->localPlayable(item.id, p, &why)) return deliver<Playable>(cb, fail<Playable>("not available"));
   states_->apply(p.item, false);
   const Item& it = p.item;
-  if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+  if (resumable(it))
     p.startPosition = it.user.position;
   deliver<Playable>(cb, ok(std::move(p)));
 }
@@ -372,13 +372,21 @@ ImageRequest OfflineRepository::trickplayTile(const Playable& p, int tile) const
 
 void OfflineRepository::savePosition(const Playable& p, double position) {
   LocalState l;
-  bool played = states_->get(p.item.id, l) ? l.played : p.item.user.played;
+  bool played = states_->get(p.item.id, l) && l.dirty ? l.played : p.item.user.played;
   states_->save(p.item.id, position, played);
 }
 
 void OfflineRepository::reportProgress(const Playable& p, double position, bool) { savePosition(p, position); }
 
-void OfflineRepository::reportStop(const Playable& p, double position) { savePosition(p, position); }
+// The same resume rule as online (media/model.h), so progress made here
+// syncs the same way later.
+void OfflineRepository::reportStop(const Playable& p, double position) {
+  StopResult r = stopResult(position, p.item.runtime);
+  if (r == StopResult::Played)
+    states_->save(p.item.id, 0, true);
+  else
+    savePosition(p, r == StopResult::NoResume ? 0 : position);
+}
 
 void OfflineRepository::setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) {
   states_->save(itemId, 0, played);

@@ -68,7 +68,9 @@
 #include "media/downloads.h"
 #include "media/jellyfin_repository.h"
 #include "media/library_repository.h"
+#include "media/offline_repository.h"
 #include "media/offline_store.h"
+#include "media/playback_session.h"
 #include "media/seerr_api.h"
 #include "media/server_address.h"
 #include "media/session.h"
@@ -1611,7 +1613,10 @@ static void testSync() {
   CHECK(!p.send && near(float(p.position), 100));  // server is newer
   s = {true, 0, 1000};
   p = planSync(l, s);
-  CHECK(p.send && p.played && near(float(p.position), 600));  // never un-watched; rewatch point kept
+  CHECK(!p.send && p.played && p.position == 0);  // never un-watched; the server's finish stands
+  l.played = true;
+  p = planSync(l, s);
+  CHECK(p.send && p.played && near(float(p.position), 600));  // a rewatch keeps its point
   l = {"a", 0, false, 500, true};
   p = planSync(l, s);
   CHECK(!p.send && p.played);  // an older "unwatched" does not undo the server
@@ -1619,6 +1624,24 @@ static void testSync() {
   s = {false, 300, 1000};
   p = planSync(l, s);
   CHECK(p.send && p.played && p.position == 0);  // finished offline
+  // Stopped at 95%: the server counted it as played, and a local copy
+  // that missed that sends no resume point, even with a clock ahead.
+  l = {"a", 950, false, 5000, true};
+  s = {true, 0, 1000};
+  p = planSync(l, s);
+  CHECK(!p.send && p.played && p.position == 0);
+  s = {true, 950, 1000};  // already stuck on the server: left to the cleanup
+  CHECK(!planSync(l, s).send);
+  // Started again on this device later, stopped at 30%: still goes up.
+  l = {"a", 300, true, 5000, true};
+  s = {true, 0, 1000};
+  p = planSync(l, s);
+  CHECK(p.send && p.played && near(float(p.position), 300));
+  // Finished here after the server's last play: position 0.
+  l = {"a", 0, true, 5000, true};
+  s = {true, 500, 1000};
+  p = planSync(l, s);
+  CHECK(p.send && p.played && p.position == 0);
   CHECK(isoFromMs(parseIsoMs("2026-12-04T20:12:33.1234567Z")) == "2026-12-04T20:12:33.123Z");
 
   // Local progress survives closing the store, dirty until synced.
@@ -2308,6 +2331,107 @@ static void testWebStore() {
   states.save("m1", 30, false);
   auto dirty = states.dirty();
   CHECK(dirty.size() == 1 && dirty[0].itemId == "m1");
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// The resume rule (Jellyfin's 5% and 90%): a stop from PlaybackSession
+// through the offline repository, and what Continue Watching shows.
+static void testResumeRule() {
+  using namespace media;
+  CHECK(stopResult(950, 1000) == StopResult::Played && stopResult(900, 1000) == StopResult::Played);
+  CHECK(stopResult(30, 1000) == StopResult::NoResume && stopResult(500, 1000) == StopResult::Resume);
+  CHECK(stopResult(30, 0) == StopResult::Resume);  // runtime unknown
+  CHECK(resumePoint(500, 1000) && !resumePoint(920, 1000) && !resumePoint(30, 1000));
+  CHECK(resumePoint(20, 0) && !resumePoint(5, 0));
+
+  std::string dir = tempDir("manatee-test-resume");
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  for (int i = 1; i <= 4; ++i) {
+    DownloadRow r;
+    r.itemId = "m" + std::to_string(i);
+    r.kind = ItemKind::Movie;
+    r.state = DownloadState::Done;
+    r.volume = "internal";
+    r.order = i;
+    r.item.id = r.itemId;
+    r.item.kind = ItemKind::Movie;
+    r.item.name = "Film " + std::to_string(i);
+    r.item.runtime = 1000;
+    offline_store::saveDownload(store, r);
+  }
+  FakeVolumes src;
+  VolumeList vols(&src, dir + "/internal");
+  MainQueue main;
+  net::BlockedTransport t;
+  {
+    DownloadManager dm(&store, &t, &main, &vols, dir + "/art", "k", 1);
+    LocalStates states(&store);
+    OfflineRepository repo(&dm, &states, &main);
+    auto play = [&](const std::string& id, double runtime) {
+      Playable p;
+      p.item.id = id;
+      p.item.runtime = runtime;
+      return PlaybackSession(&repo, p);
+    };
+    auto state = [&](const std::string& id) {
+      LocalState l;
+      CHECK(states.get(id, l));
+      return l;
+    };
+    // Stopped at 95% (credits, Up Next, Back): played, no resume point.
+    PlaybackSession a = play("m1", 1000);
+    a.update(0, true, 900, 1000, false, false);
+    a.stop(950);
+    CHECK(state("m1").played && state("m1").position == 0 && a.reportsSent() == 3);
+    // Under 5%: no resume point, not played.
+    PlaybackSession b = play("m2", 1000);
+    b.update(0, true, 0, 1000, false, false);
+    b.stop(30);
+    CHECK(!state("m2").played && state("m2").position == 0 && b.reportsSent() == 2);
+    // Halfway: kept.
+    PlaybackSession c = play("m3", 1000);
+    c.update(0, true, 400, 1000, false, false);
+    c.stop(500);
+    CHECK(!state("m3").played && near(float(state("m3").position), 500));
+    // The natural end: played, one stop and one played report, and the
+    // stop that follows sends nothing more.
+    PlaybackSession d = play("m4", 0);  // the player's duration stands in
+    d.update(0, true, 990, 1000, false, false);
+    d.update(0.1, true, 1000, 1000, false, true);
+    d.stop(1000);
+    CHECK(d.endReached() && d.reportsSent() == 3 && state("m4").played && state("m4").position == 0);
+    // An unknown runtime keeps the position as before.
+    PlaybackSession e = play("m5", 0);
+    e.update(0, true, 990, 0, false, false);
+    e.stop(995);
+    CHECK(!state("m5").played && near(float(state("m5").position), 995));
+
+    // Continue Watching: 50% shows; 92% (an old save) and 3% do not.
+    states.save("m1", 920, false);
+    states.save("m2", 30, false);
+    Home h;
+    bool answered = false;
+    repo.home([&](const Result<Home>& r) {
+      h = r.value;
+      answered = true;
+    });
+    for (int i = 0; i < 500 && !answered; ++i) {
+      main.drain();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(answered);
+    const Row* resume = nullptr;
+    for (auto& row : h.rows)
+      if (row.kind == RowKind::ContinueWatching) resume = &row;
+    CHECK(resume && resume->items.size() == 1 && resume->items[0].id == "m3");
+    Item it;
+    it.id = "m1";
+    it.runtime = 1000;
+    states.apply(it, false);
+    CHECK(!resumable(it));  // no Resume button either
+  }
   store.close();
   std::filesystem::remove_all(dir);
 }
@@ -6043,6 +6167,7 @@ int main() {
   testOldName();
   testDownloads();
   testSync();
+  testResumeRule();
   testSeerrMapping();
   testRequestStates();
   testSearchMerge();

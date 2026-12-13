@@ -14,9 +14,10 @@ SyncPlan planSync(const LocalState& l, const ServerUserData& s) {
   p.played = s.played || l.played;
   bool localNewer = l.updated > s.lastPlayed;
   p.position = localNewer ? l.position : s.position;
-  // Finishing an item clears its resume point, unless it was started again
-  // later.
-  if (l.played && localNewer && l.position <= 0) p.position = 0;
+  // Played on the server but not here: this device never saw it finish
+  // (the server counted a stop past 90% as played) or it was marked
+  // watched somewhere else. Its position here is no resume point.
+  if (s.played && !l.played) p.position = s.position;
   p.send = p.played != s.played || std::fabs(p.position - s.position) > 1.0;
   return p;
 }

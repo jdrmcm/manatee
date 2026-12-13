@@ -6,6 +6,8 @@ namespace mt::media {
 
 void PlaybackSession::update(double now, bool loaded, double position, double duration, bool paused, bool ended) {
   if (stopped_ || !loaded) return;
+  // The resume rule needs a runtime; take the player's when the item has none.
+  if (p_.item.runtime <= 0 && duration > 0) p_.item.runtime = duration;
   if (!started_) {
     started_ = true;
     repo_->reportStart(p_, position, paused);
@@ -54,6 +56,12 @@ void PlaybackSession::stop(double position) {
   if (!started_) return;
   repo_->reportStop(p_, position);
   ++reports_;
+  // Stopped at 90% or later (the credits, Up Next): finished, as the server
+  // counts it too (media/model.h). The repository saved it as played.
+  if (stopResult(position, p_.item.runtime) == StopResult::Played) {
+    repo_->setPlayed(p_.item.id, true, nullptr);
+    ++reports_;
+  }
 }
 
 }  // namespace mt::media

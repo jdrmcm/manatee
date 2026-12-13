@@ -987,6 +987,16 @@ every 10 s and on pause or seek, stop when leaving, and at the natural end
 reports stop at the end and marks the item played. It also saves the
 position on the device every 3 s (see Progress and sync).
 
+The resume rule matches Jellyfin's defaults (MinResumePct 5, MaxResumePct
+90; `stopResult` and `resumePoint` in `media/model.h`). A stop at 90% of
+the runtime or later (the credits, Up Next, Back) counts as played: the
+stop report goes out, then `setPlayed`, and the device saves position 0,
+played. A stop before 5% saves position 0. Without a runtime from the item
+or the player the position stays as it is. Continue Watching (online after
+local progress is applied, and offline), the Resume buttons and the start
+position all take 5% to 90% as a resume point, so an item stopped at 92%
+does not show even before a sync.
+
 Up Next: for episodes the next one is fetched at start. A card shows when
 a chapter named like the credits starts ("Credits", "End Credits",
 "Ending", "ED", "Outro", "Closing", "End titles"; only one in the last 30%
@@ -1249,7 +1259,20 @@ Conflict rule (`planSync`):
   item marked unwatched offline stays watched if the server says so.
 - For the resume position, the later time wins: the local save time
   against the server's `LastPlayedDate`.
+- Except when the server counts the item as played and the device does
+  not: the server's position stands. That is a stop the server counted as
+  played (past its 90%) or a watched mark from elsewhere, and sending the
+  local position would put a finished item back in Continue Watching. A
+  rewatch keeps the item played on the device (`savePosition` keeps the
+  flag of an unsent change, else the item's own), so its newer position
+  still goes up; a finish sends position 0.
 - Nothing is sent when both already agree (within a second).
+
+Once per user, the pass also clears resume points that older versions
+left behind: items the server lists as resumable that are played, past
+90% of their runtime, and at the position of this device's own unplayed
+save get `Played` with position 0. A resume point from another device
+never matches that, and the server never keeps one past 90% itself.
 
 The rule compares the device clock with the server's.
 

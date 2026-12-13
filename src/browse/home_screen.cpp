@@ -464,8 +464,8 @@ class HomeScreen : public Screen {
     heroOverview_->setText(it.overview);
     bool playable = media::isPlayable(it);
     heroPlay_->setVisible(playable);
-    heroPlay_->setLabel(it.user.inProgress() ? "Resume" : "Play");
-    heroPlay_->setProgress(it.user.inProgress() && it.runtime > 0 ? float(it.user.position / it.runtime) : -1.f);
+    heroPlay_->setLabel(media::resumable(it) ? "Resume" : "Play");
+    heroPlay_->setProgress(media::resumable(it) && it.runtime > 0 ? float(it.user.position / it.runtime) : -1.f);
   }
 
   Backdrop* hero_ = nullptr;

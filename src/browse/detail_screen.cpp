@@ -596,7 +596,7 @@ class DetailScreen : public Screen {
     watched_->setVisible(!external_);
     show_->setVisible(episode && !it.seriesId.empty() && !external_);
     if (!isShow()) {
-      bool resume = it.user.inProgress() && it.runtime > 0;
+      bool resume = media::resumable(it) && it.runtime > 0;
       play_->setLabel(resume ? "Resume" : "Play");
       play_->setProgress(resume ? float(it.user.position / it.runtime) : -1.f);
       restart_->setVisible(resume);
@@ -649,7 +649,7 @@ class DetailScreen : public Screen {
       if (!it.officialRating.empty()) parts.push_back({K::Box, it.officialRating});
       text(media::runtimeText(it.runtime));
       if (!external_) {
-        double left = it.runtime - (it.user.inProgress() ? it.user.position : 0);
+        double left = it.runtime - (media::resumable(it) ? it.user.position : 0);
         std::string ends = media::endsAtText(left);
         if (!ends.empty()) parts.push_back({K::Dim, ends});
       }
@@ -1073,7 +1073,7 @@ class DetailScreen : public Screen {
     if (!target && !episodeItems_.empty()) target = &episodeItems_[0];
     play_->setVisible(target != nullptr);
     if (!target) return;
-    bool resume = target->user.inProgress() && target->runtime > 0;
+    bool resume = media::resumable(*target) && target->runtime > 0;
     std::string code = media::episodeCode(*target);
     play_->setLabel((resume ? "Resume " : "Play ") + code);
     play_->setProgress(resume ? float(target->user.position / target->runtime) : -1.f);

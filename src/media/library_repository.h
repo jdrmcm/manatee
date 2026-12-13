@@ -183,6 +183,8 @@ class LibraryRepository : public Repository {
   void startProbe();
   void scheduleSync(int delayMs);
   void syncPass();
+  template <class Send>
+  void clearStaleResumes(Send& send);
   void watch();
   DownloadManager::Server server() const;
   void addressChanged();

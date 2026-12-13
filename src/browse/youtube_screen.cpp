@@ -308,7 +308,7 @@ class YoutubeScreen : public Screen {
       if (!s.empty()) parts.push_back({MetaRow::Kind::Text, s});
     if (it.runtime > 0) parts.push_back({MetaRow::Kind::Text, yt::clockText(it.runtime)});
     heroMeta_->setParts(parts);
-    bool resume = it.user.inProgress() && it.runtime > 0;
+    bool resume = media::resumable(it) && it.runtime > 0;
     heroPlay_->setLabel(resume ? "Resume" : "Play");
     heroPlay_->setProgress(resume ? float(it.user.position / it.runtime) : -1.f);
   }

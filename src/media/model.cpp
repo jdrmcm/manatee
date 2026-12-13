@@ -74,6 +74,20 @@ bool isPlayable(const Item& i) {
   return i.kind == ItemKind::Movie || i.kind == ItemKind::Episode || i.kind == ItemKind::Video;
 }
 
+StopResult stopResult(double position, double runtime) {
+  if (runtime <= 0) return StopResult::Resume;
+  if (position >= runtime * kMaxResumeShare) return StopResult::Played;
+  if (position < runtime * kMinResumeShare) return StopResult::NoResume;
+  return StopResult::Resume;
+}
+
+bool resumePoint(double position, double runtime) {
+  if (runtime <= 0) return position > 10;
+  return position >= runtime * kMinResumeShare && position < runtime * kMaxResumeShare;
+}
+
+bool resumable(const Item& i) { return !i.user.played && resumePoint(i.user.position, i.runtime); }
+
 void chooseSubtitles(Playable& p, const SubtitlePrefs& prefs) {
   p.selectSubtitle = -1;
   p.subtitleLanguage.clear();

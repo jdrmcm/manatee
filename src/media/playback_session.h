@@ -1,6 +1,6 @@
 // Reports one playback to the repository: start when the file opens,
 // progress every few seconds and on pause or seek, stop when leaving, and
-// played at the natural end. The position is also saved on the device
+// played at the natural end or on a stop at 90% or later. The position is also saved on the device
 // every few seconds, so a kill or power loss loses little.
 #pragma once
 

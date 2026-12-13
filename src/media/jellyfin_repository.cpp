@@ -573,7 +573,7 @@ void JellyfinRepository::playable(const Item& item, Callback<Playable> cb) {
       p.subtitles.push_back(std::move(sub));
     }
     // Resume unless nearly done.
-    if (!it.user.played && it.user.position > 10 && (it.runtime <= 0 || it.user.position < it.runtime * 0.95))
+    if (resumable(it))
       p.startPosition = it.user.position;
     p.trickplay = it.trickplay;
     deliver<Playable>(cb, {std::move(p), true, false, true, {}});

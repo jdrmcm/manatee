@@ -627,8 +627,9 @@ def library_of(item):
 
 
 def resume_items():
+    # Like Jellyfin: anything with a resume point, played or not (a rewatch).
     return [i for i in items.values() if i["Type"] in ("Movie", "Episode")
-            and not user_data(i["Id"])["Played"] and user_data(i["Id"])["PlaybackPositionTicks"] > 0]
+            and user_data(i["Id"])["PlaybackPositionTicks"] > 0]
 
 
 def next_up(series_id=None, resumable=False):
@@ -1097,7 +1098,17 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/Sessions/Playing/Progress", "/Sessions/Playing/Stopped") and "ItemId" in data:
             with lock:
                 u = userdata.setdefault(data["ItemId"], {"Played": False, "PlaybackPositionTicks": 0})
-                u["PlaybackPositionTicks"] = data.get("PositionTicks", 0)
+                pos = data.get("PositionTicks", 0)
+                runtime = items.get(data["ItemId"], {}).get("RunTimeTicks", 0)
+                if path.endswith("Stopped") and runtime > 0:
+                    # Jellyfin's rule with its defaults (MinResumePct 5,
+                    # MaxResumePct 90).
+                    if pos > runtime * 0.9:
+                        u["Played"] = True
+                        pos = 0
+                    elif pos < runtime * 0.05:
+                        pos = 0
+                u["PlaybackPositionTicks"] = pos
                 u["LastPlayedDate"] = now_iso()
             if path.endswith("Stopped"):
                 sys.stderr.write("USERDATA %s %s\n" % (data["ItemId"], json.dumps(user_data(data["ItemId"]))))
