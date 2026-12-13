@@ -208,13 +208,13 @@ static void testMove() {
   ScreenManipulator m;
   m.beginMove(p, anchor, r, h->t);
   ScreenPlacement before = p;
-  m.updateMove(p, anchor, r, 0, 0.016f);
+  m.updateMove(p, anchor, r, anchor.position, 0, 0.016f);
   CHECK(near(p.center, before.center));  // no motion, no change
 
   // Turning the ray by 20 degrees swings the screen around the viewer,
   // keeping its distance and keeping the grabbed point under the ray.
   Ray r2 = rayAt(25, 3);
-  m.updateMove(p, anchor, r2, 0, 0.016f);
+  m.updateMove(p, anchor, r2, anchor.position, 0, 0.016f);
   CHECK(near(length(p.center), length(before.center), 0.02f));
   CHECK(near(p.orientation.rotate({0, 0, 1}), normalize(-p.center), 1e-3f));
   ScreenGeometry g2 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
@@ -225,22 +225,22 @@ static void testMove() {
   // grabbed point stays the grabbed distance along the ray. The same with
   // the hand moved back and turned.
   Ray r3{r2.dir * 0.3f, r2.dir};
-  m.updateMove(p, anchor, r3, 0, 0.016f);
+  m.updateMove(p, anchor, r3, anchor.position, 0, 0.016f);
   ScreenGeometry g3 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
   auto h3 = g3.hit(r3);
   CHECK(h3.has_value() && near(h3->t, h->t, 0.01f));
   Ray r4 = rayAt(10, -5);
   r4.origin = {0.1f, -0.2f, 0.25f};
-  m.updateMove(p, anchor, r4, 0, 0.016f);
+  m.updateMove(p, anchor, r4, anchor.position, 0, 0.016f);
   ScreenGeometry g4 = ScreenGeometry::make(p, anchor, 16.f / 9.f, 0);
   auto h4 = g4.hit(r4);
   CHECK(h4.has_value() && near(h4->t, h->t, 0.01f));
   CHECK(near(h4->local.x, h->local.x, 0.01f) && near(h4->local.y, h->local.y, 0.01f));
-  m.updateMove(p, anchor, r2, 0, 0.016f);
+  m.updateMove(p, anchor, r2, anchor.position, 0, 0.016f);
 
   // Thumbstick forward for a second pushes it away.
   float d0 = length(p.center);
-  for (int i = 0; i < 60; ++i) m.updateMove(p, anchor, r2, 1.0f, 1.0f / 60);
+  for (int i = 0; i < 60; ++i) m.updateMove(p, anchor, r2, anchor.position, 1.0f, 1.0f / 60);
   CHECK(length(p.center) > d0 * 1.5f);
   m.end();
 
@@ -258,13 +258,69 @@ static void testMove() {
     float a = i * 0.05f;
     m.updateMove(t, anchor, rayAt(2 + 40 * std::sin(a * 0.7f) + std::sin(a * 9) * 0.6f,
                                   1 + 50 * std::sin(a * 0.3f) + std::cos(a * 11) * 0.6f),
-                 0, 1.0f / 90);
+                 anchor.position, 0, 1.0f / 90);
     Quat want = faceViewer(t.center, radians(30));
     facing &= near(t.orientation.rotate({0, 0, 1}), want.rotate({0, 0, 1}), 1e-4f) &&
               near(t.orientation.rotate({1, 0, 0}), want.rotate({1, 0, 0}), 1e-4f);
   }
   CHECK(facing && t.roll == radians(30));
   m.end();
+}
+
+static void testMoveFacesHead() {
+  // Swinging the screen round the head through a wide arc, with the head
+  // well away from the anchor's origin (a lean, a pinned home off to one
+  // side): the screen shown faces the head at every step, as it eases
+  // after the target, and after the release while it settles.
+  Pose anchor{{0.3f, 0.1f, 0.2f}, Quat::axisAngle({0, 1, 0}, radians(20))};
+  Vec3 head{-0.25f, 0.2f, -0.15f};  // world
+  const float dt = 1.f / 90, k = 1 - std::exp(-dt / 0.025f);
+  auto ray = [&](float yawDeg, float pitchDeg) {
+    // From the hand, low and right of the head.
+    Vec3 hand = head + Vec3{0.2f, -0.3f, -0.25f};
+    return Ray{hand, Quat::yawPitch(radians(yawDeg), radians(pitchDeg)).rotate({0, 0, -1})};
+  };
+  auto offDeg = [&](const ScreenPlacement& s, float curve) {
+    ScreenGeometry g = ScreenGeometry::make(s, anchor, 16.f / 9.f, curve);
+    return degrees(std::acos(clampf(dot(g.normal(0), normalize(head - g.pose.position)), -1, 1)));
+  };
+  for (float curve : {0.f, 1.f}) {
+    ScreenPlacement p;
+    p.curved = curve > 0;
+    p.face();
+    ScreenPlacement shown = p;
+    ScreenGeometry g = ScreenGeometry::make(p, anchor, 16.f / 9.f, curve);
+    Ray r0 = ray(20, 0);
+    auto h = g.hit(r0);
+    CHECK(h.has_value());
+    if (!h) continue;
+    ScreenManipulator m;
+    m.beginMove(p, anchor, r0, h->t);
+    float worst = 0;
+    for (int i = 0; i <= 270; ++i) {
+      // Out to 70 degrees left, then round to 80 right, a little up and down.
+      float a = i < 90 ? 20 + 50 * (i / 90.f) : 70 - 150 * ((i - 90) / 180.f);
+      head = head + Vec3{0.0004f, 0, -0.0002f};  // the head drifts a little
+      m.updateMove(p, anchor, ray(a, 8 * std::sin(i * 0.05f)), head, 0, dt);
+      easeShown(shown, p, k, true);
+      worst = std::max(worst, offDeg(shown, curve));
+    }
+    m.end();
+    CHECK(worst < 0.05f);
+    // The release: the quick ease for 0.3 s, then the slow one.
+    float after = 0;
+    for (int i = 0; i < 90; ++i) {
+      bool settling = i < 27;
+      if (settling) {
+        p.viewer = anchor.inverse().transform(head);
+        p.face();
+      }
+      easeShown(shown, p, settling ? k : 1 - std::exp(-dt / 0.13f), settling);
+      after = std::max(after, offDeg(shown, curve));
+    }
+    CHECK(after < 0.05f);
+    CHECK(near(shown.center, p.center, 1e-3f));
+  }
 }
 
 static void testResize() {
@@ -5833,6 +5889,7 @@ int main() {
   testFacing();
   testSidePanel();
   testMove();
+  testMoveFacesHead();
   testResize();
   testHandles();
   testOverlayCards();

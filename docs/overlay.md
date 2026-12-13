@@ -10,7 +10,7 @@ has two launch options, standalone VR (`--xr`) and the overlay
 | | Standalone (`--xr`) | Overlay (`--overlay`) |
 |---|---|---|
 | Other apps alongside | no: Manatee is the scene app | yes: games, the room view, flat panels |
-| Controller buttons | all of them (A, B, Y, grip, sticks) | trigger and grip only, while the hand points at Manatee (Manatee's own laser); Back, Menu and Close on the dock and quick bar |
+| Controller buttons | all of them (A, B, Y, grip, sticks) | trigger and grip only, while the hand points at Manatee (Manatee's own laser); Back and Menu on the dock, Quit across from it |
 | Environments, passthrough switch | yes | no: the background dim, or whatever runs behind |
 | Frame rate and timing | its own frames, timed to the display | shares the compositor with the scene app; no display timing for video |
 | Moving the screen | grip, grab bar, corners, turn rings, stick push and pull | grip, grab bar, corners, turn rings; the stick (while moving) pushes and pulls |
@@ -121,8 +121,8 @@ then only its up and down, which push the screen away and pull it closer
 while that press moves the screen (grip on it, or the trigger on the
 grab bar), as in the standalone mode; no sideways resize, no navigation.
 A, B, Y, stick clicks and the stick at any other time are left to the
-game: moving in a game kept setting them off. Back, Menu and Close are on the dock and the
-quick bar. Each hand counts only while it points at Manatee or holds a
+game: moving in a game kept setting them off. Back and Menu are on the dock,
+and Quit across from it. Each hand counts only while it points at Manatee or holds a
 press it started there; otherwise it is ignored. The log says each press
 acted on, and presses ignored at most every 5 s.
 
@@ -156,8 +156,13 @@ overlay's transform again.
 
 Every page works with the trigger alone. The dock shows on every page
 and with the player's controls, not only for tracked hands. Menu opens
-the quick bar, and in overlay mode its first row holds Background dim
-and Close; Close quits. In the player, a click on the picture shows the
+the quick bar, and in overlay mode its first row holds Background dim.
+A red Quit button (a power sign and "Quit") shows with the dock, under
+the lower right corner across from it. The first press turns it into
+"Tap again to quit"; a second press within 4 s quits, and otherwise it
+goes back to Quit (also when it hides). It keeps clear of the corner's
+bracket and its grab zone along the bottom edge, of the grab bar and of
+the quick bar; the tracking badge, when it shows, goes under it. In the player, a click on the picture shows the
 controls and the dock; there the dock's Back closes an open picker, then
 the comments, then Up Next, then leaves the player (it never just hides
 the controls, as B does first in the standalone mode). On the library
@@ -194,7 +199,7 @@ Passthrough on the quick bar, and no panorama is loaded.
 
 ## Quitting
 
-Close on the quick bar, a script's `quit`, `VREvent_Quit` and the quit
+Quit (pressed twice), a script's `quit`, `VREvent_Quit` and the quit
 signals all end the loop the same way: the app shuts down (each surface
 destroys its overlay), the dim overlay goes, then `VR_Shutdown`.
 

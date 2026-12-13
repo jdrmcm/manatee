@@ -146,6 +146,11 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.triangle(P(-10, -7), P(10, -7), P(0, 3), col, 1.0f * u);
       p.rect({c.x - 1.6f * u, c.y, 3.2f * u, 9 * u}, 1.2f * u, col);
       break;
+    case Icon::Power:
+      // A ring open at the top, a stroke down through the gap.
+      p.arc(c, 8.5f * u, stroke, -kPi * 0.5f, kPi * 0.78f, col);
+      p.line(P(0, -10), P(0, -1.5f), stroke, col);
+      break;
     case Icon::Close:
       p.line(P(-6.5f, -6.5f), P(6.5f, 6.5f), stroke, col);
       p.line(P(6.5f, -6.5f), P(-6.5f, 6.5f), stroke, col);
@@ -521,8 +526,8 @@ void Button::drawSelf(Painter& p) {
   Vec2 c = r.center();
   float radius = r.h * 0.5f;
 
-  ControlKind kind = selected_ ? ControlKind::Chosen : primary ? ControlKind::Primary
-                   : quiet ? ControlKind::Quiet : ControlKind::Secondary;
+  ControlKind kind = selected_ ? ControlKind::Chosen : danger ? ControlKind::Danger
+                   : primary ? ControlKind::Primary : quiet ? ControlKind::Quiet : ControlKind::Secondary;
   Color fg = drawControl(p, r, radius, k, kind, selected_, enabled);
 
   if (style_ == Style::Round) {

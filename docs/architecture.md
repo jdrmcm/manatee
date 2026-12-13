@@ -288,10 +288,17 @@ that distance, and they scale it exponentially.
 Corners resize about the center with the aspect kept.
 
 The screen's orientation is never stored or carried over from the hand:
-`faceViewer(center, roll)` works it out each time from the center alone
-(yaw and pitch toward the viewer, the sideways axis level), then turns it
-by the roll in its own plane. So the screen always faces the viewer
-exactly and cannot pick up a slight tilt, however long the drag. Settings
+`faceViewer(center - viewer, roll)` works it out each time from the
+center and the viewer (yaw and pitch toward the viewer, the sideways axis
+level), then turns it by the roll in its own plane. So the screen always
+faces the viewer exactly and cannot pick up a slight tilt, however long
+the drag. The viewer (`ScreenPlacement::viewer`, anchor space, not saved)
+is the head as it is during a move and its settle, not the anchor's
+origin: the head is seldom there (a lean, a pinned home off to one side),
+and facing the origin turned the screen a little away from the eyes. The
+screen shown eases its center, width, roll and viewer toward the target
+(`easeShown`) and works its orientation out from those, so it faces the
+head where it is drawn rather than catching up on its own. Settings
 from before saved a quaternion (`screen.qx` to `.qw`); loading drops it
 and works the orientation out again. The roll changes only through the
 turn rings (see Corner handles), in 15 degree steps, and is saved as

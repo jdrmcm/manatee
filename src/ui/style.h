@@ -76,6 +76,7 @@ enum class ControlKind {
   Quiet,      // bare until pointed at (transport, track buttons)
   Tab,        // a tab: bare until chosen or pointed at
   Chosen,     // the chosen one of a set
+  Danger,     // quits: red glass (overlay mode's Quit)
 };
 // Draws the control's back and states into `r` and returns the color for
 // the icon and label. `selected` marks a chosen tab.

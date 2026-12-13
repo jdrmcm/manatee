@@ -6,7 +6,7 @@
 
 namespace mt {
 
-void ScreenPlacement::face() { orientation = faceViewer(center, roll); }
+void ScreenPlacement::face() { orientation = faceViewer(center - viewer, roll); }
 
 void ScreenPlacement::save(Config& c) const {
   c.setFloat("screen.x", center.x);
@@ -27,6 +27,7 @@ void ScreenPlacement::load(Config& c) {
   roll = std::isfinite(r) ? snapRoll(r) : 0;
   float d = length(center);
   if (!(d > ScreenManipulator::kMinDistance * 0.9f) || !(d < ScreenManipulator::kMaxDistance * 1.1f)) *this = {};
+  viewer = {};
   face();
 }
 
@@ -57,6 +58,30 @@ Quat faceViewer(Vec3 center, float roll) {
   float yaw = h > 1e-4f ? std::atan2(-center.x, -center.z) : 0;
   float pitch = std::atan2(center.y, h);
   return (Quat::yawPitch(yaw, pitch) * Quat::axisAngle({0, 0, 1}, roll)).normalized();
+}
+
+bool easeShown(ScreenPlacement& s, const ScreenPlacement& t, float k, bool followViewer) {
+  Vec3 dc = t.center - s.center;
+  Vec3 dv = t.viewer - s.viewer;
+  float dw = t.width - s.width;
+  float dr = wrapAngle(t.roll - s.roll);
+  bool moving = length(dc) > 1e-4f || length(dv) > 1e-4f || std::fabs(dw) > 1e-4f || std::fabs(dr) > 1e-4f;
+  if (moving) {
+    s.center = s.center + dc * k;
+    s.viewer = followViewer ? t.viewer : s.viewer + dv * k;
+    s.width += dw * k;
+    s.roll = wrapAngle(s.roll + dr * k);
+  } else {
+    s.center = t.center;
+    s.viewer = t.viewer;
+    s.width = t.width;
+    s.roll = t.roll;
+  }
+  // Easing the orientation apart from the center would turn the screen a
+  // little away from the viewer while it caught up.
+  s.face();
+  s.curved = t.curved;
+  return moving;
 }
 
 ScreenGeometry ScreenGeometry::make(const ScreenPlacement& p, const Pose& anchor, float aspect, float curveAmount) {
@@ -160,12 +185,14 @@ void ScreenManipulator::beginMove(const ScreenPlacement& p, const Pose& anchor, 
   offsetLocal_ = p.orientation.conjugate().rotate(p.center - hitPoint);
 }
 
-void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const Ray& ray, float stickPush,
-                                   float dt, float notches) {
+void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const Ray& ray, Vec3 eye,
+                                   float stickPush, float dt, float notches) {
   if (mode_ != Mode::Move) return;
   Pose inv = anchor.inverse();
   Vec3 o = inv.transform(ray.origin);
   Vec3 d = normalize(inv.orientation.rotate(ray.dir));
+  // The screen faces the head where it is now, not the anchor's origin.
+  p.viewer = inv.transform(eye);
   // Thumbstick scales distance exponentially, so it feels the same near and far.
   // Nothing else changes the distance: the grabbed point stays at it along
   // the ray, however the hand moves or turns.
@@ -177,12 +204,13 @@ void ScreenManipulator::updateMove(ScreenPlacement& p, const Pose& anchor, const
   Quat q = p.orientation;
   Vec3 c = grab + q.rotate(offsetLocal_);
   for (int i = 0; i < 3; ++i) {
-    q = faceViewer(c, p.roll);
+    q = faceViewer(c - p.viewer, p.roll);
     c = grab + q.rotate(offsetLocal_);
   }
-  float cd = length(c);
-  if (cd < kMinDistance) c = normalize(c) * kMinDistance;
-  if (cd > kMaxDistance) c = normalize(c) * kMaxDistance;
+  Vec3 v = c - p.viewer;
+  float cd = length(v);
+  if (cd < kMinDistance) c = p.viewer + normalize(v) * kMinDistance;
+  if (cd > kMaxDistance) c = p.viewer + normalize(v) * kMaxDistance;
   p.center = c;
   p.face();
 }

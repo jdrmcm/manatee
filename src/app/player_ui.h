@@ -2,8 +2,8 @@
 // menu under the screen (the quick bar: environment, passthrough,
 // brightness and night on one row; curve, placement and plane mode on the
 // other), the track pickers and the environment picker (a grid of
-// pictures), the hand dock (Back and Menu for hands without buttons), the
-// tracking badge and a short notice line.
+// pictures), the hand dock (Back and Menu for hands without buttons),
+// overlay mode's Quit button, the tracking badge and a short notice line.
 #pragma once
 
 #include <functional>
@@ -35,7 +35,7 @@ struct PlayerActions {
   std::function<void(const std::string&)> selectEnvironment;
   std::function<void(int)> brightness;  // steps up or down
   std::function<void(int)> backgroundDim;   // steps up or down (overlay mode)
-  std::function<void()> quit;           // overlay mode: close Manatee
+  std::function<void()> quit;           // overlay mode: the Quit button (the app asks to confirm)
   std::function<void()> toggleNight;
   std::function<void()> togglePlane;
   std::function<void()> togglePlacement;  // Follow, Lock, Pinned
@@ -87,6 +87,7 @@ class PlayerUI {
   ui::Panel controls{800, kControlsH + kPreviewHeadroom};
   ui::Panel quickBar{740, 470};
   ui::Panel dock{224, 124};
+  ui::Panel quit{380, 124};  // overlay mode: Quit, under the lower right corner
   ui::Panel badge{150, 150};
   ui::Panel notice{600, 124};
   ui::Panel picker{760, 640};
@@ -107,7 +108,9 @@ class PlayerUI {
   ui::Box* controlsBox() const { return controlsBox_; }
   ui::Box* quickBox() const { return quickBox_; }
   ui::Box* dockBox() const { return dockBox_; }
-  ui::Node* badgeButton() const { return badgeButton_; }
+  ui::Box* quitBox() const { return quitBox_; }
+  // Quit asks for a second press: "Tap again to quit" while `armed`.
+  void setQuitArmed(bool armed);  ui::Node* badgeButton() const { return badgeButton_; }
   ui::Box* noticeBox() const { return noticeBox_; }
   void setNotice(const std::string& text);
   // The first tile, where focus lands when the quick bar opens.
@@ -169,12 +172,13 @@ class PlayerUI {
   ui::Button* dimLess_ = nullptr;
   ui::Button* dimMore_ = nullptr;
   ui::Label* dimValue_ = nullptr;
-  ui::Tile* close_ = nullptr;
   ui::Tile* night_ = nullptr;
   ui::Tile* plane_ = nullptr;
   ui::Tile* follow_ = nullptr;
   ui::Tile* reset_ = nullptr;
   ui::Box* dockBox_ = nullptr;
+  ui::Box* quitBox_ = nullptr;
+  ui::Button* quitButton_ = nullptr;
   ui::Button* badgeButton_ = nullptr;
   ui::Box* badgeBox_ = nullptr;
   ui::Box* noticeBox_ = nullptr;

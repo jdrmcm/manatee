@@ -63,6 +63,9 @@ struct Theme {
   Color textDim = Color::hex(0xBAC8D2FF);
   Color textFaint = Color::hex(0x8697A5FF);
   Color danger = Color::hex(0xF08A80FF);  // sign out, remove
+  // A button that quits: red glass, brighter under the ray.
+  Color dangerFill = Color::hex(0xC7463ADEU);
+  Color dangerFillHover = Color::hex(0xE0584AF2U);
 
   // Controls: glass that glows under the ray.
   Color control = Color::hex(0xFFFFFF14);

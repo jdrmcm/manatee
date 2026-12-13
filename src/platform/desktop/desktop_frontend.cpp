@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
@@ -72,6 +73,13 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
   }
   bool supportsCylinderLayers() const override { return false; }
   bool supportsPassthrough() const override { return !opts_.noPassthrough; }
+  // MANATEE_OVERLAY_UI=1: the overlay mode's controls (background dim,
+  // the dock on every page, Quit), to look at them without SteamVR. No
+  // dim is drawn.
+  bool supportsBackgroundDim() const override {
+    const char* e = std::getenv("MANATEE_OVERLAY_UI");
+    return e && *e && std::strcmp(e, "0") != 0;
+  }
 
   // ScriptHost
   void scriptPoint(float nx, float ny) override {

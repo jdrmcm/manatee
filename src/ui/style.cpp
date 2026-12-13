@@ -234,7 +234,8 @@ Color drawControl(Painter& p, const Rect& r, float radius, const Look& k, Contro
   float lift = k.lift;
   // Neutral glass, Play included; hover and focus glow round it.
   if (kind != ControlKind::Tab) drawGlow(p, r, radius, lift);
-  if (kind == ControlKind::Primary || kind == ControlKind::Secondary || kind == ControlKind::Chosen)
+  if (kind == ControlKind::Primary || kind == ControlKind::Secondary || kind == ControlKind::Chosen ||
+      kind == ControlKind::Danger)
     p.shadow(r.offset(0, 5 + 4 * lift), radius, 16 + 8 * lift, black(0.24f + 0.08f * lift));
   switch (kind) {
     case ControlKind::Primary:
@@ -259,6 +260,11 @@ Color drawControl(Painter& p, const Rect& r, float radius, const Look& k, Contro
       break;
     case ControlKind::Secondary:
       drawPlatter(p, r, radius, 0.08f + 0.03f * lift, 0.55f + 0.5f * lift);
+      break;
+    case ControlKind::Danger:
+      p.rect(r, radius, mix(th.dangerFill, th.dangerFillHover, lift));
+      drawRim(p, r, radius, 0.6f + 0.4f * lift);
+      fg = th.text;
       break;
   }
   drawFlash(p, r, radius, k.press);

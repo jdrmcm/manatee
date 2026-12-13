@@ -57,7 +57,9 @@ read them; nothing else picks its own colors or timings.
 - **Colors** (`Theme`): opaque shades of the page, panels and popups
   (they stand in where there is no backdrop and set the text contrast),
   grouped lists and their separators, three text levels (text, dim,
-  faint), glass fills for controls, tiles and wells, the glow round a
+  faint), red for actions that remove or sign out (`danger`) and red
+glass for the one button that quits (`dangerFill`, overlay mode's
+Quit), glass fills for controls, tiles and wells, the glow round a
   lifted item, the focus ring, the sheen and the press flash. The accent
   comes from Settings (`setAccent`, Lagoon by default) with its shades;
   it marks the chosen value, a switch that is on, progress and live
@@ -158,10 +160,13 @@ opens the picker), passthrough, brightness with its own minus and plus,
 night. Screen: shape (flat or curved), placement (Follow, Lock, Pinned
 in turn), plane mode and Reset screen. In overlay mode the first row
 holds Background dim (with its own minus and plus, like brightness; its
-name in the caption size, as it is longer than the others) and Close in
-place of environment and passthrough, and the hand dock shows on every
-page and with the controls, so the laser alone reaches everything. There
-the dock holds Back and Menu.
+name in the caption size, as it is longer than the others) in place of
+environment and passthrough, and the hand dock shows on every page and
+with the controls, so the laser alone reaches everything. There the dock
+holds Back and Menu, and a Quit button shows with it under the lower
+right corner: a red pill with a power sign and "Quit". The first press
+asks "Tap again to quit" for 4 s; only a second press quits. It sits
+clear of the corner's bracket, the grab bar and the quick bar.
 
 Reset screen sits last, in the corner furthest from where focus lands.
 It brings the screen back to the default size and distance (2.8 m wide

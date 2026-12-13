@@ -7,7 +7,9 @@ ninja -C build && ./build/manatee_tests
 ```
 
 They cover screen math (facing, level and roll, a long wobbly drag that
-ends facing the viewer exactly, move, push, resize, the corner handles
+ends facing the viewer exactly, a wide swing round a head away from the
+anchor's origin with the screen shown facing the head throughout and
+after the release, move, push, resize, the corner handles
 outside the picture, turning in 15 degree steps and back to level,
 curved hit test, recenter, a reset undone with the anchor back, old
 settings with a saved orientation), the focus fade (nothing until the
@@ -272,6 +274,11 @@ Commands, separated by `;` or new lines:
 `MANATEE_WEB_EXPIRE_S=N` makes web video stream addresses count as
 expiring N seconds after they were resolved; with N a little over 600 a
 paused video is resolved again and reopened after a few seconds.
+
+`MANATEE_OVERLAY_UI=1` makes the desktop and headless modes show the
+overlay mode's controls (Background dim on the quick bar, the dock on
+every page, Quit), so a screenshot can check them without SteamVR. No dim
+is drawn.
 
 With `--headless` there is no clipboard; `MANATEE_CLIPBOARD=TEXT` stands in
 for it, so the Media URL page opens with that address filled in.

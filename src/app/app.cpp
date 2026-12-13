@@ -266,8 +266,14 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.brightness = [this](int d) { stepBrightness(d); };
   a.backgroundDim = [this](int d) { stepBackgroundDim(d); };
   a.quit = [this] {
-    LOGI("quit from the quick bar");
-    requestQuit();
+    // A second press within a few seconds quits; the first only asks.
+    if (time_ < quitArmedUntil_) {
+      LOGI("quit from the Quit button");
+      requestQuit();
+      return;
+    }
+    quitArmedUntil_ = time_ + kQuitConfirmS;
+    ui_->setQuitArmed(true);
   };
   a.toggleNight = [this] { setNight(!night_); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
@@ -343,6 +349,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   pickerH_ = panels_.add(&ui_->picker, surface(ui_->picker, "picker"), [this] { return ui_->pickerBox(); }, true);
   upNextH_ = panels_.add(&ui_->upNext, surface(ui_->upNext, "upnext"), [this] { return ui_->upNextBox(); });
   dockH_ = panels_.add(&ui_->dock, surface(ui_->dock, "dock"), [this] { return ui_->dockBox(); });
+  if (dimAvailable_) quitH_ = panels_.add(&ui_->quit, surface(ui_->quit, "quit"), [this] { return ui_->quitBox(); });
   badgeH_ = panels_.add(&ui_->badge, surface(ui_->badge, "badge"), [this] { return ui_->badgeButton(); });
   noticeH_ = panels_.add(&ui_->notice, surface(ui_->notice, "notice"), [this] { return ui_->noticeBox(); });
 
@@ -550,6 +557,12 @@ void App::toggleCurve() {
 
 void App::recenter(bool fromRuntime) {
   anchors_.recenter(head_, fromRuntime);
+  // The anchor goes to the head, so the screen faces its origin again.
+  // A runtime recenter while pinned turns only the room.
+  if (!(fromRuntime && anchors_.pinned())) {
+    placement_.viewer = {};
+    placement_.face();
+  }
   touchActivity();
 }
 
@@ -579,7 +592,8 @@ void App::undoResetScreen() {
     // now, seen from the restored anchor, so it glides back too.
     Pose rel = after.inverse() * before;
     shownPlacement_.center = rel.transform(shownPlacement_.center);
-    shownPlacement_.orientation = (rel.orientation * shownPlacement_.orientation).normalized();
+    shownPlacement_.viewer = rel.transform(shownPlacement_.viewer);
+    shownPlacement_.face();
   }
   bool curved = placement_.curved;
   placement_ = resetUndo_.placement;
@@ -594,6 +608,7 @@ void App::undoResetScreen() {
 void App::placeScreen(Vec3 center, float rollDeg) {
   placement_.center = center;
   placement_.roll = radians(rollDeg);
+  placement_.viewer = {};
   placement_.face();
   configDirty_ = true;
   touchActivity();
@@ -2499,8 +2514,12 @@ void App::update(const InputFrame& in) {
     int follows = anchors_.follows(), moves = anchors_.pinFollow().moves();
     bool followAllowed = planeMode_ && manipPointer_ < 0;
     moving |= anchors_.update(head_, dt, followAllowed, manipPointer_ >= 0);
-    if (anchors_.follows() != follows)
+    if (anchors_.follows() != follows) {
       LOGI("plane mode: screen follows (%.0f degrees)", degrees(anchors_.offCenter()));
+      // The anchor glides to the head: the screen faces its origin again.
+      placement_.viewer = {};
+      placement_.face();
+    }
     if (anchors_.pinFollow().moves() != moves) {
       const PinFollow& pf = anchors_.pinFollow();
       LOGI("pinned: screen comes after the head (%.0f degrees, %.2f m aside, %.2f m up)", degrees(pf.yawOff()),
@@ -2569,22 +2588,14 @@ void App::update(const InputFrame& in) {
     dragSettling_ = false;
   }
   {
-    float k = smoothK(dt, dragSettling_ ? smoothing::kDragEase : 0.13f);
-    ScreenPlacement& s = shownPlacement_;
-    Vec3 dc = placement_.center - s.center;
-    float dw = placement_.width - s.width;
-    if (length(dc) > 1e-4f || std::fabs(dw) > 1e-4f) {
-      s.center = s.center + dc * k;
-      s.width += dw * k;
-      s.orientation = slerp(s.orientation, placement_.orientation, k);
-      moving = true;
-    } else {
-      s.center = placement_.center;
-      s.width = placement_.width;
-      s.orientation = placement_.orientation;
+    // During a drag and its settle the screen faces the head where it is
+    // now, both the target and the screen shown.
+    if (dragSettling_) {
+      placement_.viewer = anchors_.anchor().inverse().transform(head_.position);
+      placement_.face();
     }
-    s.roll = placement_.roll;
-    s.curved = placement_.curved;
+    float k = smoothK(dt, dragSettling_ ? smoothing::kDragEase : 0.13f);
+    moving |= easeShown(shownPlacement_, placement_, k, dragSettling_);
   }
   geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
   // Undo of a reset: offered for a few seconds, gone once the screen is grabbed.
@@ -2739,6 +2750,17 @@ void App::update(const InputFrame& in) {
   badgeFade_.set(stab_.fallback() && !planeMode_ ? 1.f : 0.f);
   moving |= badgeFade_.step(dt);
   ui_->dock.setOpacity(ui::ease::outCubic(dockFade_));
+  // Quit shows with the dock, in overlay mode. Unconfirmed, it asks again
+  // after a few seconds or once it hides.
+  if (quitArmedUntil_ >= 0) {
+    if (time_ >= quitArmedUntil_ || dockFade_.value < 0.5f) {
+      quitArmedUntil_ = -1;
+      ui_->setQuitArmed(false);
+    } else {
+      moving = true;
+    }
+  }
+  ui_->quit.setOpacity(ui::ease::outCubic(dockFade_));
   ui_->badge.setOpacity(ui::ease::outCubic(badgeFade_));
   noticeFade_.set(time_ < noticeUntil_ ? 1.f : 0.f);
   moving |= noticeFade_.step(dt) || time_ < noticeUntil_;
@@ -2935,7 +2957,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       configDirty_ = true;
     } else {
       if (manip_.mode() == ScreenManipulator::Mode::Move) {
-        manip_.updateMove(placement_, anchors_.anchor(), p.ray, p.stick.y, dt, p.push);
+        manip_.updateMove(placement_, anchors_.anchor(), p.ray, head_.position, p.stick.y, dt, p.push);
         // Stick sideways while grabbing resizes: no arm movement needed.
         if (std::fabs(p.stick.x) > 0.2f)
           placement_.width = clampf(placement_.width * std::exp(p.stick.x * dt * 1.0f), ScreenManipulator::kMinWidth,
@@ -2998,7 +3020,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         ctx.router.cancel();
         ctx.browserPress = false;
         manip_.beginMove(placement_, anchors_.anchor(), ctx.pressRay, ctx.pressT);
-        manip_.updateMove(placement_, anchors_.anchor(), p.ray, 0, 0, 0);
+        manip_.updateMove(placement_, anchors_.anchor(), p.ray, head_.position, 0, 0, 0);
         manipPointer_ = p.id;
         touchActivity();
         return;
@@ -3155,7 +3177,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     // Select held and dragged on the picture: move the screen. Start from
     // the press ray so the screen does not jump by the slop angle.
     manip_.beginMove(placement_, anchors_.anchor(), ctx.pressRay, ctx.pressT);
-    manip_.updateMove(placement_, anchors_.anchor(), p.ray, 0, 0, 0);
+    manip_.updateMove(placement_, anchors_.anchor(), p.ray, head_.position, 0, 0, 0);
     manipPointer_ = p.id;
     ctx.pendingClick = false;
     touchActivity();
@@ -3441,14 +3463,33 @@ void App::layoutPanels() {
     d.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
     d.sharedOffset = {x - d.width * 0.5f, -(y + d.height * 0.5f)};
   }
-  // Tracking badge: lower right, mirrored.
+  // Quit (overlay mode): lower right, across from the dock. Its box keeps
+  // to the right of its panel. It stays clear of the corner's bracket and
+  // its grab zone along the bottom edge, of the grab bar and of the quick
+  // bar.
+  float quitBottom = underTop;
+  if (quitH_) {
+    PanelPlacement& q = quitH_->pl;
+    size(quitH_);
+    float boxW = ui_->quitBox()->frame.w > 0 ? ui_->quitBox()->frame.w * mpp : (q.width - 2 * margin * mpp);
+    float right = geom_.width * 0.5f - geom_.cornerZone() * ScreenGeometry::kAlongEdge * 1.25f;
+    GrabBar bar = grabBar();
+    right = std::max(right, bar.halfLength + bar.reach + 12 * mpp + boxW);
+    if (quickH_->shown) right = std::max(right, quickHalf + 24 * mpp + boxW);
+    float x = right + margin * mpp - q.width * 0.5f;
+    float y = underTop - q.height * 0.5f + margin * mpp;
+    q.pose = geom_.pose * Pose{{x, y, underZ + curveLift(right)}, {}};
+    q.sharedOffset = {x - q.width * 0.5f, -(y + q.height * 0.5f)};
+    if (quitH_->shown) quitBottom = y - q.height * 0.5f + margin * mpp - 12 * mpp;
+  }
+  // Tracking badge: lower right, mirrored; under Quit when that shows.
   {
     PanelPlacement& b = badgeH_->pl;
     size(badgeH_);
     float boxHalf = b.width * 0.5f - margin * mpp;
     float x = geom_.width * 0.5f - boxHalf;
     if (quickH_->shown) x = std::max(x, quickHalf + 24 * mpp + boxHalf);
-    float y = underTop - b.height * 0.5f + margin * mpp;
+    float y = quitBottom - b.height * 0.5f + margin * mpp;
     b.pose = geom_.pose * Pose{{x, y, underZ + curveLift(std::fabs(x) + boxHalf)}, {}};
     b.sharedOffset = {x - b.width * 0.5f, -(y + b.height * 0.5f)};
   }
@@ -3483,6 +3524,11 @@ void App::layoutPanels() {
   dockH_->shown = dockFade_.value > 0.002f;
   dockH_->focusable = false;
   dockH_->interactive = dockFade_.value > 0.5f;
+  if (quitH_) {
+    quitH_->shown = dockH_->shown;
+    quitH_->focusable = false;
+    quitH_->interactive = dockH_->interactive;
+  }
   badgeH_->shown = badgeFade_.value > 0.002f;
   badgeH_->focusable = false;
   badgeH_->interactive = badgeFade_.value > 0.5f;

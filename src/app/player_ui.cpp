@@ -415,11 +415,6 @@ void PlayerUI::buildQuickBar() {
   dimMore_->width = dimMore_->height = 44;
   dimMore_->iconSize = 22;
   dimMore_->onActivate = [this] { if (act_.backgroundDim) act_.backgroundDim(1); };
-  // Overlay mode has no system menu of its own to quit from: a tile
-  // beside the background dim closes Manatee.
-  close_ = tile(view, Icon::Close, "Close", [this] { if (act_.quit) act_.quit(); });
-  close_->setValue("Quit Manatee");
-  close_->visible = false;
   Node* view2 = row();
   // Brightness: a tile that holds its own minus and plus.
   auto* light = view2->add<Box>();
@@ -463,6 +458,8 @@ void PlayerUI::buildQuickBar() {
   reset_->setValue("Size and place");
 }
 
+void PlayerUI::setQuitArmed(bool armed) { quitButton_->setLabel(armed ? "Tap again to quit" : "Quit"); }
+
 void PlayerUI::setResetUndo(bool on) {
   reset_->setTitle(on ? "Undo reset" : "Reset screen");
   reset_->setValue(on ? "Put it back" : "Size and place");
@@ -486,6 +483,25 @@ void PlayerUI::buildDock() {
   back->onActivate = [this] { if (act_.back) act_.back(); };
   auto* menu = dockBox_->add<Button>(Icon::Menu);
   menu->onActivate = [this] { if (act_.menu) act_.menu(); };
+
+  // Overlay mode has no system menu of its own to quit from: a red Quit
+  // under the lower right corner, across from the dock. The box keeps to
+  // the right of its panel, so a longer label grows it inward.
+  Node& qr = quit.root;
+  qr.padding = Insets::all(kMargin);
+  qr.justify = Align::End;
+  qr.align = Align::Center;
+  quitBox_ = qr.add<Box>();
+  quitBox_->frosted = true;
+  quitBox_->radius = 42;
+  quitBox_->shadowBlur = 16;
+  quitBox_->axis = Axis::Row;
+  quitBox_->align = Align::Center;
+  quitBox_->padding = Insets::all(th.space2);
+  quitButton_ = quitBox_->add<Button>(Icon::Power, "Quit", Button::Style::Pill);
+  quitButton_->danger = true;
+  quitButton_->iconSize = 26;
+  quitButton_->onActivate = [this] { if (act_.quit) act_.quit(); };
 
   // Tracking badge: position tracking is unreliable; select for plane mode.
   Node& b = badge.root;
@@ -583,7 +599,6 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   level_->setText(pct);
   if (dimTile_->visible != v.dimAvailable) {
     dimTile_->setVisible(v.dimAvailable);
-    close_->setVisible(v.dimAvailable);
     env_->setVisible(!v.dimAvailable);
     passthrough_->setVisible(!v.dimAvailable);
   }

@@ -5,8 +5,8 @@
 // distance or size.
 //
 // The screen always faces the viewer and stays level: its orientation is
-// worked out from its center and its roll every time (faceViewer), never
-// carried over from the hand, so no tilt can creep in. Roll only changes
+// worked out from its center, the viewer and its roll every time
+// (faceViewer), never carried over from the hand, so no tilt can creep in. Roll only changes
 // through the turn handles, in 15 degree steps.
 #pragma once
 
@@ -19,12 +19,16 @@ namespace mt {
 
 struct ScreenPlacement {
   Vec3 center{0, 0, -2.4f};  // anchor space, meters
-  Quat orientation;          // faceViewer(center, roll); faces local +Z, toward the viewer
+  Quat orientation;          // faceViewer(center - viewer, roll); faces local +Z, toward the viewer
   float width = 2.8f;
   bool curved = false;
   float roll = 0;            // radians, about the line of sight, counter-clockwise as seen
+  // Anchor space: the point the screen faces, the head as it was at the
+  // last move. The head is seldom at the anchor's origin (a lean, a pinned
+  // home off to one side). Not saved: a loaded screen faces the origin.
+  Vec3 viewer;
 
-  // Orientation from the center and roll.
+  // Orientation from the center, the viewer and the roll.
   void face();
   // Settings keys screen.x, .y, .z, .width, .curved, .roll. Loading drops
   // the orientation older versions saved (screen.qx to .qw): it could
@@ -94,9 +98,11 @@ class ScreenManipulator {
 
   // `ray` is in world space; `anchor` maps anchor space to world.
   void beginMove(const ScreenPlacement& p, const Pose& anchor, const Ray& ray, float hitT);
-  // `stickPush` > 0 pushes away, < 0 pulls in (thumbstick), per second.
-  // `notches` is a one-off push in steps (mouse wheel).
-  void updateMove(ScreenPlacement& p, const Pose& anchor, const Ray& ray, float stickPush, float dt,
+  // `eye` is the head (the point between the eyes) in world space: the
+  // screen turns to face it. `stickPush` > 0 pushes away, < 0 pulls in
+  // (thumbstick), per second. `notches` is a one-off push in steps (mouse
+  // wheel).
+  void updateMove(ScreenPlacement& p, const Pose& anchor, const Ray& ray, Vec3 eye, float stickPush, float dt,
                   float notches = 0);
   void beginResize(const ScreenPlacement& p, const ScreenGeometry& g, int corner, Vec2 hitLocal);
   void updateResize(ScreenPlacement& p, const ScreenGeometry& g, const Ray& ray);
@@ -125,8 +131,16 @@ class ScreenManipulator {
   float roll0_ = 0, lastAngle_ = 0, turned_ = 0;
 };
 
+// Eases the screen shown toward the target by `k` (0..1): center, width,
+// roll and viewer. The orientation always comes from the shown center and
+// viewer, never eased on its own, so the screen faces the viewer where it
+// is drawn. `followViewer` (a drag and its settle) takes the target's
+// viewer at once, the head as it is now. True while it still moves.
+bool easeShown(ScreenPlacement& shown, const ScreenPlacement& target, float k, bool followViewer);
+
 // Rotation that makes a screen at `center` face the anchor origin exactly
 // (yaw and pitch toward it), level, then turned by `roll` in its own plane.
+// For a viewer elsewhere, pass the center less the viewer.
 Quat faceViewer(Vec3 center, float roll = 0);
 
 }  // namespace mt
