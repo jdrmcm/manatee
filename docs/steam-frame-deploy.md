@@ -22,6 +22,7 @@ BUNDLE=1 YOUTUBE=0 tools/build-aarch64.sh   # the Steam build
 | `dist-aarch64/lib/` | with `BUNDLE=1`: 214 libraries (mpv, FFmpeg, curl, SQLite, GStreamer for UxPlay, ...), 198 MB |
 | `dist-aarch64/lib/gstreamer-1.0/` | with `BUNDLE=1`: the 11 GStreamer plugins UxPlay uses, 2.6 MB |
 | `dist-aarch64/libexec/uxplay` | UxPlay 1.73.7, the AirPlay receiver (GPL-3, a separate program), 460 KB |
+| `dist-aarch64/lib/libdns_sd.so.1` | Manatee's own `libdns_sd` for UxPlay, in place of Avahi's (with or without `BUNDLE=1`; see below), 66 KB |
 | `dist-aarch64/share/manatee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, OpenVR's BSD licence, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
 | `dist-aarch64/manatee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
@@ -45,12 +46,21 @@ the walk into `lib/`. The app runs the bundled UxPlay with GStreamer
 pointed at that folder alone (`GST_PLUGIN_SYSTEM_PATH_1_0`, an empty
 `GST_PLUGIN_PATH_1_0`), a registry of its own in the cache folder and no
 plugin scanner process, so SteamOS's GStreamer 1.28 and its plugins are
-never mixed in. UxPlay talks to the headset's avahi-daemon over D-Bus for
-Bonjour (libdbus comes from the device, as for the rest). The firewall's
-public zone already lets in UDP and TCP 1024 to 65535 and mDNS, which
-AirPlay needs; nothing is changed on the headset. The bundle grew from
-201 MB to 211 MB with UxPlay; the aarch64 UxPlay has not run on the
-Frame yet.
+never mixed in.
+
+UxPlay is built against Avahi's `libdns_sd` but runs with
+`lib/libdns_sd.so.1` from `src/media/dnssd_shim.c`. SteamOS's
+avahi-daemon runs with publishing turned off (`disable-publishing=yes`
+and two more in `/etc/avahi/avahi-daemon.conf`), so Avahi's library made
+UxPlay fail with `No DNS-SD Server found`, and an app from Steam cannot
+change `/etc`. The stand-in hands each service to the app, which
+announces it over mDNS itself, beside avahi-daemon (architecture.md,
+AirPlay, Announcing). The walk then skips `libdns_sd.so.1`, so no
+`libavahi-*` is bundled. The firewall's public zone already lets in UDP
+and TCP 1024 to 65535 and mDNS, which AirPlay needs; nothing is changed
+on the headset. The bundle grew from 201 MB to 211 MB with UxPlay. The
+bundled UxPlay runs on the Frame and its two services show in
+`avahi-browse` on the headset; no phone has mirrored to it yet.
 
 ### The Steam build
 
@@ -493,8 +503,13 @@ gives the old release for comparison.
 ## Checks that need a person in the headset
 
 0. **AirPlay.** In Settings turn AirPlay on: the status says Ready, the log
-   says `airplay: UxPlay 1.73.7` and `airplay: ready`, and `avahi-browse
-   -rt _airplay._tcp` on another machine lists `manatee`. If the status
+   says `airplay: UxPlay 1.73.7`, `airplay: ready` and `mdns: announcing
+   "Manatee" (_airplay._tcp, ...) as manatee-XXXX.local on wlan0 ...`, and
+   `avahi-browse -rt _airplay._tcp` lists `Manatee` with that host name
+   (`_raop._tcp` lists `<MAC>@Manatee`). It works on the headset itself.
+   A machine whose firewall drops mDNS (firewalld's public zone without
+   the `mdns` service) lists nothing, not even other AirPlay devices;
+   `dig @<headset> -p 5353 _airplay._tcp.local PTR` gets past that. If the status
    says Not running, `airplay.log` beside `manatee.log` has UxPlay's
    reason (a missing GStreamer part shows as `Required gstreamer plugin`).
    Then, on an iPhone on the same Wi-Fi:

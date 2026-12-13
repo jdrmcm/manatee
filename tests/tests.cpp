@@ -24,6 +24,9 @@
 #include <sys/socket.h>
 #include <signal.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <sys/un.h>
 
 #include <condition_variable>
 #include <deque>
@@ -58,6 +61,8 @@
 #endif
 #include "media/jellyfin_remote.h"
 #include "media/airplay.h"
+#include "media/dnssd_shim.h"
+#include "media/mdns.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
@@ -5270,6 +5275,527 @@ static void testAirplay() {
   }
 }
 
+// ---------------------------------------------------------------- mDNS
+// The DNS messages, the responder (probe, announce, answer, conflict,
+// goodbye) on a made-up interface and clock, and libdns_sd (dnssd_shim.c)
+// with MdnsAnnouncer end to end over the unix socket. No network.
+static void testMdns() {
+  using namespace media::mdns;
+  // Messages: written and read back, an escaped dot in a label, the QU and
+  // cache-flush bits.
+  {
+    Message m;
+    m.id = 7;
+    m.flags = 0x8400;
+    m.questions.push_back({"_airplay._tcp.local", kPtr, kIn, true});
+    std::string inst = escapeLabel("My.TV") + "._airplay._tcp.local";
+    CHECK(inst == "My\\.TV._airplay._tcp.local");
+    m.answers.push_back(ptrRecord("_airplay._tcp.local", inst, 4500));
+    m.answers.push_back(srvRecord(inst, 7000, "host.local", 120));
+    m.additional.push_back(aRecord("host.local", 0xC0A80073, 120));
+    m.additional.push_back(txtRecord(inst, {5, 'a', '=', 'b', 'c', 'd', 3, 'x', '=', '1'}, 4500));
+    m.authority.push_back(nsecRecord("host.local", {kA}, 120));
+    std::vector<uint8_t> bytes = encode(m);
+    Message back;
+    CHECK(parse(bytes.data(), bytes.size(), back));
+    CHECK(back.id == 7 && back.response() && back.questions.size() == 1 && back.questions[0].unicast);
+    CHECK(back.answers.size() == 2 && back.additional.size() == 2 && back.authority.size() == 1);
+    CHECK(rdataName(back.answers[0]) == inst && !back.answers[0].flush);
+    CHECK(back.answers[1].flush && srvPort(back.answers[1]) == 7000 && rdataName(back.answers[1]) == "host.local");
+    CHECK(aAddress(back.additional[0]) == 0xC0A80073 && back.additional[0].ttl == 120);
+    CHECK((txtItems(back.additional[1]) == std::vector<std::string>{"a=bcd", "x=1"}));
+    CHECK(back.authority[0].sameData(nsecRecord("host.local", {kA}, 120)));
+    CHECK(sameName("Host.LOCAL.", "host.local") && !sameName("host.local", "host2.local"));
+    // A compressed name: the PTR target points back into the question.
+    std::vector<uint8_t> c = {0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 0};
+    for (const char* l : {"_raop", "_tcp", "local"}) {
+      c.push_back(uint8_t(std::strlen(l)));
+      c.insert(c.end(), l, l + std::strlen(l));
+    }
+    c.insert(c.end(), {0, 0, 12, 0, 1});
+    c.insert(c.end(), {0xC0, 12, 0, 12, 0, 1, 0, 0, 0x11, 0x94, 0, 5, 2, 'h', 'i', 0xC0, 12});
+    CHECK(parse(c.data(), c.size(), back));
+    CHECK(back.answers.size() == 1 && back.answers[0].name == "_raop._tcp.local");
+    if (back.answers.size() == 1)
+      CHECK(rdataName(back.answers[0]) == "hi._raop._tcp.local" && back.answers[0].ttl == 4500);
+    // Broken packets are refused: cut short, a pointer loop.
+    CHECK(!parse(c.data(), c.size() - 3, back));
+    std::vector<uint8_t> loop = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 12, 0, 1, 0, 1};
+    CHECK(!parse(loop.data(), loop.size(), back));
+    // A PTR whose name ends before its record does.
+    std::vector<uint8_t> longer = c;
+    longer[longer.size() - 7] = 6;
+    longer.push_back(0);
+    CHECK(!parse(longer.data(), longer.size(), back));
+    // A record whose name cannot be written is left out; the rest goes.
+    Message bad;
+    bad.flags = 0x8400;
+    bad.answers.push_back(aRecord(std::string(70, 'x') + ".local", 1, 120));
+    bad.answers.push_back(ptrRecord("_airplay._tcp.local", std::string(70, 'y') + ".local", 120));
+    bad.answers.push_back(aRecord("ok.local", 2, 120));
+    bytes = encode(bad);
+    CHECK(parse(bytes.data(), bytes.size(), back) && back.answers.size() == 1 && aAddress(back.answers[0]) == 2);
+  }
+
+  // The responder on one interface, 10.0.0.5, on a clock run by hand.
+  const uint32_t me = 0x0A000005, phone = 0x0A000009;
+  const Iface wlan{3, "wlan0", me, 0xFFFFFF00};
+  struct Seen {
+    Responder::Packet p;
+    Message m;
+  };
+  auto run = [](Responder& r, int64_t& now, int64_t untilMs) {
+    std::vector<Seen> out;
+    for (; now <= untilMs; now += 10)
+      for (auto& p : r.due(now)) {
+        Seen s{p, {}};
+        if (parse(p.data.data(), p.data.size(), s.m)) out.push_back(std::move(s));
+      }
+    return out;
+  };
+  auto has = [](const std::vector<Record>& v, uint16_t type, const std::string& name) {
+    for (const Record& r : v)
+      if (r.type == type && sameName(r.name, name)) return &r;
+    return static_cast<const Record*>(nullptr);
+  };
+  auto query = [](const std::string& name, uint16_t type, bool qu = false) {
+    Message q;
+    q.questions.push_back({name, type, kIn, qu});
+    return q;
+  };
+  auto feed = [](Responder& r, const Message& m, uint32_t from, uint16_t port, int64_t now) {
+    std::vector<uint8_t> b = encode(m);
+    r.receive(b.data(), b.size(), 3, from, port, now);
+  };
+  const std::string inst = "Manatee._airplay._tcp.local";
+  std::vector<uint8_t> txt = {11, 'd', 'e', 'v', 'i', 'c', 'e', 'i', 'd', '=', 'A', 'B'};
+  {
+    Responder r("manatee-test", 7);
+    int64_t now = 0;
+    r.setInterfaces({wlan}, now);
+    int id = r.add("Manatee", "_airplay._tcp", 7000, txt, now);
+    CHECK(!r.services()[0].live && r.hostName() == "manatee-test.local");
+    std::vector<Seen> out = run(r, now, 3000);
+    // Three probes, 250 ms apart, none asking for a unicast answer (one to
+    // port 5353 could reach avahi-daemon's socket instead of ours).
+    int probes = 0, announces = 0;
+    for (const Seen& s : out) {
+      if (!s.m.response()) {
+        ++probes;
+        CHECK(s.m.questions.size() == 2 && s.m.questions[0].type == kAny && s.p.to == 0 && s.p.ifindex == 3);
+        CHECK(!s.m.questions[0].unicast);
+        CHECK(has(s.m.authority, kSrv, inst) && has(s.m.authority, kA, "manatee-test.local"));
+      } else {
+        ++announces;
+        const Record* srv = has(s.m.answers, kSrv, inst);
+        const Record* a = has(s.m.answers, kA, "manatee-test.local");
+        CHECK(has(s.m.answers, kPtr, "_airplay._tcp.local") && has(s.m.answers, kTxt, inst));
+        CHECK(has(s.m.answers, kPtr, "_services._dns-sd._udp.local"));
+        CHECK(srv && srvPort(*srv) == 7000 && rdataName(*srv) == "manatee-test.local" && srv->flush);
+        CHECK(a && aAddress(*a) == me);
+      }
+    }
+    CHECK(probes == 3 && announces == 2);
+    CHECK(r.services()[0].live && r.hostLive());
+    CHECK(r.nextAt() == INT64_MAX);
+
+    // A query for the type: the PTR after a short wait, with the SRV, TXT
+    // and address alongside.
+    feed(r, query("_airplay._tcp.local", kPtr), phone, kPort, now);
+    out = run(r, now, now + 200);
+    CHECK(out.size() == 1 && out[0].p.to == 0);
+    if (out.size() == 1) {
+      CHECK(has(out[0].m.answers, kPtr, "_airplay._tcp.local"));
+      CHECK(has(out[0].m.additional, kSrv, inst) && has(out[0].m.additional, kTxt, inst));
+      CHECK(has(out[0].m.additional, kA, "manatee-test.local"));
+    }
+    // Asked again at once: not sent to the group twice in a second.
+    feed(r, query("_airplay._tcp.local", kPtr), phone, kPort, now);
+    CHECK(run(r, now, now + 200).empty());
+    now += 1000;
+    // The asker already has the PTR: nothing.
+    Message known = query("_airplay._tcp.local", kPtr);
+    known.answers.push_back(ptrRecord("_airplay._tcp.local", inst, 4000));
+    feed(r, known, phone, kPort, now);
+    CHECK(run(r, now, now + 200).empty());
+    // QU: straight back to the phone.
+    feed(r, query(inst, kSrv, true), phone, kPort, now);
+    out = run(r, now, now);
+    CHECK(out.size() == 1 && out[0].p.to == phone && out[0].p.port == kPort);
+    if (out.size() == 1) CHECK(has(out[0].m.answers, kSrv, inst) && has(out[0].m.additional, kA, "manatee-test.local"));
+    // A plain DNS query from another port: its ID and question back, TTL 10.
+    Message legacy = query("manatee-test.local", kA);
+    legacy.id = 0x1234;
+    feed(r, legacy, phone, 40000, now);
+    out = run(r, now, now);
+    CHECK(out.size() == 1 && out[0].p.to == phone && out[0].p.port == 40000);
+    if (out.size() == 1) {
+      CHECK(out[0].m.id == 0x1234 && out[0].m.questions.size() == 1);
+      CHECK(!out[0].m.answers.empty() && out[0].m.answers[0].ttl == 10 && !out[0].m.answers[0].flush);
+    }
+    // No IPv6 address: an AAAA question gets the NSEC.
+    now += 1000;
+    feed(r, query("manatee-test.local", kAaaa), phone, kPort, now);
+    out = run(r, now, now + 200);
+    CHECK(out.size() == 1 && out.size() == 1 && has(out[0].m.answers, kNsec, "manatee-test.local"));
+    // Nothing for names that are not ours.
+    feed(r, query("_googlecast._tcp.local", kPtr), phone, kPort, now);
+    CHECK(run(r, now, now + 200).empty());
+
+    // Another device probes for our name: defended at once.
+    Message probe = query(inst, kAny);
+    probe.authority.push_back(srvRecord(inst, 9000, "other.local", 120));
+    feed(r, probe, phone, kPort, now);
+    out = run(r, now, now);
+    CHECK(out.size() == 1 && has(out[0].m.answers, kSrv, inst));
+
+    // Another device answers with our name and its own SRV: renamed, the
+    // old name said goodbye to, probed and announced again.
+    Message clash;
+    clash.flags = 0x8400;
+    clash.answers.push_back(srvRecord(inst, 9000, "other.local", 120));
+    feed(r, clash, phone, kPort, now);
+    CHECK(r.services()[0].instance == "Manatee (2)" && !r.services()[0].live);
+    out = run(r, now, now + 3000);
+    CHECK(!out.empty() && has(out[0].m.answers, kSrv, inst) && out[0].m.answers[0].ttl == 0);
+    CHECK(r.services()[0].live);
+    bool announced2 = false;
+    for (const Seen& s : out) announced2 |= s.m.response() && has(s.m.answers, kSrv, "Manatee (2)._airplay._tcp.local");
+    CHECK(announced2);
+    // Our own packets coming back are no conflict.
+    Message echo;
+    echo.flags = 0x8400;
+    echo.answers.push_back(srvRecord("Manatee (2)._airplay._tcp.local", 7000, "manatee-test.local", 120));
+    echo.answers.push_back(aRecord("manatee-test.local", me, 120));
+    feed(r, echo, me, kPort, now);
+    CHECK(r.services()[0].instance == "Manatee (2)" && r.hostName() == "manatee-test.local");
+
+    // Withdrawn: goodbyes (TTL 0) for the service and the address, in one
+    // packet, sent again 250 ms later.
+    r.remove(id, now);
+    out = run(r, now, now);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+      const Record* ptr = has(out[0].m.answers, kPtr, "_airplay._tcp.local");
+      const Record* a = has(out[0].m.answers, kA, "manatee-test.local");
+      CHECK(ptr && ptr->ttl == 0 && rdataName(*ptr) == "Manatee (2)._airplay._tcp.local");
+      CHECK(a && a->ttl == 0 && has(out[0].m.answers, kSrv, "Manatee (2)._airplay._tcp.local"));
+    }
+    CHECK(!r.idle() && r.services().empty());
+    out = run(r, now, now + 300);
+    CHECK(out.size() == 1 && r.idle());
+  }
+  // The host name is taken while probing: renamed, and the SRV follows.
+  {
+    Responder r("manatee-test", 3);
+    int64_t now = 0;
+    r.setInterfaces({wlan}, now);
+    r.add("Manatee", "_airplay._tcp", 7000, txt, now);
+    run(r, now, 300);
+    Message clash;
+    clash.flags = 0x8400;
+    clash.answers.push_back(aRecord("manatee-test.local", 0x0A000077, 120));
+    feed(r, clash, 0x0A000077, kPort, now);
+    CHECK(r.hostName() == "manatee-test-2.local");
+    std::vector<Seen> out = run(r, now, now + 3000);
+    CHECK(r.hostLive() && r.services()[0].live);
+    const Record* srv = nullptr;
+    for (const Seen& s : out)
+      if (s.m.response()) srv = has(s.m.answers, kSrv, inst);
+    CHECK(srv && rdataName(*srv) == "manatee-test-2.local");
+    // A new interface hears everything again.
+    r.setInterfaces({wlan, {5, "usb0", 0xC0A80701}}, now);
+    out = run(r, now, now + 100);
+    bool usb = false;
+    for (const Seen& s : out)
+      if (s.p.ifindex == 5) {
+        const Record* a = has(s.m.answers, kA, "manatee-test-2.local");
+        usb |= a && aAddress(*a) == 0xC0A80701 && has(s.m.answers, kPtr, "_airplay._tcp.local");
+      }
+    CHECK(usb);
+  }
+  // Two hosts probe for one name at once: the lower records wait a second.
+  {
+    Responder r("manatee-test", 5);
+    int64_t now = 0;
+    r.setInterfaces({wlan}, now);
+    r.add("Manatee", "_airplay._tcp", 7000, txt, now);
+    run(r, now, 260);
+    Message probe = query("manatee-test.local", kAny);
+    probe.authority.push_back(aRecord("manatee-test.local", 0x0A0000FE, 120));  // higher than ours
+    feed(r, probe, 0x0A0000FE, kPort, now);
+    CHECK(r.nextAt() >= now + 1000);
+    run(r, now, now + 900);
+    CHECK(!r.hostLive());
+    run(r, now, now + 2000);
+    CHECK(r.hostLive() && r.hostName() == "manatee-test.local");
+  }
+  auto liveResponder = [&](Responder& r, int64_t& now, const std::string& name) {
+    r.setInterfaces({wlan}, now);
+    r.add(name, "_airplay._tcp", 7000, txt, now);
+    run(r, now, now + 3000);
+  };
+  // Packets from outside the link are dropped: no answer, no conflict.
+  {
+    Responder r("manatee-test", 9);
+    int64_t now = 0;
+    liveResponder(r, now, "Manatee");
+    feed(r, query("_airplay._tcp.local", kPtr, true), 0xC0A80505, kPort, now);
+    CHECK(run(r, now, now + 200).empty());
+    Message clash;
+    clash.flags = 0x8400;
+    clash.answers.push_back(srvRecord(inst, 9000, "other.local", 120));
+    feed(r, clash, 0xC0A80505, kPort, now);
+    CHECK(r.services()[0].instance == "Manatee");
+    feed(r, query("_airplay._tcp.local", kPtr, true), phone, kPort, now);
+    CHECK(run(r, now, now).size() == 1);
+  }
+  // Two interfaces on one LAN: our own probes and announcements come back
+  // on the other one, and are no conflict.
+  {
+    Responder r("manatee-test", 11);
+    int64_t now = 0;
+    std::vector<Iface> two = {wlan, {4, "eth0", 0x0A000006, 0xFFFFFF00}};
+    r.setInterfaces(two, now);
+    r.add("Manatee", "_airplay._tcp", 7000, txt, now);
+    for (; now <= 3000; now += 10)
+      for (auto& p : r.due(now)) {
+        const Iface& from = p.ifindex == 3 ? two[0] : two[1];
+        r.receive(p.data.data(), p.data.size(), p.ifindex == 3 ? 4 : 3, from.addr, kPort, now);
+      }
+    CHECK(r.hostLive() && r.services()[0].live);
+    CHECK(r.hostName() == "manatee-test.local" && r.services()[0].instance == "Manatee");
+  }
+  // No interface yet: nothing is probed or announced until one comes.
+  {
+    Responder r("manatee-test", 13);
+    int64_t now = 0;
+    r.add("Manatee", "_airplay._tcp", 7000, txt, now);
+    CHECK(run(r, now, 3000).empty() && !r.services()[0].live && r.nextAt() == INT64_MAX);
+    r.setInterfaces({wlan}, now);
+    int probes = 0;
+    for (const Seen& s : run(r, now, now + 3000)) probes += !s.m.response();
+    CHECK(probes == 3 && r.services()[0].live);
+  }
+  // The host name taken while live: the SRV naming it is withdrawn, and the
+  // service waits for the new name before it answers.
+  {
+    Responder r("manatee-test", 15);
+    int64_t now = 0;
+    liveResponder(r, now, "Manatee");
+    Message clash;
+    clash.flags = 0x8400;
+    clash.answers.push_back(aRecord("manatee-test.local", 0x0A000077, 120));
+    feed(r, clash, 0x0A000077, kPort, now);
+    CHECK(r.hostName() == "manatee-test-2.local");
+    std::vector<Seen> out = run(r, now, now);
+    bool srvBye = false;
+    for (const Seen& s : out)
+      for (const Record& x : s.m.answers)
+        srvBye |= x.type == kSrv && x.ttl == 0 && rdataName(x) == "manatee-test.local";
+    CHECK(srvBye);
+    run(r, now, now + 300);  // the goodbyes' second copy
+    CHECK(!r.hostLive());
+    feed(r, query("_airplay._tcp.local", kPtr, true), phone, kPort, now);
+    bool answered = false;
+    for (const Seen& x : run(r, now, now)) answered |= x.m.response();  // probes may be due
+    CHECK(!answered);
+    run(r, now, now + 3000);
+    feed(r, query(inst, kSrv, true), phone, kPort, now);
+    out = run(r, now, now);
+    const Record* srv = out.size() == 1 ? has(out[0].m.answers, kSrv, inst) : nullptr;
+    CHECK(srv && rdataName(*srv) == "manatee-test-2.local");
+  }
+  // A long name renamed: cut on a character boundary to fit 63 bytes.
+  {
+    Responder r("manatee-test", 17);
+    int64_t now = 0;
+    std::string longName;
+    for (int k = 0; k < 31; ++k) longName += "\xC3\xA9";  // é, two bytes
+    liveResponder(r, now, longName);
+    Message clash;
+    clash.flags = 0x8400;
+    clash.answers.push_back(srvRecord(longName + "._airplay._tcp.local", 9000, "other.local", 120));
+    feed(r, clash, phone, kPort, now);
+    std::string renamed = r.services()[0].instance;
+    CHECK(renamed.size() <= 63 && renamed.size() == 29 * 2 + 4 && renamed.substr(renamed.size() - 4) == " (2)");
+    bool announced = false;
+    for (const Seen& s : run(r, now, now + 3000))
+      announced |= s.m.response() && has(s.m.answers, kSrv, escapeLabel(renamed) + "._airplay._tcp.local");
+    CHECK(announced && r.services()[0].live);
+  }
+
+  // libdns_sd and the announcer, end to end.
+  void* lib = dlopen(MANATEE_DNSSD_SHIM, RTLD_NOW | RTLD_LOCAL);
+  CHECK(lib);
+  if (!lib) return;
+  using Reg = int32_t (*)(void**, uint32_t, uint32_t, const char*, const char*, const char*, const char*, uint16_t,
+                          uint16_t, const void*, void*, void*);
+  using Dealloc = void (*)(void*);
+  using TxtCreate = void (*)(void*, uint16_t, void*);
+  using TxtSet = int32_t (*)(void*, const char*, uint8_t, const void*);
+  using TxtLen = uint16_t (*)(const void*);
+  using TxtBytes = const void* (*)(const void*);
+  using TxtFree = void (*)(void*);
+  auto reg = reinterpret_cast<Reg>(dlsym(lib, "DNSServiceRegister"));
+  auto dealloc = reinterpret_cast<Dealloc>(dlsym(lib, "DNSServiceRefDeallocate"));
+  auto txtCreate = reinterpret_cast<TxtCreate>(dlsym(lib, "TXTRecordCreate"));
+  auto txtSet = reinterpret_cast<TxtSet>(dlsym(lib, "TXTRecordSetValue"));
+  auto txtLen = reinterpret_cast<TxtLen>(dlsym(lib, "TXTRecordGetLength"));
+  auto txtBytes = reinterpret_cast<TxtBytes>(dlsym(lib, "TXTRecordGetBytesPtr"));
+  auto txtFree = reinterpret_cast<TxtFree>(dlsym(lib, "TXTRecordDeallocate"));
+  CHECK(reg && dealloc && txtCreate && txtSet && txtLen && txtBytes && txtFree);
+  if (!(reg && dealloc && txtCreate && txtSet && txtLen && txtBytes && txtFree)) return;
+  // The TXT helpers, as UxPlay uses them: a key set twice keeps the last.
+  alignas(8) char rec[16];
+  txtCreate(rec, 0, nullptr);
+  CHECK(txtLen(rec) == 0);
+  CHECK(txtSet(rec, "sf", 3, "0x4") == 0);
+  CHECK(txtSet(rec, "pw", 5, "false") == 0);
+  CHECK(txtSet(rec, "SF", 3, "0x8") == 0);
+  CHECK(txtSet(rec, "flag", 0, nullptr) == 0);
+  CHECK(txtSet(rec, "a=b", 1, "x") != 0);
+  std::string bytes(static_cast<const char*>(txtBytes(rec)), txtLen(rec));
+  CHECK(bytes == std::string("\x08pw=false\x06SF=0x8\x04" "flag", 21));
+  std::vector<uint8_t> uxTxt(bytes.begin(), bytes.end());
+  // A caller's own buffer that fills up.
+  char small[8];
+  alignas(8) char rec2[16];
+  txtCreate(rec2, sizeof small, small);
+  CHECK(txtSet(rec2, "ab", 3, "123") == 0 && txtSet(rec2, "c", 3, "456") != 0);
+  // A value too big for it fails and keeps the old one.
+  CHECK(txtSet(rec2, "ab", 5, "12345") != 0);
+  CHECK(std::string(static_cast<const char*>(txtBytes(rec2)), txtLen(rec2)) == "\x06" "ab=123");
+  txtFree(rec2);
+
+  // No app to talk to: the error UxPlay reports as "No DNS-SD Server found".
+  ::unsetenv(MANATEE_DNSSD_ENV);
+  void* ref = nullptr;
+  CHECK(reg(&ref, 0, 0, "Manatee", "_airplay._tcp", nullptr, nullptr, htons(7000), 0, nullptr, nullptr, nullptr) ==
+        -65537);
+  CHECK(ref == nullptr);
+
+  // A process that registers and exits, forked now while this test has no
+  // other threads; it waits for the socket name on a pipe.
+  int toChild[2];
+  CHECK(::pipe(toChild) == 0);
+  pid_t pid = fork();
+  if (pid == 0) {
+    ::close(toChild[1]);
+    char name[128] = {};
+    ssize_t n = ::read(toChild[0], name, sizeof name - 1);
+    if (n > 0) {
+      ::setenv(MANATEE_DNSSD_ENV, name, 1);
+      void* r2 = nullptr;
+      reg(&r2, 0, 0, "Child", "_airplay._tcp", nullptr, nullptr, htons(7000), 0, nullptr, nullptr, nullptr);
+      ::usleep(200000);
+    }
+    _exit(0);
+  }
+  ::close(toChild[0]);
+  std::mutex mu;
+  std::vector<Message> sent;
+  media::MdnsAnnouncer::Options o;
+  o.hostLabel = "manatee-e2e";
+  o.interfaces = [&] { return std::vector<Iface>{wlan}; };
+  o.send = [&](const Responder::Packet& p) {
+    Message m;
+    if (!parse(p.data.data(), p.data.size(), m)) return;
+    std::lock_guard<std::mutex> lock(mu);
+    sent.push_back(std::move(m));
+  };
+  auto waitUntil = [](const std::function<bool()>& f, int ms) {
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!f() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return f();
+  };
+  auto sentHas = [&](uint16_t type, const std::string& name, bool goodbye) {
+    std::lock_guard<std::mutex> lock(mu);
+    for (const Message& m : sent)
+      for (const Record& r : m.answers)
+        if (r.type == type && sameName(r.name, name) && (r.ttl == 0) == goodbye) return true;
+    return false;
+  };
+  {
+    media::MdnsAnnouncer an(o);
+    std::string err;
+    CHECK(an.open(&err));
+    ::setenv(MANATEE_DNSSD_ENV, an.socketName().c_str(), 1);
+    void* raop = nullptr;
+    CHECK(reg(&raop, 0, 0, "AABBCCDDEEFF@Manatee", "_raop._tcp", nullptr, nullptr, htons(7000), uint16_t(uxTxt.size()),
+              uxTxt.data(), nullptr, nullptr) == 0);
+    CHECK(reg(&ref, 0, 0, "Manatee", "_airplay._tcp", "local.", nullptr, htons(7100), uint16_t(uxTxt.size()),
+              uxTxt.data(), nullptr, nullptr) == 0);
+    CHECK(ref && raop);
+    auto liveCount = [&] {
+      int n = 0;
+      for (auto& s : an.services()) n += s.live;
+      return n;
+    };
+    CHECK(waitUntil([&] { return liveCount() == 2; }, 3000));
+    CHECK(an.hostName() == "manatee-e2e.local");
+    CHECK(waitUntil([&] { return sentHas(kSrv, "Manatee._airplay._tcp.local", false); }, 1000));
+    CHECK(sentHas(kPtr, "_raop._tcp.local", false));
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      const Record* t = nullptr;
+      const Record* s = nullptr;
+      for (const Message& m : sent) {
+        if (!t) t = has(m.answers, kTxt, "Manatee._airplay._tcp.local");
+        if (!s) s = has(m.answers, kSrv, "Manatee._airplay._tcp.local");
+      }
+      CHECK(t && (txtItems(*t) == std::vector<std::string>{"pw=false", "SF=0x8", "flag"}));
+      CHECK(s && srvPort(*s) == 7100 && rdataName(*s) == "manatee-e2e.local");
+    }
+    // A phone asks; the answer comes through the announcer's thread.
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      sent.clear();
+    }
+    an.receive(encode(query("_raop._tcp.local", kPtr, true)), 3, phone, kPort);
+    CHECK(waitUntil([&] { return sentHas(kPtr, "_raop._tcp.local", false); }, 1000));
+    // Deallocate withdraws one; the other stays.
+    dealloc(ref);
+    ref = nullptr;
+    CHECK(waitUntil([&] { return an.services().size() == 1; }, 1000));
+    CHECK(waitUntil([&] { return sentHas(kPtr, "_airplay._tcp.local", true); }, 1000));
+    // UxPlay ended: everything goes.
+    an.withdrawAll();
+    CHECK(an.services().empty());
+    CHECK(waitUntil([&] { return sentHas(kPtr, "_raop._tcp.local", true); }, 1000));
+    dealloc(raop);
+    // A process that exits closes its connection: withdrawn too.
+    CHECK(::write(toChild[1], an.socketName().data(), an.socketName().size()) > 0);
+    CHECK(waitUntil([&] { return an.services().size() == 1; }, 2000));
+    int st = 0;
+    waitpid(pid, &st, 0);
+    pid = -1;
+    CHECK(waitUntil([&] { return an.services().empty(); }, 2000));
+    // At most eight connections at once: the ninth is closed.
+    std::vector<int> conns;
+    for (int k = 0; k < 9; ++k) {
+      int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      sockaddr_un a{};
+      a.sun_family = AF_UNIX;
+      std::memcpy(a.sun_path + 1, an.socketName().data(), an.socketName().size());
+      CHECK(::connect(s, reinterpret_cast<sockaddr*>(&a),
+                      socklen_t(offsetof(sockaddr_un, sun_path) + 1 + an.socketName().size())) == 0);
+      conns.push_back(s);
+    }
+    pollfd last{conns.back(), POLLIN, 0};
+    char b;
+    CHECK(::poll(&last, 1, 2000) == 1 && ::recv(conns.back(), &b, 1, 0) == 0);
+    pollfd first{conns.front(), POLLIN, 0};
+    CHECK(::poll(&first, 1, 100) == 0);  // still open
+    for (int s : conns) ::close(s);
+    ::unsetenv(MANATEE_DNSSD_ENV);
+  }
+  ::close(toChild[1]);
+  if (pid > 0) waitpid(pid, nullptr, 0);
+  txtFree(rec);
+  dlclose(lib);
+}
+
 int main() {
   testFocusFade();
   testServerAddresses();
@@ -5352,6 +5878,7 @@ int main() {
   testJellyfinRemoteMessages();
   testJellyfinRemoteSession();
   testAirplay();
+  testMdns();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

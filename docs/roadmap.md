@@ -50,8 +50,10 @@ These exist but have not been proven on real hardware or servers.
   "Play on" list, a film and a two-episode queue from it, pause, seek,
   tracks, volume, next and stop, and that the remote's position follows.
 - AirPlay screen mirroring on the Frame with an iPhone (steam-frame-deploy.md,
-  Checks that need a person in the headset). The aarch64 UxPlay and its
-  GStreamer plugins have not run on the headset; on this PC the real UxPlay
+  Checks that need a person in the headset). The bundled UxPlay starts on
+  the headset, passes its GStreamer plugin checks and is announced by the
+  app's own mDNS responder (`avahi-browse` there lists it), but its
+  pipeline has not played a stream there; on this PC the real UxPlay
   registers on the network and a stand-in phone plays through the relay
   with 40 to 60 ms added, but no phone has mirrored yet. AirPlay stays off
   by default until then.

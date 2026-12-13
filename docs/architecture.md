@@ -14,8 +14,9 @@ src/
                         downloads, offline library, progress sync, media
                         addresses, yt-dlp, YouTube's InnerTube API, the
                         Lounge cast target, the Jellyfin remote-control
-                        session, the AirPlay receiver (UxPlay, its relay)
-                        (no GL, no UI)
+                        session, the AirPlay receiver (UxPlay, its relay,
+                        the mDNS responder that announces it, the libdns_sd
+                        stand-in) (no GL, no UI)
   net/                  HTTP and websockets over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses (also on a pseudo-terminal)
@@ -53,7 +54,8 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         Lounge messages, state machine and session, the
                         Jellyfin remote-control messages, queue and session,
                         AirPlay (UxPlay's lines, the session, the relay, the
-                        receiver)
+                        receiver), mDNS messages and the responder, and
+                        libdns_sd with the announcer
 tests/innertube/        trimmed InnerTube answers the parsers are tested on
 tests/lounge/           bind chunks in the shapes YouTube sends
 tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
@@ -1494,6 +1496,72 @@ iPhone ──AirPlay──▶ UxPlay ──RTP H.264 (-vrtp)──▶ relay ─�
   again when shown. Every line goes to `airplay.log` (see Logs).
   `--offline` never makes one, and the background download service has no
   app, so it never runs UxPlay.
+
+### Announcing
+
+A phone finds receivers by multicast DNS (Bonjour). UxPlay registers two
+services through Apple's dns_sd API: `_raop._tcp` ("<MAC>@Manatee") and
+`_airplay._tcp` ("Manatee"). Avahi's `libdns_sd` needs an avahi-daemon
+that publishes, and SteamOS turns publishing off in
+`/etc/avahi/avahi-daemon.conf` (`disable-publishing=yes`,
+`disable-user-service-publishing=yes`, `publish-addresses=no`), which an
+app from Steam cannot change; UxPlay then logs `No DNS-SD Server found`.
+So the headset build carries its own:
+
+- `media/dnssd_shim.c`, built as `libdns_sd.so.1`, goes in the bundle's
+  `lib/` in place of Avahi's. It has the seven calls UxPlay 1.73.7 uses
+  (DNSServiceRegister, DNSServiceRefDeallocate and TXTRecordCreate,
+  SetValue, GetLength, GetBytesPtr and Deallocate; checked against
+  UxPlay's `lib/dnssd.c` and the binary's imports). DNSServiceRegister
+  connects to a unix socket in the abstract namespace named by
+  `MANATEE_DNSSD_SOCKET`, sends the name, type, port and TXT record
+  (`media/dnssd_shim.h` has the format) and returns success once the app
+  answers. Closing the connection withdraws the service, so
+  DNSServiceRefDeallocate does that, and so does UxPlay exiting or
+  crashing. With no app to talk to it returns kDNSServiceErr_Unknown, as
+  Avahi's does with no daemon.
+- `MdnsAnnouncer` (`media/mdns.*`) listens on that socket. It takes
+  connections from programs of the same user only (`SO_PEERCRED`), at
+  most eight, and closes one that has not registered within 5 s. The receiver
+  starts it before the first UxPlay, gives UxPlay the variable, and
+  withdraws everything when UxPlay ends. While a service is registered it
+  holds UDP 224.0.0.251:5353 with `SO_REUSEADDR`, beside avahi-daemon
+  (each socket gets a copy of every multicast packet), and joins the group
+  on each interface that is up and multicast-capable (`wlan0`, `wlanap`
+  for the headset's hotspot, `usb0`; not the loopback or container
+  bridges), looking again every 5 s.
+- `mdns::Responder` is the protocol (RFC 6762 and 6763), with no sockets,
+  clock or threads, so the tests drive it on a made-up clock. It has a
+  host name, `manatee-XXXX.local` (four hex digits from
+  `/etc/machine-id`). A new service is probed for three times 250 ms
+  apart (without the QU bit: a unicast answer to port 5353 could reach
+  avahi-daemon's socket instead), once there is an interface to probe on,
+  then announced twice a second apart: the PTR for the type and
+  for `_services._dns-sd._udp`, the SRV and TXT, and an A record for the
+  interface it goes out on, with an NSEC that says there is no IPv6
+  address. It answers questions for those names on the interface they
+  came in on: after 20 to 120 ms for shared records, at once for unique
+  ones, by unicast when the question asks for that, and with the asker's
+  ID and a TTL of 10 for a plain DNS query from another port. It leaves
+  out answers the asker already holds and sends a record to the group at
+  most once a second. A probe for a name it holds gets an answer at once.
+  When another device answers with other data for one of its names, it
+  renames ("Manatee (2)" for a service, `manatee-XXXX-2` for the host)
+  and probes again; when two devices probe for one name at once, the
+  lower records wait a second. Withdrawn services get goodbyes (TTL 0),
+  sent twice 250 ms apart since Wi-Fi drops a multicast packet now and
+  then; the host's address goes with the last service. A new host name
+  after a conflict withdraws the SRV records naming the old one, and the
+  services answer again once the new name is probed. Packets from outside
+  an interface's subnet are dropped (RFC 6762, 11), and our own probes and
+  answers coming back, on any of our interfaces, are no conflict;
+  questions from this host (`avahi-browse` on the headset) get answers.
+  A renamed service is cut on a character boundary to fit the 63-byte
+  label. IPv4 only.
+
+On a desktop, UxPlay comes from the system and uses its Avahi, which
+publishes as usual. The variable is set but nothing connects, so the
+announcer never opens a socket on the network.
 
 ### The relay
 

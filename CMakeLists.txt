@@ -78,6 +78,7 @@ add_library(manatee_media STATIC
   src/media/media_url.cpp
   src/media/jellyfin_remote.cpp
   src/media/airplay.cpp
+  src/media/mdns.cpp
   src/media/background.cpp
 )
 if(MANATEE_YOUTUBE)
@@ -179,6 +180,11 @@ target_link_libraries(manatee_core PUBLIC
   manatee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
   ${CMAKE_DL_LIBS})
 
+# libdns_sd.so.1 for the headset bundle: UxPlay registers its services
+# through it, and the app announces them (media/dnssd_shim.h, media/mdns.h).
+add_library(manatee_dns_sd SHARED src/media/dnssd_shim.c)
+set_target_properties(manatee_dns_sd PROPERTIES OUTPUT_NAME dns_sd SOVERSION 1 C_VISIBILITY_PRESET hidden)
+
 set(MANATEE_SOURCES src/main.cpp src/platform/egl_context.cpp)
 set(MANATEE_LIBS manatee_core)
 
@@ -235,5 +241,8 @@ if(MANATEE_TESTS)
   target_link_libraries(manatee_tests PRIVATE manatee_core)
   # Trimmed InnerTube answers the YouTube parsers are tested on.
   target_compile_definitions(manatee_tests PRIVATE MANATEE_TEST_DATA="${CMAKE_SOURCE_DIR}/tests")
+  # The test loads the libdns_sd stand-in with dlopen.
+  target_compile_definitions(manatee_tests PRIVATE MANATEE_DNSSD_SHIM="$<TARGET_FILE:manatee_dns_sd>")
+  add_dependencies(manatee_tests manatee_dns_sd)
   add_test(NAME manatee_tests COMMAND manatee_tests)
 endif()

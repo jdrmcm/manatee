@@ -17,6 +17,8 @@
 
 #include "core/log.h"
 #include "core/process.h"
+#include "media/dnssd_shim.h"
+#include "media/mdns.h"
 
 namespace fs = std::filesystem;
 
@@ -618,6 +620,10 @@ void AirplayReceiver::emit(const airplay::Event& e) {
 void AirplayReceiver::run() {
   ChildProcess child;
   SideLog log;
+  // Announces what the bundled UxPlay registers through its libdns_sd
+  // (mdns.h); a UxPlay that uses the system's Avahi never connects.
+  std::unique_ptr<MdnsAnnouncer> mdns;
+  std::vector<std::string> env = opts_.env;
   int backoffS = 1;
   int64_t retryAt = 0, startedAt = 0;
   std::string lastFailure;
@@ -634,6 +640,7 @@ void AirplayReceiver::run() {
     e.kind = airplay::Kind::Exited;
     e.code = code;
     emit(e);
+    if (mdns) mdns->withdrawAll();
     if (log.isOpen()) log.line(byUs ? "-- stopped by Manatee" : "-- exited with status " + std::to_string(code));
   };
 
@@ -678,10 +685,20 @@ void AirplayReceiver::run() {
         LOGI("airplay: ports %d and %d from UxPlay, %d and %d to the player", p.videoIn, p.audioIn, p.videoOut,
              p.audioOut);
       }
+      if (!mdns) {
+        mdns = std::make_unique<MdnsAnnouncer>();
+        std::string err;
+        if (mdns->open(&err)) {
+          env.push_back(std::string(MANATEE_DNSSD_ENV) + "=" + mdns->socketName());
+        } else {
+          LOGW("airplay: %s", err.c_str());
+          mdns.reset();
+        }
+      }
       if (!log.isOpen() && !opts_.logDir.empty()) log.open(opts_.logDir, "airplay");
       std::string err;
       lastFailure.clear();
-      if (child.start(airplay::uxplayArgs(opts_.program, opts_.name, relay_.ports()), opts_.env, &err)) {
+      if (child.start(airplay::uxplayArgs(opts_.program, opts_.name, relay_.ports()), env, &err)) {
         startedAt = nowMs();
         LOGI("airplay: UxPlay started (%s), pid %d", opts_.program.c_str(), child.pid());
         if (log.isOpen()) log.line("-- started " + opts_.program);

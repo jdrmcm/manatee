@@ -38,7 +38,9 @@ archive https://github.com/FDH2/UxPlay/archive/refs/tags/v1.73.7.tar.gz
 (SHA-256 65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f),
 which is its complete source. Manatee starts it as a separate program and
 contains none of its code. The GStreamer libraries and plugins it uses come
-from Debian 13 under the GNU Lesser General Public License.
+from Debian 13 under the GNU Lesser General Public License. UxPlay finds
+Bonjour through lib/libdns_sd.so.1, which is part of Manatee (MIT, built
+from src/media/dnssd_shim.c) and not Avahi's library of that name.
 
 The headset build with its libraries (tools/build-aarch64.sh with
 BUNDLE=1) also carries:

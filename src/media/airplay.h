@@ -216,7 +216,9 @@ class AirplayRelay {
 // 2, 4 ... up to 60 s), stops it when turned off, after the app has been
 // hidden for a while (five minutes, like the cast sessions), and with the
 // app. Its output goes to airplay.log beside the app's log; each line is
-// also read for events. One thread; the calls are safe from any thread.
+// also read for events. It also runs the MdnsAnnouncer (mdns.h) that
+// announces AirPlay for a bundled UxPlay, and withdraws the announcements
+// when UxPlay ends. One thread; the calls are safe from any thread.
 class AirplayReceiver {
  public:
   struct Options {

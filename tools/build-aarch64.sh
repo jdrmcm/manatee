@@ -9,6 +9,11 @@
 #                             graphics driver (with BUNDLE=1), libavcodec
 #                             rebuilt with patches/ffmpeg (V4L2 decoding)
 #                             and libmanatee_q10c (10-bit decoding)
+#   dist-aarch64/lib/libdns_sd.so.1  the app's own stand-in for Avahi's
+#                             libdns_sd (src/media/dnssd_shim.c): UxPlay
+#                             registers AirPlay through it and the app
+#                             announces it, as SteamOS's avahi-daemon
+#                             does not publish
 #   dist-aarch64/manatee.sh   runs it with those libraries
 #   dist-aarch64/libexec/uxplay  UxPlay, the AirPlay receiver (GPL-3, run
 #                             as a separate program), built from its
@@ -63,6 +68,9 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="
   aarch64-linux-gnu-strip -o dist-aarch64/libexec/uxplay "$ux/build/uxplay"
   cp -p "$ux/LICENSE" dist-aarch64/share/manatee/licenses/LICENSE-UXPLAY
   cp -p "$ux/lib/llhttp/LICENSE-MIT" dist-aarch64/share/manatee/licenses/LICENSE-UXPLAY-LLHTTP
+  # The libdns_sd for UxPlay: ours, in place of the one from Avahi. With
+  # BUNDLE=1 the walk below then skips it, so no libavahi-* comes along.
+  aarch64-linux-gnu-strip --strip-unneeded -o dist-aarch64/lib/libdns_sd.so.1 build-aarch64/libdns_sd.so.1
   cat > dist-aarch64/manatee.sh <<"SH"
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
