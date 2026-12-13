@@ -22,7 +22,7 @@ BUNDLE=1 YOUTUBE=0 tools/build-aarch64.sh   # the Steam build
 | `dist-aarch64/lib/` | with `BUNDLE=1`: 214 libraries (mpv, FFmpeg, curl, SQLite, GStreamer for UxPlay, ...), 198 MB |
 | `dist-aarch64/lib/gstreamer-1.0/` | with `BUNDLE=1`: the 11 GStreamer plugins UxPlay uses, 2.6 MB |
 | `dist-aarch64/libexec/uxplay` | UxPlay 1.73.7, the AirPlay receiver (GPL-3, a separate program), 460 KB |
-| `dist-aarch64/share/manatee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
+| `dist-aarch64/share/manatee/licenses/` | `LICENSE`, `NOTICE`, the Apache licence for `video/q10c/`, OpenVR's BSD licence, UxPlay's GPL-3 and llhttp's MIT licence; with `BUNDLE=1` also FFmpeg's GPL and licence notes, and `debian/`: `packages.txt` (each Debian package in `lib/` with its version and source package) and each package's copyright file |
 | `dist-aarch64/manatee.sh` | runs the program with `lib/` on `LD_LIBRARY_PATH` |
 
 With `BUNDLE=1` the script also downloads the FFmpeg release that matches
@@ -159,6 +159,9 @@ Debian libraries load fine next to SteamOS glibc 2.43.
 
    The log goes to `~/.local/state/manatee/manatee.log` in every case,
    from the Steam bar too (the last five runs are kept).
+
+   Overlay mode starts the same way with `--overlay` in place of `--xr`
+   ([overlay.md](overlay.md)).
 
 4. Quit with a script `quit` or the system menu; the log ends with the
    session going through STOPPING, IDLE and EXITING.

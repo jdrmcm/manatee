@@ -37,6 +37,11 @@ std::vector<OverlayCard> overlayCards(const std::vector<OverlayShape>& input, Ve
       continue;
     }
     if (s.kind == OverlayShape::Kind::Arc) {
+      // The bend of a corner bracket lies inside the card of its arms.
+      if (auto it = s.group >= 0 ? groups.find(s.group) : groups.end(); it != groups.end()) {
+        out[it->second].shapes.push_back(&s);
+        continue;
+      }
       // Only the part of the circle the arc covers (it lies about local +X),
       // not the whole circle round the screen's corner: a card that size
       // would sit over a quarter of the picture.

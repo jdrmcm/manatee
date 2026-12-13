@@ -156,7 +156,11 @@ The view menu (the quick bar) under the screen has two captioned groups
 of four tiles, two by two. View: the environment (its picture and name,
 opens the picker), passthrough, brightness with its own minus and plus,
 night. Screen: shape (flat or curved), placement (Follow, Lock, Pinned
-in turn), plane mode and Reset screen.
+in turn), plane mode and Reset screen. In overlay mode the first row
+holds Void (with its own minus and plus, like brightness) and Close in
+place of environment and passthrough, and the hand dock shows on every
+page and with the controls, so the laser alone reaches everything. There
+the dock holds Back and Menu.
 
 Reset screen sits last, in the corner furthest from where focus lands.
 It brings the screen back to the default size and distance (2.8 m wide
@@ -169,9 +173,16 @@ changing the placement mode ends the offer.
 The environment picker is a grid of pictures, three to a row, with the
 name under each and an accent check and ring on the current one.
 
-## Turn handles
+## Handles
+
+The screen's handles follow SteamVR's own panels: a thin grey pill
+centred under the screen (the grab bar: press and drag to move the
+screen) and a thin rounded bracket just outside each corner (drag to
+resize). At rest they are grey (#B4B8C0) at 60%; under the ray one turns
+solid white and grows a little. They fade in while a pointer is on the
+screen and out after it rests. The same handles show in both modes.
 
 The turn handle beyond each screen corner is a thin arc that shows only
 while the ray is on that corner's bracket or on the arc itself, and
-thickens and takes the accent when the ray is on it. Each 15 degree step
+grows and turns white when the ray is on it. Each 15 degree step
 plays a faint tick on the controller.

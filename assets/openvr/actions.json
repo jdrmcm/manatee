@@ -1,0 +1,52 @@
+{
+  "default_bindings": [
+    {
+      "controller_type": "frame_controller",
+      "binding_url": "bindings_frame_controller.json"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/player/in/accept",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/player/in/back",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/player/in/menu",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/player/in/stick_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/player/in/grab",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/player/in/navigate",
+      "type": "vector2"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/player",
+      "usage": "single"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/player": "Player",
+      "/actions/player/in/accept": "Accept",
+      "/actions/player/in/back": "Back",
+      "/actions/player/in/menu": "Controls",
+      "/actions/player/in/stick_click": "Play or pause, hold to recenter",
+      "/actions/player/in/navigate": "Navigate",
+      "/actions/player/in/grab": "Grab the screen"
+    }
+  ]
+}

@@ -22,5 +22,6 @@ bool quitSignalled();
 
 int runDesktop(const FrontendOptions& opts);  // window, or offscreen when headless
 int runXr(const FrontendOptions& opts);
+int runOverlay(const FrontendOptions& opts);  // SteamVR overlay app (OpenVR)
 
 }  // namespace mt

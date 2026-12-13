@@ -27,6 +27,15 @@ void PanelHost::addLayers(std::vector<Layer>& out) const {
     l.pose = h->pl.pose;
     l.width = h->pl.width;
     l.height = h->pl.height;
+    l.interactive = h->interactive && h->panel->root.visible;
+    if (ui::Node* box = h->hitBox ? h->hitBox() : nullptr; box && h->panel->width > 0 && h->panel->height > 0) {
+      l.hitX = box->frame.x / float(h->panel->width);
+      l.hitY = box->frame.y / float(h->panel->height);
+      l.hitW = box->frame.w / float(h->panel->width);
+      l.hitH = box->frame.h / float(h->panel->height);
+    } else if (h->hitBox) {
+      l.interactive = false;
+    }
     out.push_back(l);
   }
 }

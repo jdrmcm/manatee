@@ -27,6 +27,7 @@ does.
 ./build/manatee              # library
 ./build/manatee movie.mkv    # play a file
 ./build/manatee --xr         # in VR
+./build/manatee --overlay    # as a SteamVR overlay over other VR apps
 ./build/manatee --help
 ```
 

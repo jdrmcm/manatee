@@ -37,6 +37,8 @@ src/
     egl_context.*       windowless EGL context (headless, OpenXR)
     desktop/            SDL3 window and the offscreen headless mode
     xr/                 OpenXR session, actions, layers; graphics binding
+    overlay/            SteamVR overlay app (OpenVR): an overlay per layer,
+                        laser mouse, IVRInput, the void (see overlay.md)
 tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists,
                         store migration, volumes, download queue, sync rule,
                         Seerr mapping, request states, merged search,
@@ -60,6 +62,7 @@ tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
 assets/fonts/           Noto Sans and a Noto Sans CJK JP subset (OFL)
 assets/environments/    the bundled panoramas (Poly Haven, CC0)
 patches/ffmpeg/         V4L2 decoder fixes built into the aarch64 libavcodec
+third_party/openvr/     the OpenVR SDK header (BSD-3), for the overlay mode
 NOTICE                  the Apache-2.0 method adapted in video/q10c/
 ```
 
@@ -89,6 +92,10 @@ Every loop iteration, in both front ends:
      small quad layers (see Overlay in XR).
    - Desktop: `SceneRenderer` draws the same layers as meshes from a virtual
      head, then the overlay, then encodes to sRGB for the window.
+   - SteamVR overlay (`--overlay`): each layer becomes an OpenVR overlay,
+     curved ones through overlay curvature, and each handle becomes a
+     small overlay of its own; there is no projection layer, so no
+     environment, and SteamVR draws the laser ([overlay.md](overlay.md)).
 5. `App::presented` tells mpv a frame reached the display.
 
 The desktop loop sleeps on events when nothing moves. mpv wakes it when a
@@ -445,16 +452,28 @@ the turn zone is a band beyond it, out to 2.1 zone sizes. A zone size is
 7% of the screen's distance, 6 to 60 cm, and at most 30% of the screen's
 shorter side.
 
-A bracket just outside each corner marks the resize handle, and a thin
-arc round the corner, in the middle of its band, the turn handle
-(`OverlayShape::Kind::Arc`). The brackets fade in (0.2 s, eased) while a
-pointer moves on the screen or drags it, and out after it rests; an arc
-shows only while the ray is on its corner's bracket or on the arc. The handle under the ray eases to
-the accent colour; a bracket grows from its outer corner, so it does not
-shift. A handle keeps its hot state until the ray leaves a zone a quarter
+A bracket just outside each corner marks the resize handle: two arms
+and a quarter circle round the corner (`OverlayShape::Kind::Arc`), in
+the look of SteamVR's own panels. A thin arc round the corner, in the
+middle of its band, is the turn handle. The brackets fade in (0.2 s,
+eased) while a pointer moves on the screen or drags it, and out after it
+rests; an arc shows only while the ray is on its corner's bracket or on
+the arc. At rest they are grey and partly clear; the handle under the
+ray eases to solid white and grows a little (40% thicker, 15% longer),
+from its bend, so the bend does not shift. A handle keeps its hot state until the ray leaves a zone a quarter
 larger (no flicker for a shaking hand on the edge). A resize hits the
 surface as it was at the press, so a curved screen's radius (which can
 follow its width) does not feed back into the resize.
+
+### Grab bar
+
+A pill centred under the screen (`App::grabBar`), as SteamVR's panels
+have: a fifth of the screen's width (at least 6% of its distance), in
+the same grey as the brackets, white and a little larger under the ray.
+It shows with the brackets. A press on it (select or squeeze) starts the
+same move as squeezing the screen. It takes the ray in a band round it
+(1.2% of the distance), and what hangs under the screen starts 34 px
+lower to leave it room.
 
 Dragging a ring turns the screen in its own plane as the ray goes round
 the screen's center (`ScreenManipulator::updateRotate`), snapped to 15

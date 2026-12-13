@@ -385,6 +385,39 @@ void PlayerUI::buildQuickBar() {
   env_ = tile(view, Icon::Landscape, "Environment", [this] { if (act_.openEnvironments) act_.openEnvironments(); });
   env_->chevron = true;
   passthrough_ = tile(view, Icon::Window, "Passthrough", [this] { if (act_.togglePassthrough) act_.togglePassthrough(); });
+  // Overlay mode: the void, black behind the screen, in steps, in place of
+  // the environment and passthrough. Built like the brightness tile.
+  voidTile_ = view->add<Box>();
+  voidTile_->tile = true;
+  voidTile_->radius = th.radiusCard;
+  voidTile_->axis = Axis::Row;
+  voidTile_->align = Align::Center;
+  voidTile_->width = kTileW;
+  voidTile_->height = Tile::kHeight;
+  voidTile_->padding = Insets{12, 0, 10, 0};
+  voidTile_->gap = th.space2;
+  voidTile_->visible = false;
+  voidTile_->add<IconWell>(Icon::Landscape);
+  Node* voidWords = voidTile_->add<Node>();
+  voidWords->axis = Axis::Column;
+  voidWords->padding = Insets{4, 0, 0, 0};
+  voidWords->grow = 1;
+  voidWords->add<Label>("Void", th.textBody, FontWeight::SemiBold);
+  voidValue_ = voidWords->add<Label>("Off", th.textSmall, FontWeight::Medium);
+  voidValue_->color = th.textDim;
+  voidLess_ = voidTile_->add<Button>(Icon::Minus);
+  voidLess_->width = voidLess_->height = 48;
+  voidLess_->iconSize = 22;
+  voidLess_->onActivate = [this] { if (act_.voidLevel) act_.voidLevel(-1); };
+  voidMore_ = voidTile_->add<Button>(Icon::Plus);
+  voidMore_->width = voidMore_->height = 48;
+  voidMore_->iconSize = 22;
+  voidMore_->onActivate = [this] { if (act_.voidLevel) act_.voidLevel(1); };
+  // Overlay mode has no system menu of its own to quit from: a tile
+  // beside the void closes Manatee.
+  close_ = tile(view, Icon::Close, "Close", [this] { if (act_.quit) act_.quit(); });
+  close_->setValue("Quit Manatee");
+  close_->visible = false;
   Node* view2 = row();
   // Brightness: a tile that holds its own minus and plus.
   auto* light = view2->add<Box>();
@@ -546,6 +579,16 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   char pct[16];
   std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.brightness * 100)));
   level_->setText(pct);
+  if (voidTile_->visible != v.voidAvailable) {
+    voidTile_->setVisible(v.voidAvailable);
+    close_->setVisible(v.voidAvailable);
+    env_->setVisible(!v.voidAvailable);
+    passthrough_->setVisible(!v.voidAvailable);
+  }
+  if (v.voidAvailable) {
+    std::snprintf(pct, sizeof pct, "%d%%", int(std::lround(v.voidLevel * 100)));
+    voidValue_->setText(v.voidLevel <= 0.001f ? "Off" : pct);
+  }
   night_->setOn(v.night);
   night_->setValue(v.night ? "On" : "Off");
   plane_->setOn(v.plane);

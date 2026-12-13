@@ -122,6 +122,10 @@ class App : public browse::BrowserHost {
   void resetOrUndoScreen() { resetUndoable() ? undoResetScreen() : resetScreen(); }
   // Scripts: the screen's center (anchor space, meters) and roll (degrees).
   void placeScreen(Vec3 center, float rollDeg);
+  // The front end moved the screen itself (SteamVR's own overlay moving):
+  // its center is now at `center`, in the runtime's space. The screen
+  // takes it as its place and faces the viewer from there.
+  void screenMovedTo(Vec3 center);
   bool resetUndoable() const { return resetUndo_.until > time_; }
   // Scripts: a SCREEN line with the screen's place and size.
   void printScreen();
@@ -161,6 +165,9 @@ class App : public browse::BrowserHost {
   // Opens the environment picker over the quick bar.
   void openEnvironmentPicker();
   void stepBrightness(int steps);
+  // Overlay mode: the void behind the screen, 0 to 1 in quarter steps.
+  // Starts off each run and is not saved.
+  void stepVoid(int steps);
   void setNight(bool on);
   // Controller rays point 30 degrees higher while on (ray.tilt).
   void setRayTilt(bool on) override;
@@ -283,7 +290,7 @@ class App : public browse::BrowserHost {
   enum class Mode { Browse, Starting, Play };
   struct PointerCtx {
     ui::PointerRouter router;
-    enum class Target { None, Panel, Screen, Corner, Browser } target = Target::None;
+    enum class Target { None, Panel, Screen, Corner, Browser, Bar } target = Target::None;
     HostedPanel* panel = nullptr;
     ScreenGeometry::Handle handle;  // the corner handle under the ray last frame
     bool selectWas = false, grabWas = false;
@@ -444,6 +451,8 @@ class App : public browse::BrowserHost {
   std::string envUserDir_, envThumbDir_;
   uint64_t envVersion_ = 1;  // goes up when the list or a thumbnail changes
   float brightness_ = 1.0f;
+  bool voidAvailable_ = false;
+  float voidLevel_ = 0;
   bool night_ = false;
   bool passthroughAvailable_ = false;
   ui::Smoothed passthrough_{0, 0.16f};
@@ -582,6 +591,18 @@ class App : public browse::BrowserHost {
   FocusFade focusFade_;
   ui::Smoothed cornerHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
   ui::Smoothed ringHot_[4] = {{0, 0.08f}, {0, 0.08f}, {0, 0.08f}, {0, 0.08f}};
+  // The grab bar under the screen: under a ray this frame, its hot state,
+  // and whether the move going on started from it.
+  bool barHovered_ = false, barMoving_ = false;
+  ui::Smoothed barHot_{0, 0.08f};
+  struct GrabBar {
+    float y = 0;           // its centre, screen-local
+    float halfLength = 0;  // meters
+    float thick = 0;
+    float reach = 0;       // hit margin round it
+  };
+  GrabBar grabBar() const;
+  bool onGrabBar(Vec2 local) const;
   bool controlsShown_ = false;
   double lastActivity_ = 0;
   ScreenGeometry::Handle hover_;  // the handle under any ray this frame

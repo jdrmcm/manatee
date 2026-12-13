@@ -32,6 +32,7 @@ void usage() {
       "\n"
       "  --desktop          window with a virtual head (default)\n"
       "  --xr               OpenXR\n"
+      "  --overlay          SteamVR overlay over other VR apps (OpenVR)\n"
       "  --headless         offscreen rendering, no window (for scripts)\n"
       "  --script TEXT      scripted input, commands separated by ';'\n"
       "  --script-file PATH scripted input from a file\n"
@@ -75,7 +76,7 @@ bool quitSignalled() { return g_quitSignal; }
 
 int main(int argc, char** argv) {
   mt::FrontendOptions o;
-  enum { Desktop, Xr } mode = Desktop;
+  enum { Desktop, Xr, Overlay } mode = Desktop;
   bool service = false, migrateOnly = false;
   o.headless = envFlag("MANATEE_HEADLESS");
   o.app.video.mute = envFlag("MANATEE_MUTE");
@@ -100,6 +101,8 @@ int main(int argc, char** argv) {
       mode = Desktop;
     } else if (a == "--xr") {
       mode = Xr;
+    } else if (a == "--overlay") {
+      mode = Overlay;
     } else if (a == "--headless") {
       o.headless = true;
     } else if (a == "--script") {
@@ -220,6 +223,12 @@ int main(int argc, char** argv) {
     rc = mt::runXr(o);
 #else
     std::fprintf(stderr, "built without OpenXR\n");
+#endif
+  } else if (mode == Overlay) {
+#if MANATEE_HAS_OVERLAY
+    rc = mt::runOverlay(o);
+#else
+    std::fprintf(stderr, "built without the overlay front end\n");
 #endif
   } else {
 #if MANATEE_HAS_DESKTOP

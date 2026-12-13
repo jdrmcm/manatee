@@ -22,6 +22,13 @@ for libavcodec instead of storage images for a renderer; no Dolby Vision;
 imports are kept per V4L2 buffer; a check of the first converted pictures.
 The two files carry a header naming the source.
 
+third_party/openvr/openvr.h is the header of Valve's OpenVR SDK 2.15.6
+(https://github.com/ValveSoftware/openvr), Copyright (c) 2015, Valve
+Corporation, under the BSD 3-Clause License (third_party/openvr/LICENSE;
+share/manatee/licenses/LICENSE-OPENVR in the headset build).
+The overlay mode uses it to talk to SteamVR; the OpenVR library itself is
+not bundled but loaded from SteamVR at run time.
+
 The headset build (tools/build-aarch64.sh) puts UxPlay 1.73.7
 (https://github.com/FDH2/UxPlay), an AirPlay receiver, in libexec/uxplay.
 UxPlay is under the GNU General Public License version 3

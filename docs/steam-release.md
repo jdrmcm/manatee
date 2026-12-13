@@ -48,6 +48,21 @@ arguments `--xr`, operating system Linux, and under Installation, Linux
 Runtime, the Sniper (3.0) arm64 runtime. Without `--xr` Manatee looks for
 a desktop window and does not start in the headset.
 
+The release has two launch options, both running `manatee.sh`:
+
+- **Standalone VR**: arguments `--xr`, the default launch option.
+  Manatee is the scene app: all controller buttons, environments and
+  passthrough, its own frame timing; nothing else runs beside it.
+- **Overlay**: launch type "Launch SteamVR Overlay", arguments
+  `--overlay` ([overlay.md](overlay.md)). Manatee floats over a game,
+  SteamVR's room view or flat panels; it is laser only (controller
+  buttons do not reach an overlay app on the Frame), has no environments
+  or passthrough switch (the void darkens what is behind), and shares
+  the compositor's frame rate with the scene app.
+
+Add the overlay option once overlay mode has passed the checks in the
+headset.
+
 Not yet known, to check with a devkit upload before the first Steam
 build:
 

@@ -28,7 +28,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="
   set -e
   cmake -S . -B build-aarch64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=/opt/aarch64-toolchain.cmake \
-    -DMANATEE_DESKTOP=OFF -DMANATEE_TESTS=OFF -DMANATEE_Q10C=ON \
+    -DMANATEE_DESKTOP=OFF -DMANATEE_TESTS=OFF -DMANATEE_Q10C=ON -DMANATEE_OVERLAY=ON \
     -DMANATEE_YOUTUBE=$([ "$YOUTUBE" = 0 ] && echo OFF || echo ON) >/dev/null
   ninja -C build-aarch64
   rm -rf dist-aarch64 && mkdir -p dist-aarch64/bin dist-aarch64/share/manatee dist-aarch64/lib
@@ -40,6 +40,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e BUNDLE="${BUNDLE:-0}" -e YOUTUBE="
   cp -rp assets/. dist-aarch64/share/manatee/
   mkdir -p dist-aarch64/share/manatee/licenses
   cp -p LICENSE NOTICE src/video/q10c/LICENSE-APACHE dist-aarch64/share/manatee/licenses/
+  cp -p third_party/openvr/LICENSE dist-aarch64/share/manatee/licenses/LICENSE-OPENVR
   # UxPlay from its release, unchanged (NOTICE says where its source is).
   uxv=1.73.7
   uxsum=65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f

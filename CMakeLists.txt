@@ -16,6 +16,9 @@ endif()
 
 option(MANATEE_DESKTOP "Build the desktop front end (SDL3 window)" ON)
 option(MANATEE_XR "Build the OpenXR front end" ON)
+# The SteamVR overlay front end (--overlay). Needs only the vendored OpenVR
+# header: libopenvr_api.so is loaded at run time from SteamVR's own copy.
+option(MANATEE_OVERLAY "Build the SteamVR overlay front end (OpenVR)" ON)
 option(MANATEE_TESTS "Build unit tests" ON)
 # OFF leaves out everything that talks to YouTube or runs yt-dlp: the
 # YouTube tab and its pages, comments, sign-in, the Lounge cast target,
@@ -194,11 +197,19 @@ if(MANATEE_XR)
   list(APPEND MANATEE_LIBS PkgConfig::OPENXR)
 endif()
 
+if(MANATEE_OVERLAY)
+  list(APPEND MANATEE_SOURCES src/platform/overlay/overlay_frontend.cpp)
+endif()
+
 add_executable(manatee ${MANATEE_SOURCES})
 target_link_libraries(manatee PRIVATE ${MANATEE_LIBS})
 target_compile_definitions(manatee PRIVATE
   MANATEE_HAS_DESKTOP=$<BOOL:${MANATEE_DESKTOP}>
-  MANATEE_HAS_XR=$<BOOL:${MANATEE_XR}>)
+  MANATEE_HAS_XR=$<BOOL:${MANATEE_XR}>
+  MANATEE_HAS_OVERLAY=$<BOOL:${MANATEE_OVERLAY}>)
+if(MANATEE_OVERLAY)
+  target_include_directories(manatee SYSTEM PRIVATE third_party/openvr)
+endif()
 
 install(TARGETS manatee RUNTIME DESTINATION bin)
 install(DIRECTORY assets/ DESTINATION share/manatee)

@@ -47,6 +47,12 @@ constexpr float kPxPerDegree = 26.0f;
 // The controls' bottom edge goes no further below the screen's middle
 // than this, seen from the eyes.
 constexpr float kControlsLowestDeg = 22.0f;
+// Handles at rest: grey and partly clear, as on SteamVR's own panels.
+const Color kHandleRest = Color::hex(0xB4B8C0FF);
+constexpr float kHandleRestAlpha = 0.6f;
+// Overlay shape groups: corner brackets are 0..3.
+constexpr int kRingGroup = 10;      // turn arcs, 10..13
+constexpr int kGrabBarGroup = 100;  // the grab bar
 constexpr double kControlsTimeout = 4.0;  // seconds without input before hiding
 constexpr double kCursorIdle = 1.6;       // cursor and handles fade after this
 constexpr float kClickSlopDeg = 1.5f;     // a press that turns further than this is a drag, not a click
@@ -193,6 +199,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   brightness_ = clampf(config_.getFloat("view.brightness", 1.0f), 0.3f, 1.0f);
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
+  voidAvailable_ = surfaces_->supportsVoid();
   if (!tintPass_.init()) return false;
   if (!backdropPass_.init()) return false;
   mainQueue_.setWake(wake);
@@ -254,6 +261,11 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   a.openEnvironments = [this] { mainQueue_.post([this] { openEnvironmentPicker(); }); };
   a.selectEnvironment = [this](const std::string& id) { setEnvironment(id); };
   a.brightness = [this](int d) { stepBrightness(d); };
+  a.voidLevel = [this](int d) { stepVoid(d); };
+  a.quit = [this] {
+    LOGI("quit from the quick bar");
+    requestQuit();
+  };
   a.toggleNight = [this] { setNight(!night_); };
   a.togglePlane = [this] { setPlaneMode(!planeMode_); };
   a.togglePlacement = [this] {
@@ -265,7 +277,28 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     setPlacement(next);
   };
   a.resetScreen = [this] { resetOrUndoScreen(); };
-  a.back = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Back) : handleBrowseKey(NavKey::Back); }); };
+  a.back = [this] {
+    mainQueue_.post([this] {
+      // Overlay mode: the dock shows only with the controls, so its Back
+      // in the player goes up a level as B does (picker, comments, Up
+      // Next, then out of playback) but skips hiding the controls.
+      if (voidAvailable_ && mode_ == Mode::Play) {
+        if (ui_->pickerKind() != PlayerUI::Picker::None)
+          ui_->closePicker(focus_, routers());
+#if MANATEE_YOUTUBE
+        else if (comments_->isOpen())
+          closeComments(false);
+#endif
+        else if (upNextShown_) {
+          upNextDismissed_ = true;
+          showUpNext(false);
+        } else
+          stopPlayback();
+        return;
+      }
+      mode_ == Mode::Play ? handleKey(NavKey::Back) : handleBrowseKey(NavKey::Back);
+    });
+  };
   a.menu = [this] { mainQueue_.post([this] { mode_ == Mode::Play ? handleKey(NavKey::Menu) : handleBrowseKey(NavKey::Menu); }); };
   ui_ = std::make_unique<PlayerUI>(std::move(a));
   ui_->audioButton()->onActivate = [this] {
@@ -499,6 +532,16 @@ std::vector<ui::PointerRouter*> App::routers() {
   return r;
 }
 
+void App::screenMovedTo(Vec3 center) {
+  Vec3 local = anchors_.anchor().inverse().transform(center - offset_);
+  placement_.center = local;
+  placement_.face();
+  shownPlacement_ = placement_;
+  geom_ = ScreenGeometry::make(placement_, anchors_.anchor(), aspect_, curve_);
+  configDirty_ = true;
+  touchActivity();
+}
+
 void App::setScreenWidth(float meters) {
   placement_.width = clampf(meters, ScreenManipulator::kMinWidth, ScreenManipulator::kMaxWidth);
   configDirty_ = true;
@@ -726,7 +769,10 @@ void App::setEnvironmentDim(bool on) {
 
 bool App::stepEnvironment(float dt) {
   bool moving = false;
-  const EnvironmentInfo& want = findEnvironment(envs_, envId_);
+  // Overlay mode shows no environment (the void stands in for it); the
+  // choice stays saved for the OpenXR mode.
+  static const std::string kVoid = kVoidEnvironment;
+  const EnvironmentInfo& want = findEnvironment(envs_, voidAvailable_ ? kVoid : envId_);
   if (want.id != envShownId_) {
     // Fade the old one out, then swap.
     envFade_.set(0);
@@ -1427,6 +1473,14 @@ void App::stepBrightness(int steps) {
   brightness_ = b;
   configDirty_ = true;
   markSurfacesDirty();
+  touchActivity();
+}
+
+void App::stepVoid(int steps) {
+  if (!voidAvailable_) return;
+  float v = clampf(std::round((voidLevel_ + steps * 0.25f) * 4) / 4, 0.f, 1.f);
+  if (v == voidLevel_) return;
+  voidLevel_ = v;
   touchActivity();
 }
 
@@ -2527,6 +2581,8 @@ void App::update(const InputFrame& in) {
     v.passthrough = passthroughOn_;
     v.passthroughAvailable = passthroughAvailable_;
     v.brightness = brightness_;
+    v.voidAvailable = voidAvailable_;
+    v.voidLevel = voidLevel_;
     v.night = night_;
     v.plane = planeMode_;
     v.follow = followOn_;
@@ -2545,6 +2601,7 @@ void App::update(const InputFrame& in) {
   // Pointers
   screenHovered_ = false;
   hover_ = {};
+  barHovered_ = false;
   for (int i = 0; i < 3; ++i) {
     PointerCtx& ctx = pointers_[i];
     const PointerState* found = nullptr;
@@ -2555,6 +2612,7 @@ void App::update(const InputFrame& in) {
       if (manipPointer_ == i) {
         manip_.end();
         manipPointer_ = -1;
+        barMoving_ = false;
         configDirty_ = true;
       }
       ctx.hasHit = false;
@@ -2645,7 +2703,10 @@ void App::update(const InputFrame& in) {
   upNextFade_.set(upNextShown_ && mode_ == Mode::Play ? 1.f : 0.f);
   moving |= upNextFade_.step(dt);
   // Hands have no Back or Menu button: a dock shows while hands are in use.
-  dockFade_.set(time_ - handsLastSeen_ < 4.0 ? 1.f : 0.f);
+  // In overlay mode controller buttons may not reach the app at all, so it
+  // shows with the controls and on every page: the laser alone is enough.
+  bool dockForLaser = voidAvailable_ && (mode_ != Mode::Play || controlsShown_);
+  dockFade_.set(dockForLaser || time_ - handsLastSeen_ < 4.0 ? 1.f : 0.f);
   moving |= dockFade_.step(dt);
   badgeFade_.set(stab_.fallback() && !planeMode_ ? 1.f : 0.f);
   moving |= badgeFade_.step(dt);
@@ -2697,7 +2758,7 @@ void App::update(const InputFrame& in) {
     bool want = manipPointer_ >= 0;
     for (auto& p : pointers_) {
       bool onScreen = p.target == PointerCtx::Target::Screen || p.target == PointerCtx::Target::Corner ||
-                      p.target == PointerCtx::Target::Browser;
+                      p.target == PointerCtx::Target::Browser || p.target == PointerCtx::Target::Bar;
       if (p.isActive && p.hasHit && onScreen && time_ - p.lastMove < kCursorIdle) want = true;
     }
     handleFade_.set(want ? 1.f : 0.f);
@@ -2708,6 +2769,8 @@ void App::update(const InputFrame& in) {
       moving |= cornerHot_[c].step(dt);
       moving |= ringHot_[c].step(dt);
     }
+    barHot_.set(barHovered_ ? 1.f : 0.f);
+    moving |= barHot_.step(dt);
   }
 
   // Cursor and handle fades need frames until they finish.
@@ -2839,6 +2902,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
         LOGI("screen turned to %.0f degrees", degrees(placement_.roll));
       manip_.end();
       manipPointer_ = -1;
+      barMoving_ = false;
       configDirty_ = true;
     } else {
       if (manip_.mode() == ScreenManipulator::Mode::Move) {
@@ -2867,6 +2931,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
       }
       screenHovered_ = true;
       if (manip_.mode() != ScreenManipulator::Mode::Move) hover_ = manipHandle_;
+      if (barMoving_) barHovered_ = true;
       touchActivity();
       return;
     }
@@ -2947,6 +3012,36 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   }
   int corner = handle.corner;
   ctx.handle = handle;
+  // The grab bar under the screen, where nothing nearer took the ray.
+  std::optional<SurfaceHit> barHit;
+  if (ctx.target != PointerCtx::Target::Screen && ctx.target != PointerCtx::Target::Corner) {
+    GrabBar b = grabBar();
+    if (auto h = geom_.hit(p.ray, b.halfLength + b.reach + geom_.height); h && h->t < bestT && onGrabBar(h->local)) {
+      barHit = h;
+      bestT = h->t;
+      ctx.target = PointerCtx::Target::Bar;
+      ctx.panel = nullptr;
+    }
+  }
+  if (barHit) {
+    // Select or squeeze on the bar moves the screen, as squeeze does
+    // anywhere on it.
+    if (ctx.router.hovered() || ctx.router.down()) ctx.router.cancel();
+    barHovered_ = true;
+    screenHovered_ = true;
+    ctx.hasHit = true;
+    ctx.hitPoint = barHit->point;
+    ctx.hitNormal = geom_.normal(barHit->local.x);
+    ctx.hitT = barHit->t;
+    ctx.pendingClick = false;
+    if ((selPress || grabPress) && manipPointer_ < 0) {
+      manip_.beginMove(placement_, anchors_.anchor(), p.ray, barHit->t);
+      manipPointer_ = p.id;
+      barMoving_ = true;
+      touchActivity();
+    }
+    return;
+  }
 
   if (ctx.target == PointerCtx::Target::Panel) {
     ui::Node& root = ctx.panel->panel->root;
@@ -3214,7 +3309,8 @@ void App::layoutPanels() {
   float lowest = -dist * std::tan(radians(kControlsLowestDeg));
   bool raised = !controlsBelow_ && overBottom < lowest;
   if (raised) overBottom = lowest;
-  float underTop = -geom_.height * 0.5f - 16 * mpp;  // top of what hangs under the screen
+  // Top of what hangs under the screen, below the grab bar.
+  float underTop = -geom_.height * 0.5f - 34 * mpp;
   float underZ = dist * 0.004f;
   {
     size(controlsH_);
@@ -3487,6 +3583,22 @@ void App::setBackdropFor(const void* key, int w, int h, const BehindView& v) {
   ui::setBackdrop({tex, Vec2{float(w), float(h)}});
 }
 
+App::GrabBar App::grabBar() const {
+  float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
+  GrabBar b;
+  b.thick = dist * 0.0045f;
+  b.halfLength = std::max(geom_.width * 0.1f, dist * 0.06f);
+  b.y = -geom_.height * 0.5f - dist * 0.009f;
+  b.reach = dist * 0.012f;
+  return b;
+}
+
+bool App::onGrabBar(Vec2 local) const {
+  GrabBar b = grabBar();
+  return std::fabs(local.x) <= b.halfLength + b.reach && local.y < -geom_.height * 0.5f &&
+         std::fabs(local.y - b.y) <= b.reach;
+}
+
 void App::presented() {
   if (videoRendered_) video_->reportPresented();
   videoRendered_ = false;
@@ -3499,7 +3611,6 @@ void App::buildScene() {
   scene_.overlay.clear();
   scene_.haptics = std::move(haptics_);
   haptics_.clear();
-  const ui::Theme& th = ui::theme();
 
   Surface* screen = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
   bool sampled = mode_ == Mode::Play ? screenSampled_ : browserSampled_;
@@ -3510,6 +3621,7 @@ void App::buildScene() {
     l.height = geom_.height;
     // Pages that show the world behind them blend; video never does.
     l.blend = mode_ != Mode::Play;
+    l.screen = true;
     if (geom_.flat()) {
       l.shape = Layer::Shape::Quad;
       l.pose = geom_.pose;
@@ -3531,13 +3643,16 @@ void App::buildScene() {
   scene_.panoramaYaw = shown.yaw;
   scene_.panoramaLevel = envFade_.value * shown.dim * (envDim_ ? lerpf(kPlayDim, 1, ambient_.value) : 1.f);
   scene_.passthrough = passthrough_.value;
+  scene_.voidLevel = voidLevel_;
   scene_.room = anchors_.room();
   scene_.shown = focusFade_.value();
 
-  // Corner handles: a bracket just outside each corner (resize) and, a
-  // little further out, a thin arc round the corner (turn).
-  // They fade in while a pointer is on the screen and out after it rests;
-  // the one under the ray eases to the accent colour.
+  // Corner handles and the grab bar, in the look of SteamVR's own panels:
+  // a thin rounded bracket just outside each corner (resize), a thin arc
+  // a little further out (turn), and a pill centred under the screen
+  // (move). At rest they are grey and partly clear; under the ray one
+  // grows a little and turns solid white. They fade in while a pointer is
+  // on the screen and out after it rests.
   if (handleFade_.value > 0.001f) {
     float handleAlpha = ui::ease::inOutCubic(handleFade_.value);
     float dist = std::max(length(geom_.pose.position - head_.position), 0.4f);
@@ -3547,53 +3662,85 @@ void App::buildScene() {
     float gap = thick * 1.6f;
     bool resizing = manipPointer_ >= 0 && manip_.mode() == ScreenManipulator::Mode::Resize;
     bool turning = manipPointer_ >= 0 && manip_.mode() == ScreenManipulator::Mode::Rotate;
+    bool busy = manipPointer_ >= 0;
+    auto look = [&](float hot, float rest) {
+      return mix(kHandleRest, Color::hex(0xFFFFFFFF), hot).withAlpha(handleAlpha * lerpf(rest, 1.f, hot));
+    };
     for (int c = 0; c < 4; ++c) {
       float sx = (c == 1 || c == 2) ? 1.f : -1.f;
       float sy = (c == 0 || c == 1) ? 1.f : -1.f;
       float x = sx * geom_.width * 0.5f, y = sy * geom_.height * 0.5f;
       float hot = cornerHot_[c].value;
-      Color col = mix(Color::hex(0xF4F5F7FF), th.accent, hot);
-      col = col.withAlpha(handleAlpha * lerpf(resizing || turning ? 0.35f : 0.7f, 1.f, hot));
-      float t = thick * (1 + 0.35f * hot);
+      Color col = look(hot, (resizing || turning) && hot < 0.5f ? 0.25f : kHandleRestAlpha);
+      float t = thick * (1 + 0.4f * hot);
+      float len = arm * (1 + 0.15f * hot);
+      // The bracket's bend: a quarter circle round the corner.
+      float bend = std::min(len * 0.3f, zone * 0.25f);
       Quat q = geom_.pose.orientation;
       if (!geom_.flat()) q = q * Quat::axisAngle({0, 1, 0}, -x / geom_.radius);
       Vec3 base = geom_.point(x, y) + geom_.normal(x) * (dist * 0.002f);
-      auto add = [&](Vec2 off, Vec2 size, Color color, OverlayShape::Kind kind, float radius) {
+      auto add = [&](Vec2 off, Vec2 size) {
         OverlayShape s;
-        s.kind = kind;
+        s.kind = OverlayShape::Kind::RoundRect;
         s.pose = {base + q.rotate({off.x, off.y, 0}), q};
         s.size = size;
-        s.radius = radius;
-        s.color = color;
+        s.radius = t * 0.5f;
+        s.color = col;
         s.group = c;
         scene_.overlay.push_back(s);
       };
-      // Arms grow from the outer corner of the bracket, so a hot (thicker)
-      // handle keeps its corner in place.
-      add({sx * (gap - arm * 0.5f + t * 0.5f), sy * (gap - thick * 0.5f + t * 0.5f)}, {arm, t}, col,
-          OverlayShape::Kind::RoundRect, t * 0.5f);
-      add({sx * (gap - thick * 0.5f + t * 0.5f), sy * (gap - arm * 0.5f + t * 0.5f)}, {t, arm}, col,
-          OverlayShape::Kind::RoundRect, t * 0.5f);
+      // The bracket's line runs `gap` outside both edges; the arms run
+      // inward from the bend, which keeps its place as a hot handle
+      // grows. All in one plane: one card in XR, one overlay in overlay
+      // mode.
+      float g = gap + t * 0.5f;
+      float straight = len - bend;
+      add({sx * (g - bend - straight * 0.5f), sy * g}, {straight + t * 0.5f, t});
+      add({sx * g, sy * (g - bend - straight * 0.5f)}, {t, straight + t * 0.5f});
+      {
+        OverlayShape s;
+        s.kind = OverlayShape::Kind::Arc;
+        float diag = std::atan2(sy, sx);
+        s.pose = {base + q.rotate({sx * (g - bend), sy * (g - bend), 0}), q * Quat::axisAngle({0, 0, 1}, diag)};
+        s.radius = bend;
+        s.width = t;
+        s.aperture = radians(45);
+        s.color = col;
+        s.group = c;
+        scene_.overlay.push_back(s);
+      }
       // The turn handle: a thin arc about the corner, in the middle of the
       // turn zone. It shows only when the ray comes near the corner (on
-      // the bracket or the arc) and thickens on the arc itself.
+      // the bracket or the arc) and grows on the arc itself.
       float ring = ringHot_[c].value;
       float near = std::max(hot, ring);
       if (near > 0.01f) {
-        Color rc = mix(Color::hex(0xF4F5F7FF), th.accent, ring);
-        rc = rc.withAlpha(handleAlpha * near * lerpf(0.6f, 1.f, ring));
+        Color rc = look(ring, kHandleRestAlpha);
+        rc = rc.withAlpha(near);
         OverlayShape s;
         s.kind = OverlayShape::Kind::Arc;
         // Local +X points out of the corner, along the diagonal.
         float diag = std::atan2(sy, sx);
         s.pose = {base, q * Quat::axisAngle({0, 0, 1}, diag)};
         s.radius = zone * (ScreenGeometry::kResizeOut + ScreenGeometry::kRotateOut) * 0.5f;
-        s.width = thick * (0.8f + 0.5f * ring);
+        s.width = thick * (1 + 0.4f * ring);
         s.aperture = radians(34);
         s.color = rc;
+        s.group = kRingGroup + c;  // a card of its own
         scene_.overlay.push_back(s);
       }
     }
+    // The grab bar.
+    GrabBar b = grabBar();
+    float hot = barHot_.value;
+    OverlayShape s;
+    s.kind = OverlayShape::Kind::RoundRect;
+    s.pose = {geom_.point(0, b.y) + geom_.normal(0) * (dist * 0.002f), geom_.pose.orientation};
+    s.size = {b.halfLength * 2 * (1 + 0.1f * hot), b.thick * (1 + 0.5f * hot)};
+    s.radius = s.size.y * 0.5f;
+    s.color = look(hot, busy && hot < 0.5f ? 0.25f : kHandleRestAlpha);
+    s.group = kGrabBarGroup;
+    scene_.overlay.push_back(s);
   }
 
   // Rays and cursors.

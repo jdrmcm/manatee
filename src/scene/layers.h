@@ -41,6 +41,10 @@ class SurfaceFactory {
   // True when the environment can fade to the real world (XR: the
   // ALPHA_BLEND blend mode; desktop: a stand-in picture).
   virtual bool supportsPassthrough() const { return false; }
+  // True when the front end can darken the world behind the scene with a
+  // black layer of its own (the SteamVR overlay's void, see
+  // SceneFrame::voidLevel).
+  virtual bool supportsVoid() const { return false; }
 };
 
 struct Layer {
@@ -52,6 +56,12 @@ struct Layer {
   float radius = 0;     // cylinder
   bool inProjection = false;  // drawn by the app into the projection view
   bool blend = true;    // premultiplied alpha
+  // Whether pointer hits count, and where: a fraction of the texture from
+  // the top left (x, y, w, h). A panel takes hits only in its box. The
+  // SteamVR overlay uses this so the laser passes through the rest.
+  bool interactive = true;
+  float hitX = 0, hitY = 0, hitW = 1, hitH = 1;
+  bool screen = false;  // the screen (video or library), not a panel
 };
 
 struct OverlayShape {
@@ -64,7 +74,8 @@ struct OverlayShape {
   Vec3 a, b;      // ray endpoints
   float width = 0;
   // Shapes with the same group (>= 0) share one compositor layer in XR (the
-  // two arms of a corner handle); they must share an orientation.
+  // two arms of a corner handle); they must share an orientation. Each
+  // group is also a fixed key for the handle's own overlay in overlay mode.
   int group = -1;
 };
 
@@ -86,6 +97,7 @@ struct SceneFrame {
   float panoramaYaw = 0;
   float panoramaLevel = 0;
   float passthrough = 0;              // 0 the environment .. 1 the real world
+  float voidLevel = 0;                // overlay mode: black behind everything, 0 off .. 1 black
   Pose room;                          // how the environment is turned (runtime space)
   // How much of all this shows: 1 normally, down to 0 while the XR
   // session lacks input focus (see FocusFade). Everything above fades
