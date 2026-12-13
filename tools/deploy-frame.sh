@@ -1,10 +1,11 @@
 #!/bin/sh
 # Copies dist-aarch64/ to a headset over SSH. Only changed files go over.
-# Also installs the launcher (a desktop entry and icons) so the app shows in
-# the Steam menu's bottom bar, and the systemd user unit for background
-# downloads (the app writes the same unit itself if it is missing). It
-# removes what the old name, matinee, installed: its unit, launcher, icons
-# and ~/matinee/app (not the app's folders, which the app moves itself).
+# Also installs the launchers (desktop entries for VR and overlay mode, and
+# icons) so the app shows in the Steam menu's bottom bar, and the systemd
+# user unit for background downloads (the app writes the same unit itself
+# if it is missing). It removes what the old name, matinee, installed: its
+# unit, launcher, icons and ~/matinee/app (not the app's folders, which the
+# app moves itself).
 #   FRAME_HOST       user@host of the headset (required)
 #   FRAME_SSH_OPTS   extra ssh options, for example "-i KEY -o IdentitiesOnly=yes"
 #   FRAME_DIR        where it goes on the headset (default manatee/app)
@@ -29,6 +30,10 @@ if [ "${LAUNCHER:-1}" = 1 ]; then
     data=\${XDG_DATA_HOME:-\$HOME/.local/share}
     mkdir -p \"\$data/applications\"
     sed \"s|@APPDIR@|\$app|g\" >\"\$data/applications/manatee.desktop\"
+    # A second launcher for overlay mode, made from the first.
+    sed -e 's|^Name=Manatee\$|Name=Manatee Overlay|' -e 's|^Comment=.*|Comment=Jellyfin player over other VR apps|' \\
+      -e 's|--xr\" manatee\$|--overlay\" manatee-overlay|' \\
+      \"\$data/applications/manatee.desktop\" >\"\$data/applications/manatee-overlay.desktop\"
     for n in 16 24 32 48 64 96 128 256; do
       mkdir -p \"\$data/icons/hicolor/\${n}x\${n}/apps\"
       cp \"\$app/share/manatee/icons/manatee-\$n.png\" \"\$data/icons/hicolor/\${n}x\${n}/apps/manatee.png\"
@@ -39,7 +44,7 @@ if [ "${LAUNCHER:-1}" = 1 ]; then
     # only when the theme folder's own time changes (as xdg-icon-resource
     # does it).
     touch \"\$data/icons/hicolor\"
-    echo \"launcher: \$data/applications/manatee.desktop\"
+    echo \"launchers: \$data/applications/manatee.desktop, manatee-overlay.desktop\"
     # The same text as media::background::unitText, so the app leaves it.
     units=\${XDG_CONFIG_HOME:-\$HOME/.config}/systemd/user
     mkdir -p \"\$units\"
