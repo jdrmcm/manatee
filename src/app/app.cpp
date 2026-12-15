@@ -686,7 +686,15 @@ void App::setPlacement(Placement p) {
     resetUndo_.until = -1;
     ui_->setResetUndo(false);
   }
+  Pose before = anchors_.anchor();
   anchors_.setMode(p == Placement::Pinned ? Placement::Pinned : followOn_ ? Placement::Follow : Placement::Lock, head_);
+  // Leaving Pinned levels the anchor: the same screen, seen from it.
+  Pose rel = anchors_.anchor().inverse() * before;
+  for (ScreenPlacement* sp : {&placement_, &shownPlacement_}) {
+    sp->center = rel.transform(sp->center);
+    sp->viewer = rel.transform(sp->viewer);
+    sp->face();
+  }
   configDirty_ = true;
   ++prefsVersion_;
   touchActivity();
@@ -2518,8 +2526,8 @@ void App::update(const InputFrame& in) {
     }
     if (anchors_.pinFollow().moves() != moves) {
       const PinFollow& pf = anchors_.pinFollow();
-      LOGI("pinned: screen comes after the head (%.0f degrees, %.2f m aside, %.2f m up)", degrees(pf.yawOff()),
-           pf.posOff(), pf.heightOff());
+      LOGD("pinned: screen follows (%.1f degrees aside, %.1f up, %.2f m aside, %.2f m up)", degrees(pf.yawOff()),
+           degrees(pf.pitchOff()), pf.posOff(), pf.heightOff());
     }
   }
 

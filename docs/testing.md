@@ -14,13 +14,14 @@ outside the picture, turning in 15 degree steps and back to level,
 curved hit test, recenter, a reset undone with the anchor back, old
 settings with a saved orientation), the focus fade (nothing until the
 first focus, a short loss ignored, an eased quarter second out and in,
-turned round midway), the pinned follow (no motion inside the zone, under tracking noise, a tilted
-head or a lean; no motion on a quick glance or a short stop; a 60 degree
-turn that waits for the head to rest, then arrives with a soft start, no
-overshoot, no backing up and no step at the end, in 0.8 to 1.5 s; a
-retarget mid-move with no kick; walking; a home off to one side; a grab
-that pins anew; position lost; switching between Follow, Lock and
-Pinned; recenter), environments (info.json kept to its limits, the
+turned round midway), the pinned follow (still under jitter of half a degree, a few mm and a
+breathing sway, with the head tilted; turns in yaw, pitch and both that
+end at home with a soft start, no overshoot, no backing up and no step in
+speed, the same path at 90 and 45 Hz; a fast turn that never trails by
+more than the cap; walking and sitting down; a home off to one side and
+above; a grab that pins anew; looking straight up; position lost;
+switching between Follow, Lock and Pinned; recenter, also from inside
+the zone), environments (info.json kept to its limits, the
 folders in order with a user folder replacing a bundled one and broken
 ones left out, panoramas decoded as JPEGs only and only at 2:1, scaled
 down when too wide, with mipmaps, and thumbnails), the accent options (text contrast, shades), the settings round

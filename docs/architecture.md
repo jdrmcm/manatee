@@ -280,7 +280,8 @@ property write is `mpv_set_property_async`. `MANATEE_MPV_LOG=v` (or
 
 `scene/screen.*` holds the placement (`ScreenPlacement`: center, width,
 curved, roll) in anchor space. The anchor is a level pose: the head's
-position and yaw at the last recenter. Recenter eases the anchor to the
+position and yaw at the last recenter (Pinned adds the head's pitch, see
+Follow, lock and pinned). Recenter eases the anchor to the
 current head, so the screen glides back in front. Grabbing keeps the
 grabbed point under the ray at the distance it had at the press, however
 the hand moves or turns; only pushing and pulling (stick, wheel) change
@@ -1929,7 +1930,7 @@ from, in one of three modes:
 |---|---|---|
 | Follow | world-placed; comes back in front after the vehicle turns (below) | yes; without it Follow acts as Lock |
 | Lock | world-placed until Recenter | no |
-| Pinned | stays put while you look around it; comes after you once you have turned or walked away and settled | no |
+| Pinned | keeps its place in your view, following where you look and go, smoothly | no |
 
 Follow and Lock are remembered as `plane.follow`, Pinned apart from them
 as `screen.pinned`, so leaving Pinned returns to whichever of Follow and
@@ -1940,58 +1941,64 @@ shows them side by side, with Follow greyed out while plane mode is off.
 #### Pinned
 
 Place the screen, pick Pinned, and from then on it keeps its place in
-front of you: turn in the seat, walk across the room, and it comes along,
-calmly and a moment later, never stuck to the head. No controller needed.
-`PinFollow` (`scene/anchor.*`) is a pure state machine with no clock, so
-the tests drive it with fixed steps.
+your view: look left, up or down, turn in the seat, walk across the
+room, and it comes along, like the Steam Frame's own system windows. It
+moves smoothly rather than being stuck to the head, so small head
+motion does not shake it. No controller needed. `PinFollow`
+(`scene/anchor.*`) is pure, with no clock, so the tests drive it with
+fixed steps.
 
-- It moves only the anchor, and the anchor is level: a position and a
-  yaw. The head's pitch and tilt never reach the screen; the screen's own
-  height and pitch come from the placement.
+- It moves only the anchor: a position, a yaw and a pitch, never a roll,
+  so the screen stays upright whichever way you look. While pinned the
+  anchor may have pitch; leaving Pinned makes it level again, and the
+  app puts the placement in the level anchor so the screen does not move.
 - Home is where the anchor sat from the head when it was pinned or a
-  grab let go: a yaw offset and a position offset in the head's level
-  frame. A screen pinned off to one side stays off to that side.
-- While the head stays within the zone round home nothing moves, so it
-  can look around the screen, read its edge or glance at a neighbour.
-- A move starts only once the head has rested outside the zone for the
-  dwell. Resting means turning slower than 20 degrees/s and moving slower
-  than 0.25 m/s (smoothed over 0.1 s). A quick glance never rests out
-  there long enough.
-- The target is home as seen from the head at that moment. The anchor
-  goes there on two critically damped springs in a row (a lead follows
-  the target and the anchor follows the lead), stepped with their exact
-  solution, so a long frame cannot make them overshoot. The motion starts
-  with no kick, never overshoots or backs up, and covers 98% of a 60
-  degree turn in about 1.2 s, fastest (about 100 degrees/s) after a
-  third of a second.
-- It does not follow the head while the head moves. During a move a
-  head that comes to rest more than 8 degrees (or half the distance
-  zones) from the target sets a new target; the springs keep their speed,
-  so the move bends toward it without a jolt.
-- A move ends when the anchor and the lead are within 0.005 degrees and
-  0.5 mm of the target and slower than 0.1 degrees/s and 2 mm/s; that
-  last step cannot be seen. Then the screen is world-fixed again.
+  grab let go: a yaw and a pitch off the head's, and a position offset in
+  the head's level frame. A screen pinned off to one side, or above the
+  line of sight, stays there in view.
+- Every frame the target is home as seen from the head now, and the
+  anchor follows it on a critically damped spring, stepped with its exact
+  solution, so it never overshoots or backs up and a long frame changes
+  nothing. A step is 98% done in under 0.6 s; a 40 degree turn of the
+  head in 0.45 s leaves the screen at home well within a second of the
+  head stopping.
+- A soft dead zone filters jitter and breathing. At rest the anchor does
+  not move until home is 1.5 degrees or 2 cm away. The spring pulls only
+  on the part of the error past the zone, so the pull grows from nothing
+  at its edge and the start shows no snap. Once moving, the zone shrinks
+  away (0.1 s), so the screen ends at home rather than at the zone's
+  edge. Once the error is under a tenth of the zone the zone grows back
+  (0.25 s) and the spring's damping brings the screen to rest; it then
+  stays put until home leaves the zone again.
+- The lag is capped. Up to 8 degrees of trailing is the spring's own;
+  past that it is squeezed smoothly toward 15 degrees (0.15 m toward
+  0.3 m for position), so on a fast turn the screen keeps up with the
+  head rather than leaving the view.
 - It uses the stabilised head, so it needs no position: with position
   lost or in plane mode the stabiliser holds the head's position and
   turning alone brings the screen round, at the same distance.
-- Grabbing, resizing and turning stop any move. On release the spot
+- Grabbing, resizing and turning hold it still. On release the spot
   where the screen was left becomes home.
 - Recenter (a held stick click, R) keeps Pinned: home becomes straight
-  ahead and the screen comes there at once, without the dwell. When the
+  ahead and the screen goes there, even from inside the zone. When the
   runtime moves its origin, a pinned screen stays where it is in view;
   only the room comes round.
 - The environment stays world-placed (`room()`). Turning Pinned off
   leaves the screen world-placed where it is, which is in view.
+- The panels hang on the screen's geometry, so they tilt with it; the
+  side panel and the corner panels work in the screen's own frame.
 
 | Constant (`PinFollow`) | Value | What it does |
 |---|---|---|
-| `kZone` | 25 degrees | head yaw off home before anything can move |
-| `kPosZone` | 0.35 m | head off home sideways (walking, leaning) |
-| `kHeightZone` | 0.25 m | head off home up or down (sitting up, standing) |
-| `kDwell` | 0.5 s | rest outside the zone before a move |
-| `kRestTurn`, `kRestMove` | 20 degrees/s, 0.25 m/s | slower than this counts as resting |
-| `kRetargetZone` | 8 degrees | during a move, a new rest this far from the target retargets |
-| `kOmega` | 7.5 rad/s | both springs; higher is quicker (9 gives about 1.0 s) |
+| `kZone` | 1.5 degrees | home this far off before a screen at rest moves |
+| `kPosZone` | 0.02 m | the same for position (leaning, walking, sitting up) |
+| `kZoneCollapse` | 0.1 s | the zone shrinks away once moving |
+| `kRegrowShare`, `kZoneRegrow` | 0.1, 0.25 s | caught up: the zone grows back |
+| `kOmega` | 10 rad/s | the spring; higher is quicker |
+| `kSoftLag`, `kMaxLag` | 8, 15 degrees | trailing past the first is squeezed toward the second |
+| `kSoftLagPos`, `kMaxLagPos` | 0.15, 0.3 m | the same for position |
+| `kMaxPitch` | 89 degrees | the highest the anchor looks up or down |
+| `kSettleTurn`, `kSettleSpeed` | 0.2 degrees/s, 2 mm/s | slower than this, with the zone back, it is at rest |
 
 #### Follow
 
@@ -2113,8 +2120,8 @@ degrees) that is 31 px per degree, so the smallest text is 0.66 degrees.
 A small near screen (1.3 m at 1.25 m, 55 degrees) gives 35 px per degree
 and 0.6 degrees. No screen is full white: pages use a near-black background;
 Play buttons and focus rings are the brightest things. UI motion is
-eased (0.15 to 0.26 s, no overshoot); follow glides cap near 20 degrees/s, and Pinned's
-moves near 100 degrees/s for a 60 degree turn.
+eased (0.15 to 0.26 s, no overshoot); follow glides cap near 20 degrees/s, and Pinned
+trails the head by at most 15 degrees.
 
 ### Battery and idle
 

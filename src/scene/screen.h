@@ -1,8 +1,8 @@
 // The video screen: where it sits, its size, curve and roll, and the math
 // for grabbing, resizing, turning, pushing and pulling it. Placement is
 // stored relative to the anchor (a level pose: the head's position and
-// yaw), so a recenter brings the screen back in front without changing its
-// distance or size.
+// yaw; pinned, it also takes the head's pitch), so a recenter brings the
+// screen back in front without changing its distance or size.
 //
 // The screen always faces the viewer and stays level: its orientation is
 // worked out from its center, the viewer and its roll every time

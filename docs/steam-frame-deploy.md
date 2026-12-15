@@ -585,12 +585,12 @@ gives the old release for comparison.
    the arc levels it. The picture's own corners take clicks (a button in
    a corner of a page). Say whether the ticks can be felt (they are
    faint on purpose) and whether the arc is easy to find.
-10. **Pinned.** Pick Pinned, look around inside the screen and glance to
-   the side and back: nothing moves. Turn the head 60 degrees and hold it:
-   about half a second later the screen comes round over about a second,
-   with no jolt at either end, and does not chase the head while it is
-   still turning. Tilt the head or look down: the screen stays level.
-   Say whether the zone (25 degrees), the wait (0.5 s) and the speed
+10. **Pinned.** Pick Pinned and hold the head still, then breathe and
+   talk: the screen stays still. Turn the head 40 degrees, then look up
+   and down: the screen follows at once, smoothly, stays upright, and
+   comes to rest in front with no jolt at either end. Turn fast: it never
+   drops out of view. Lean and stand up: it comes along. Say whether the
+   zone (1.5 degrees, 2 cm), the speed and the lag cap (15 degrees)
    (`PinFollow` in `scene/anchor.h`) feel right.
 11. **The player's panels.** Open the controls and the view menu at the
    default screen, then make the screen small (a corner drag) and huge:

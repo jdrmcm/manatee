@@ -3,9 +3,8 @@
 // - Follow: world-placed; in plane mode it glides back in front after the
 //   vehicle turns (YawFollow).
 // - Lock: world-placed until Recenter.
-// - Pinned: the screen keeps its spot in front of you, lazily: it stays
-//   put while the head looks around it and glides after you once you have
-//   turned or moved away and settled (PinFollow).
+// - Pinned: the screen keeps its spot in your view and follows where you
+//   look (yaw and pitch) and where you go, smoothly (PinFollow).
 //
 // Follow and Lock differ only in plane mode. Pinned works with or without
 // it. The environment stays world-placed in every mode (room()).
@@ -27,54 +26,65 @@ Placement placementFromName(const std::string& s);
 // plane mode Follow does nothing, so the tile steps between Lock and Pinned.
 Placement nextPlacement(Placement current, bool plane);
 
-// Pinned placement: the screen calmly comes after you, without being
-// stuck to your head. It works on the anchor alone, which stays level (a
-// position and a yaw), so the screen never takes on the head's tilt.
+// Pinned placement: the screen stays in front of your eyes, like a window
+// pinned to your view, but moves smoothly instead of being stuck to the
+// head, so small head motion does not shake it.
 //
-// Home is where the anchor sat relative to the head (its yaw and its
-// offset in the head's level frame) when it was pinned or a grab let go.
-// While the head stays within kZone of home, nothing moves: you can look
-// around the screen, read its edge or glance at a neighbour. Once the head
-// has rested (turning slower than kRestTurn, moving slower than kRestMove)
-// outside the zone for kDwell seconds, the target becomes home as seen
-// from the head right then, and the anchor moves there on two critically
-// damped springs in a row (kOmega): the motion starts and stops smoothly,
-// never overshoots and covers 98% of the way in about 1.2 s. It never
-// follows the head while the head moves. During a move, a head that comes
-// to rest more than kRetargetZone from the target sets a new target; the
-// springs keep their speed, so the motion bends toward it without a jolt.
+// Home is where the anchor sat relative to the head (its yaw and pitch off
+// the head's, and its offset in the head's level frame) when it was pinned
+// or a grab let go. Every frame the target is home as seen from the head
+// now, and the anchor follows it on a critically damped spring (kOmega):
+// no overshoot, 98% of a step in under 0.6 s. The anchor takes yaw and
+// pitch, never roll, so the screen stays upright as you look up or down.
+//
+// - A soft dead zone filters jitter and breathing: while the anchor rests
+//   it does not move until home is kZone (or kPosZone) away. The spring
+//   pulls only on the part of the error past the zone, so the pull grows
+//   from nothing at the edge: no snap when it starts. Once moving, the zone
+//   shrinks away (kZoneCollapse) so the anchor ends at home, not at the
+//   zone's edge. While the error is under kRegrowShare of the zone, the
+//   zone grows back (kZoneRegrow) and the spring's damping brings the
+//   anchor to rest; the next small motion then stays inside the zone.
+// - The lag is capped: past kSoftLag the angle the anchor trails home by
+//   is squeezed smoothly toward kMaxLag (kSoftLagPos, kMaxLagPos for
+//   position), so a fast turn never leaves the screen behind.
 // Pure: no clock, no tracking, so the tests drive it with fixed steps.
 class PinFollow {
  public:
-  // Tuning. The Frame shows about 110 degrees across.
-  static constexpr float kZone = radians(25);          // head yaw off home before anything moves
-  static constexpr float kPosZone = 0.35f;             // m off home sideways (walking, leaning)
-  static constexpr float kHeightZone = 0.25f;          // m off home up or down (sitting up, standing)
-  static constexpr float kRetargetZone = radians(8);   // during a move: off the target before it changes
-  static constexpr float kRestTurn = radians(20);      // the head turns slower than this: resting
-  static constexpr float kRestMove = 0.25f;            // m/s: moves slower than this: resting
-  static constexpr float kDwell = 0.5f;                // s resting outside the zone before a move
-  static constexpr float kOmega = 7.5f;                // rad/s, both springs; higher is quicker
-  // A move ends this close to its target and this slow; the last step is
-  // too small to see.
-  static constexpr float kSettleAngle = radians(0.005f);
-  static constexpr float kSettlePos = 0.0005f;        // m
-  static constexpr float kSettleTurn = radians(0.1f);  // rad/s
+  // Tuning. The Frame shows about 110 degrees across; the default screen
+  // is about 60 wide.
+  static constexpr float kZone = radians(1.5f);       // home this far off before the screen moves
+  static constexpr float kPosZone = 0.02f;            // m, the same for position
+  static constexpr float kZoneCollapse = 0.1f;        // s, the zone shrinks away once moving
+  static constexpr float kZoneRegrow = 0.25f;         // s, and grows back once caught up
+  static constexpr float kRegrowShare = 0.1f;         // caught up: under this share of the zone
+  static constexpr float kOmega = 10.0f;              // rad/s; higher is quicker
+  static constexpr float kSoftLag = radians(8);       // trailing up to this is the spring's own
+  static constexpr float kMaxLag = radians(15);       // and never more than this
+  static constexpr float kSoftLagPos = 0.15f;         // m
+  static constexpr float kMaxLagPos = 0.3f;           // m
+  static constexpr float kMaxPitch = radians(89);     // straight up or down stays defined
+  // A move ends once the zone is back and the anchor is this slow; the
+  // last step is too small to see.
+  static constexpr float kSettleTurn = radians(0.2f);  // rad/s
   static constexpr float kSettleSpeed = 0.002f;        // m/s
 
   // Home is `anchor` as it sits from `head` now; any move stops.
   void pin(const Pose& head, const Pose& anchor);
-  // Home straight ahead of the head (no offset), and move there now.
+  // Home straight ahead of the head (no offset), and move there now, even
+  // from inside the zone.
   void recenter(const Pose& head);
-  // One step. `anchor` is the pinned anchor; it changes while a move runs.
+  // One step. `anchor` is the pinned anchor; it changes while it moves.
   // While `held` (a grab) nothing moves; on release home is where the
-  // screen was left. True while moving or waiting to move.
+  // screen was left. True while moving.
   bool update(const Pose& head, Pose& anchor, float dt, bool held);
 
   bool moving() const { return moving_; }
+  // Times it started moving from rest.
   int moves() const { return moves_; }
-  // How far the head is from home now (radians; m sideways and up).
+  // How far home is from the anchor now (radians; m sideways and up).
   float yawOff() const { return yawOff_; }
+  float pitchOff() const { return pitchOff_; }
   float posOff() const { return posOff_; }
   float heightOff() const { return heightOff_; }
   // Current speed of the anchor's yaw (rad/s), for tests.
@@ -83,23 +93,16 @@ class PinFollow {
  private:
   void startFrom(const Pose& anchor);
 
-  // Home in the head's level frame: yaw offset and position offset.
-  float homeYaw_ = 0;
+  // Home: yaw and pitch off the head's, position in the head's level frame.
+  float homeYaw_ = 0, homePitch_ = 0;
   Vec3 homePos_;
-  // The anchor and the lead spring: yaw (unwrapped) and position, with
-  // their speeds.
-  float yaw_ = 0, yawVel_ = 0, leadYaw_ = 0, leadYawVel_ = 0;
-  Vec3 pos_, vel_, leadPos_, leadVel_;
-  float targetYaw_ = 0;
-  Vec3 targetPos_;
-  bool moving_ = false, held_ = false, now_ = false;
-  // How fast the head turns and moves (smoothed), and the last head seen.
-  bool seen_ = false;
-  float headYaw_ = 0, turnRate_ = 0, moveRate_ = 0;
-  Vec3 headPos_;
-  float rest_ = 0;  // s resting outside the zone
+  // The spring's state: yaw (unwrapped), pitch and position, with speeds.
+  float yaw_ = 0, pitch_ = 0, yawVel_ = 0, pitchVel_ = 0;
+  Vec3 pos_, vel_;
+  float zone_ = 1;  // share of the dead zone in force, 0..1
+  bool moving_ = false, held_ = false;
   int moves_ = 0;
-  float yawOff_ = 0, posOff_ = 0, heightOff_ = 0;
+  float yawOff_ = 0, pitchOff_ = 0, posOff_ = 0, heightOff_ = 0;
 };
 
 class ScreenAnchor {
@@ -117,7 +120,9 @@ class ScreenAnchor {
 
   // Changes the mode. Pinning keeps the screen where it is now and makes
   // that its spot in view. Leaving Pinned leaves the screen
-  // world-placed where it is, in view.
+  // world-placed where it is, in view; the anchor becomes level again
+  // (it may have pitch while pinned), so the caller re-expresses the
+  // placement in it.
   void setMode(Placement m, const Pose& head);
   Placement mode() const { return mode_; }
   bool pinned() const { return mode_ == Placement::Pinned; }
