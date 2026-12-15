@@ -1,0 +1,66 @@
+V4L2 decoders: try again when the format changes during setup.
+
+The wrapper reads the capture format right after the first packet, asks for
+buffers of that size and queues them. Iris (Steam Frame) settles a 10-bit
+stream's format a few ms after the first packet. When that fell between
+VIDIOC_REQBUFS and the first VIDIOC_QBUF, the driver refused the buffers
+(EINVAL), the decode failed and the player went to software. Large pictures
+take longer to allocate, so 5760x2880 10-bit failed every time and
+3840x2160 10-bit at times.
+
+Read the format again and make new buffers, up to five times.
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -898,7 +898,9 @@
+         ctx->buffers[i].context = ctx;
+         ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
+         if (ret < 0) {
+-            av_log(logger(ctx), AV_LOG_ERROR, "%s buffer[%d] initialization (%s)\n", ctx->name, i, av_err2str(ret));
++            /* EINVAL on capture: the format changed, v4l2_try_start tries again. */
++            int level = ret == AVERROR(EINVAL) && !V4L2_TYPE_IS_OUTPUT(ctx->type) ? AV_LOG_VERBOSE : AV_LOG_ERROR;
++            av_log(logger(ctx), level, "%s buffer[%d] initialization (%s)\n", ctx->name, i, av_err2str(ret));
+             goto error;
+         }
+     }
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -38,11 +38,12 @@
+ 
+ static int v4l2_try_start(AVCodecContext *avctx)
+ {
+-    V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
++    V4L2m2mPriv *priv = avctx->priv_data;
++    V4L2m2mContext *s = priv->context;
+     V4L2Context *const capture = &s->capture;
+     V4L2Context *const output = &s->output;
+     struct v4l2_selection selection = { 0 };
+-    int ret;
++    int ret, tries = 0;
+ 
+     /* 1. start the output process */
+     if (!output->streamon) {
+@@ -56,6 +57,7 @@
+     if (capture->streamon)
+         return 0;
+ 
++retry:
+     /* 2. get the capture format */
+     capture->format.type = capture->type;
+     ret = ioctl(s->fd, VIDIOC_G_FMT, &capture->format);
+@@ -90,6 +92,15 @@
+     /* 4. init the capture context now that we have the capture format */
+     if (!capture->buffers) {
+         ret = ff_v4l2_context_init(capture);
++        if (ret == AVERROR(EINVAL) && tries++ < 5) {
++            /* The driver settles the stream's format a few ms after the
++             * first packet. If that falls between the buffer request and
++             * the first QBUF, it refuses buffers sized for the old format.
++             * Large pictures take long enough to allocate to hit this. */
++            av_log(avctx, AV_LOG_VERBOSE, "capture format changed during setup, trying again\n");
++            capture->num_buffers = priv->num_capture_buffers;
++            goto retry;
++        }
+         if (ret) {
+             av_log(avctx, AV_LOG_ERROR, "can't request capture buffers\n");
+             return AVERROR(ENOMEM);

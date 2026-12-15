@@ -348,6 +348,36 @@ the device with 1080p H.264, 8 and 10-bit HEVC, 1920x804 in all three,
   ones.
 - In XR the app's STATS line shows `size=1920x1080` for 1080p in hardware.
 
+### Setup race with 10-bit streams (found and fixed)
+
+A 5760x2880 10-bit HEVC clip failed at once every time, and a 3840x2160
+one at times, with `capture buffer[0] initialization (Invalid argument)`,
+and played in software. FFmpeg read the capture format (NV12) after the
+first packet and asked for 20 buffers; the driver settled on Q10C during
+the millisecond that took and refused the first one. Patch 0012 reads the
+format again and makes new buffers. After it, 5760x2880 and 3840x2160
+10-bit start in hardware every time (4 and 7 runs), and the first 40
+pictures of each match software decoding exactly.
+
+### Largest picture (tested)
+
+The driver lists sizes up to 8192x8192, but 8-bit HEVC works at 6400x3200
+and not at 6720x3360. 7680x3840 (8 and 10-bit) and 8192x4096 (8-bit) fail
+too. `VIDIOC_STREAMON` returns `ENOMEM`, with 20 capture buffers or with
+8, and the kernel logs `session error received 0x1000006` and a videobuf2
+warning. The firmware does not restart, and the decoder works again for the
+next file. Larger files play in software.
+
+Decode speed, HEVC, from a small tool on the bundled libavcodec that also
+copies each picture out, as mpv does:
+
+| Clip | Frames per second |
+|---|---|
+| 3840x2160 10-bit | 237 to 250 |
+| 5760x2880 8-bit | 126 |
+| 5760x2880 10-bit | 158 to 168 |
+| 6400x3200 8-bit | 128 |
+
 ### Failure in the middle of a file (found and fixed)
 
 When the hardware fails mid-file (a firmware crash does that; patch 0011
