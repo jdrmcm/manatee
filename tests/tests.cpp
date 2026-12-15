@@ -2186,6 +2186,42 @@ static void testLayoutNames() {
   CHECK(layoutId(resolveLayout("", "", "Beach VR180.mp4", 0.5f).layout) == "180-tb");
   CHECK(layoutId(resolveLayout("", "", "Beach VR 360.mp4", 1.f).layout) == "360-tb");
   CHECK(layoutId(resolveLayout("", "", "Beach VR 360.mp4", 2.f).layout) == "360");
+  // The player's switches: one press on 180 or 360 in a file with no marks.
+  {
+    using P = Projection;
+    using S = StereoPacking;
+    const VideoLayout flat;
+    VideoLayout l = withProjection(flat, P::Sphere180, flat, 2.f);
+    CHECK(layoutId(l) == "180-sbs");
+    CHECK(layoutId(withProjection(l, P::Sphere360, flat, 2.f)) == "360");
+    CHECK(layoutId(withProjection(l, P::Flat, flat, 2.f)) == "flat");
+    CHECK(layoutId(withProjection(flat, P::Sphere180, flat, 1.f)) == "180");
+    CHECK(layoutId(withProjection(flat, P::Sphere360, flat, 1.f)) == "360-tb");
+    CHECK(layoutId(withProjection(flat, P::Sphere180, flat, 0)) == "180");
+    VideoLayout tb;
+    tb.packing = S::TopBottom;
+    tb.swapEyes = true;
+    CHECK(layoutId(withProjection(tb, P::Sphere180, flat, 1.f)) == "180-tb-swap");
+    VideoLayout found;
+    CHECK(layoutFromId("360-tb-swap", found));
+    CHECK(withProjection(flat, P::Sphere360, found, 2.f) == found);
+    CHECK(layoutId(withPacking(l, S::Mono, 2.f)) == "180");
+    CHECK(layoutId(withPacking(l, S::TopBottom, 2.f)) == "180-tb");
+    CHECK(layoutId(withPacking(flat, S::SideBySide, 16.f / 9.f)) == "sbs-half");
+    CHECK(layoutId(withPacking(flat, S::SideBySide, 32.f / 9.f)) == "sbs-full");
+  }
+  // Only a VR studio's or headset's name, and no degrees: the shape decides.
+  const char* headset = "330-studiovr-3d-5400x2700-60fps-oculusrift_h265.mp4";
+  CHECK(layoutFromName(headset).vr && !layoutFromName(headset).any());
+  CHECK(layoutId(resolveLayout("", "mono", headset, 2.f).layout) == "180-sbs");
+  CHECK(layoutId(resolveLayout("", "", headset, 0.5f).layout) == "180-tb");
+  CHECK(layoutId(resolveLayout("", "", headset, 1.f).layout) == "360-tb");
+  CHECK(layoutId(resolveLayout("", "", headset, 16.f / 9.f).layout) == "flat");
+  CHECK(layoutId(resolveLayout("", "", headset, 0).layout) == "flat");
+  CHECK(layoutId(resolveLayout("", "", "Beach_VR_LR.mp4", 2.f).layout) == "180-sbs");
+  CHECK(layoutId(resolveLayout("", "", "Film.DVR.mkv", 2.f).layout) == "flat");
+  CHECK(layoutId(resolveLayout("", "", "Film.mkv", 2.f).layout) == "flat");
+  CHECK(layoutId(resolveLayout("", "", "beach-oculus-fisheye190.mp4", 2.f).layout) == "flat");
   // Flat 3D.
   CHECK(is("Film.2010.3D.HSBS.1080p.mkv", "sbs-half") && is("Film.2010.3D.H-SBS.mkv", "sbs-half"));
   CHECK(is("Film (2010) 3D Half-SBS.mkv", "sbs-half") && is("Film.3D.SBS.mkv", "sbs-half"));

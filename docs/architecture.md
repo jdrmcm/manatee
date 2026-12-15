@@ -286,7 +286,10 @@ functions. `resolveLayout` takes the first of these that says something:
    comes from the name;
 3. the name (the file's, also for a Jellyfin item). 180 and 360 count only
    beside a packing or VR mark, and film marks such as HSBS never make a
-   title with 180 in it a sphere. YouTube titles are not read.
+   title with 180 in it a sphere. A name that only speaks of VR
+   ("studiovr", "oculusrift") counts when the frame has a sphere's shape:
+   2:1 is 180 side by side, 1:2 is 180 top and bottom, square is 360 top
+   and bottom. YouTube titles are not read.
 
 mpv has no property for the spherical metadata (MP4 `sv3d`, Matroska
 Projection), so it is not used, and neither is 3D marked only in the H.264

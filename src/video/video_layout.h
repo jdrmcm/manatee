@@ -71,6 +71,9 @@ struct LayoutHints {
   std::optional<StereoPacking> packing;
   std::optional<bool> squeezed;
   bool swapEyes = false;
+  // The name speaks of VR or a headset ("studiovr", "oculusrift") without
+  // a number of degrees. Counts only when the frame has a sphere's shape.
+  bool vr = false;
   bool any() const { return projection || packing; }
 };
 
@@ -92,8 +95,18 @@ struct ResolvedLayout {
 // The viewer's choice (a layout id, "" for none) wins; then what the file
 // says about itself; the name fills in what the file does not say. Where
 // nothing says whether flat 3D is squeezed, or how a sphere is packed, the
-// frame's shape decides (0: not known yet).
+// frame's shape decides (0: not known yet). A name that only speaks of VR
+// is taken as 180 degrees in a 2:1 or 1:2 frame, as 180 degree video for
+// headsets comes, and as 360 degrees top and bottom in a square one.
 ResolvedLayout resolveLayout(const std::string& choice, const std::string& stereoMode, const std::string& name,
                              float frameAspect);
+
+// What the player's switches make of the layout in use. `found` is what
+// the app works out with no pick.
+// Flat, 180 or 360: the eyes' packing follows the frame's shape, so one
+// press is enough for most files.
+VideoLayout withProjection(const VideoLayout& now, Projection p, const VideoLayout& found, float frameAspect);
+// One picture, side by side, or top and bottom, on the same projection.
+VideoLayout withPacking(const VideoLayout& now, StereoPacking s, float frameAspect);
 
 }  // namespace mt

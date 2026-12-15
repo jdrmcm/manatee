@@ -175,6 +175,14 @@ bool markOf(const std::string& t, Mark& m) {
 
 bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
+// "vr", a word that ends in it ("studiovr", "gearvr"), or a headset's name.
+// Not the recorders, "dvr" and "pvr".
+bool speaksOfVr(const std::string& t) {
+  if (startsWith(t, "oculus") || t == "vive" || t == "htcvive") return true;
+  if (t.size() < 2 || t.compare(t.size() - 2, 2, "vr") != 0) return false;
+  return t != "dvr" && t != "pvr" && t != "hddvr";
+}
+
 }  // namespace
 
 LayoutHints layoutFromName(const std::string& full) {
@@ -198,8 +206,9 @@ LayoutHints layoutFromName(const std::string& full) {
   for (auto& k : t) {
     // Lenses that are not equirectangular: not supported, so not guessed.
     if (startsWith(k.text, "fisheye") || startsWith(k.text, "mkx2") || startsWith(k.text, "vrca2") || k.text == "rf52")
-      return out;
+      return {};
     has3d |= k.text == "3d";
+    out.vr |= speaksOfVr(k.text);
   }
   auto use = [&](const Mark& m) {
     if (out.packing) return;
@@ -288,6 +297,46 @@ LayoutHints layoutFromStereoMode(const std::string& mode) {
   return h;
 }
 
+namespace {
+
+// One eye's map is 1:1 for 180 degrees and 2:1 for 360, so a frame twice
+// as wide or high holds two.
+StereoPacking packingByShape(Projection p, float a) {
+  float one = p == Projection::Sphere180 ? 1.f : 2.f;
+  if (a > one * 1.5f) return StereoPacking::SideBySide;
+  if (a > 0 && a < one / 1.5f) return StereoPacking::TopBottom;
+  return StereoPacking::Mono;
+}
+
+// Flat 3D: two whole pictures make a frame far from a film's shape.
+bool squeezedByShape(StereoPacking s, float a) {
+  return a <= 0 || (s == StereoPacking::SideBySide ? a < 2.6f : a > 1.25f);
+}
+
+}  // namespace
+
+VideoLayout withProjection(const VideoLayout& now, Projection p, const VideoLayout& found, float a) {
+  if (p == now.projection) return now;
+  if (p == found.projection) return found;
+  VideoLayout l;
+  l.projection = p;
+  if (p == Projection::Flat) return l;
+  l.packing = a > 0 ? packingByShape(p, a) : now.packing;
+  // The shape does not show two eyes, but the viewer said 3D.
+  if (!l.stereo() && !now.spherical() && p == Projection::Sphere180) l.packing = now.packing;
+  l.swapEyes = l.packing == now.packing && l.stereo() && now.swapEyes;
+  return l;
+}
+
+VideoLayout withPacking(const VideoLayout& now, StereoPacking s, float a) {
+  if (s == now.packing) return now;
+  VideoLayout l;
+  l.projection = now.projection;
+  l.packing = s;
+  l.squeezed = !l.spherical() && l.stereo() && squeezedByShape(s, a);
+  return l;
+}
+
 ResolvedLayout resolveLayout(const std::string& choice, const std::string& stereoMode, const std::string& name,
                              float a) {
   ResolvedLayout r;
@@ -296,6 +345,11 @@ ResolvedLayout resolveLayout(const std::string& choice, const std::string& stere
     return r;
   }
   LayoutHints file = layoutFromStereoMode(stereoMode), named = layoutFromName(name);
+  if (named.vr && !named.projection && a > 0) {
+    auto near = [a](float shape) { return std::fabs(a / shape - 1) < 0.03f; };
+    if (near(2.f) || near(0.5f)) named.projection = Projection::Sphere180;
+    if (near(1.f)) named.projection = Projection::Sphere360;
+  }
   if (!file.any() && !named.any()) return r;
   r.source = file.any() ? LayoutSource::File : LayoutSource::Name;
   VideoLayout& l = r.layout;
@@ -304,21 +358,12 @@ ResolvedLayout resolveLayout(const std::string& choice, const std::string& stere
   if (packed.packing) {
     l.packing = *packed.packing;
     l.swapEyes = l.stereo() && packed.swapEyes;
-  } else if (a > 0) {
-    // A sphere and nothing about the eyes. One eye's map is 1:1 for 180
-    // degrees and 2:1 for 360, so a frame twice as wide or high holds two.
-    float one = l.projection == Projection::Sphere180 ? 1.f : 2.f;
-    if (a > one * 1.5f) l.packing = StereoPacking::SideBySide;
-    if (a < one / 1.5f) l.packing = StereoPacking::TopBottom;
+  } else {
+    l.packing = packingByShape(l.projection, a);  // a sphere and nothing about the eyes
   }
   if (!l.spherical() && l.stereo()) {
     bool same = named.packing == l.packing;
-    if (same && named.squeezed) {
-      l.squeezed = *named.squeezed;
-    } else {
-      // Two whole pictures make a frame far from a film's shape.
-      l.squeezed = a <= 0 || (l.packing == StereoPacking::SideBySide ? a < 2.6f : a > 1.25f);
-    }
+    l.squeezed = same && named.squeezed ? *named.squeezed : squeezedByShape(l.packing, a);
   }
   return r;
 }

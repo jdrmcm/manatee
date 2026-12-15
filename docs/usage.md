@@ -36,10 +36,15 @@ the kind from the file's own 3D mark or from the file name: `_180_LR`,
 `_180x180_3dh`, `_360_TB`, `VR180`, `3D.HSBS`, `3D.HOU` and the like. A
 title that only holds 180 or 360 stays flat.
 
+A name that only mentions VR or a headset counts as 180 when the picture is
+twice as wide as high.
+
 When it guesses wrong, press the goggles button at the right end of the
-player controls and pick the kind. Swap eyes is there too, for files with
-the right eye first. Manatee remembers the pick for that file; Auto
-forgets it.
+player controls. Video type switches between Flat, 180° and 360°, for any
+video, and works out the 3D from the picture's shape; the 3D switch under
+it changes that. Swap eyes is for files with the right eye first, and
+Half-size pictures for flat 3D that looks too wide or too narrow. Manatee
+remembers the pick for that file; Auto forgets it.
 
 While a 180 or 360 video plays, Recenter turns it to face you, and a
 click anywhere shows or hides the controls. Screen shape, placement,

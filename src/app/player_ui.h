@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 
+#include "browse/browser.h"
 #include "scene/anchor.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
@@ -207,9 +208,13 @@ class PlayerUI {
   ui::Label* subScaleValue_ = nullptr;
   ui::Box* subtitleBox_ = nullptr;
   ui::Label* subtitleText_ = nullptr;
-  // The layout picker's rows while it is open: Auto, then allLayouts().
-  std::vector<ui::ListItem*> layoutItems_;
-  ui::Row* layoutSwap_ = nullptr;
+  // The layout picker while it is open: Auto, the switches for Flat, 180
+  // and 360 and for the eyes, and the two toggles for 3D.
+  ui::ListItem* layoutAuto_ = nullptr;
+  browse::ActionButton* layoutKinds_[3] = {};
+  browse::ActionButton* layoutEyes_[3] = {};
+  ui::Row *layoutHalf_ = nullptr, *layoutSwap_ = nullptr;
+  float frameAspect_ = 0;
   VideoLayout layout_;
   bool layoutPicked_ = false;
   ResolvedLayout layoutFound_;

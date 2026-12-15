@@ -2162,7 +2162,13 @@ void App::beginLayout(const media::Item& item, const std::string& path) {
   for (const std::string& n : names)
     if (layoutFromName(n).any()) {
       layoutName_ = n;
-      break;
+      return;
+    }
+  // None names a layout: one that speaks of VR will do.
+  for (const std::string& n : names)
+    if (layoutFromName(n).vr) {
+      layoutName_ = n;
+      return;
     }
 }
 

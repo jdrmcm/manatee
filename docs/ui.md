@@ -199,9 +199,10 @@ changing the placement mode ends the offer.
 A 180 or 360 degree video has no screen: the controls and the view menu
 float in front of the viewer, subtitles on a dark panel above them. The
 environment, passthrough, shape, placement and Reset screen tiles are off
-and read Not for 180/360. The 3D and 180/360 list starts with Auto, which
-names what the app found and where, and ends with a Swap eyes switch when
-the video is 3D.
+and read Not for 180/360. The 3D and 180/360 menu starts with Auto, which
+names what the app found and where. Under it are two switches of three,
+Video type (Flat, 180°, 360°) and 3D (Off, Side by side, Top and bottom),
+and for 3D the toggles Half-size pictures (flat only) and Swap eyes.
 
 The environment picker is a grid of pictures, three to a row, with the
 name under each and an accent check and ring on the current one.

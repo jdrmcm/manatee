@@ -1,5 +1,6 @@
 #include "app/player_ui.h"
 
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -641,6 +642,7 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   layout_ = v.layout;
   layoutPicked_ = v.layoutPicked;
   layoutFound_ = v.layoutFound;
+  frameAspect_ = float(s.frameAspect);
   layoutButton_->setSelected(!layout_.plain());
   curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
   curve_->setValue(v.sphere ? kAround : curved ? "Curved" : "Flat");
@@ -717,20 +719,20 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
 }
 
 void PlayerUI::syncLayoutPicker() {
-  VideoLayout plain = layout_;  // the rows are the layouts with the eyes not swapped
-  plain.swapEyes = false;
-  for (size_t i = 0; i < layoutItems_.size(); ++i) {
-    bool sel = i == 0 ? !layoutPicked_ : layoutPicked_ && allLayouts()[i - 1] == plain;
-    if (sel != layoutItems_[i]->selected) {
-      layoutItems_[i]->selected = sel;
-      layoutItems_[i]->invalidate();
-    }
+  if (!layoutAuto_) return;
+  if (layoutAuto_->selected == layoutPicked_) {
+    layoutAuto_->selected = !layoutPicked_;
+    layoutAuto_->invalidate();
   }
-  if (!layoutItems_.empty()) layoutItems_[0]->setDetail(foundText(layoutFound_));
-  if (layoutSwap_) {
-    layoutSwap_->setOn(layout_.swapEyes);
-    layoutSwap_->setVisible(layout_.stereo());
+  layoutAuto_->setDetail(foundText(layoutFound_));
+  for (int i = 0; i < 3; ++i) {
+    layoutKinds_[i]->setSelected(int(layout_.projection) == i);
+    layoutEyes_[i]->setSelected(int(layout_.packing) == i);
   }
+  layoutHalf_->setOn(layout_.squeezed);
+  layoutHalf_->setVisible(layout_.stereo() && !layout_.spherical());
+  layoutSwap_->setOn(layout_.swapEyes);
+  layoutSwap_->setVisible(layout_.stereo());
 }
 
 void PlayerUI::rebuildPicker(const PlayerState& s) {
@@ -738,8 +740,8 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   Node& root = picker.root;
   root.clearChildren();
   subScaleValue_ = nullptr;
-  layoutItems_.clear();
-  layoutSwap_ = nullptr;
+  layoutAuto_ = nullptr;
+  layoutHalf_ = layoutSwap_ = nullptr;
   root.padding = Insets::all(kMargin);
   root.align = Align::End;  // sits on the panel's bottom edge, grows upward
   root.justify = Align::End;
@@ -786,22 +788,42 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
   if (pickerKind_ == Picker::Layout) {
     auto* header = pickerBox_->add<Label>("3D and 180/360", th.textTitle, FontWeight::SemiBold);
     header->padding = Insets{18, 4, 16, 10};
-    auto* list = pickerBox_->add<ScrollList>();
-    list->align = Align::Stretch;
-    list->maxHeight = 400;
-    auto item = [&](const std::string& title, const std::string& detail, const std::string& id) {
-      auto* li = list->add<ListItem>(title, detail, false);
-      li->onActivate = [this, id] { if (act_.selectLayout) act_.selectLayout(id); };
-      layoutItems_.push_back(li);
+    pickerBox_->width = 600;
+    auto pick = [this](const VideoLayout& l) { if (act_.selectLayout) act_.selectLayout(layoutId(l)); };
+    layoutAuto_ = pickerBox_->add<ListItem>("Auto", foundText(layoutFound_), false);
+    layoutAuto_->onActivate = [this] { if (act_.selectLayout) act_.selectLayout(""); };
+    // A switch of three: one is always on.
+    auto choice = [&](const char* title, const std::array<const char*, 3>& names, browse::ActionButton* (&out)[3],
+                      std::function<void(int)> press) {
+      auto* l = pickerBox_->add<Label>(title, th.textSmall, FontWeight::SemiBold);
+      l->color = th.textDim;
+      l->padding = Insets{18, 12, 0, 4};
+      Node* r = pickerBox_->add<Node>();
+      r->axis = Axis::Row;
+      r->gap = 10;
+      r->padding = Insets{14, 0, 14, 4};
+      for (int i = 0; i < 3; ++i) {
+        out[i] = r->add<browse::ActionButton>(Icon::None, names[size_t(i)], browse::ActionButton::Kind::Choice);
+        out[i]->onActivate = [press, i] { press(i); };
+      }
     };
-    item("Auto", foundText(layoutFound_), "");
-    for (const VideoLayout& l : allLayouts()) item(layoutTitle(l), "", layoutId(l));
+    choice("Video type", {"Flat", "180\xC2\xB0", "360\xC2\xB0"}, layoutKinds_, [this, pick](int i) {
+      pick(withProjection(layout_, Projection(i), layoutFound_.layout, frameAspect_));
+    });
+    choice("3D", {"Off", "Side by side", "Top and bottom"}, layoutEyes_,
+           [this, pick](int i) { pick(withPacking(layout_, StereoPacking(i), frameAspect_)); });
+    layoutHalf_ = pickerBox_->add<Row>("Half-size pictures", Row::Kind::Toggle);
+    layoutHalf_->onActivate = [this, pick] {
+      VideoLayout l = layout_;
+      l.squeezed = !l.squeezed;
+      pick(l);
+    };
     layoutSwap_ = pickerBox_->add<Row>("Swap eyes", Row::Kind::Toggle);
     layoutSwap_->last = true;
-    layoutSwap_->onActivate = [this] {
+    layoutSwap_->onActivate = [this, pick] {
       VideoLayout l = layout_;
       l.swapEyes = !l.swapEyes;
-      if (act_.selectLayout) act_.selectLayout(layoutId(l));
+      pick(l);
     };
     syncLayoutPicker();
     root.invalidateLayout();
@@ -914,8 +936,8 @@ void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> rout
   picker.root.clearChildren();
   pickerBox_ = nullptr;
   subScaleValue_ = nullptr;
-  layoutItems_.clear();
-  layoutSwap_ = nullptr;
+  layoutAuto_ = nullptr;
+  layoutHalf_ = layoutSwap_ = nullptr;
   focus.setFocus(back);
 }
 
