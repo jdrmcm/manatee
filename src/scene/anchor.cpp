@@ -38,13 +38,19 @@ void springStep(T& x, T& vel, const T& goal, float omega, float dt) {
   x = goal + (e0 + b * dt) * ex;
 }
 
-Vec3 rotateY(float yaw, Vec3 v) { return Quat::axisAngle({0, 1, 0}, yaw).rotate(v); }
-
-// The head's or the anchor's facing as yaw and pitch, no roll.
-// anchorFromHead copes with looking straight up or down.
+// Where the head looks, as yaw and pitch, no roll. The yaw is the line of
+// sight's own. Only close to straight up or down, where that is undefined,
+// does the crown's direction take over, blended in so that a tilted head
+// makes no step.
 void yawPitchOf(const Pose& p, float& yaw, float& pitch) {
-  yaw = yawOf(anchorFromHead(p).forward());
-  pitch = std::asin(clampf(p.forward().y, -1, 1));
+  Vec3 f = p.forward(), up = p.up();
+  float s = clampf((std::fabs(f.y) - 0.96f) / 0.035f, 0, 1);
+  s = s * s * (3 - 2 * s);
+  Vec3 crown = f.y > 0 ? -up : up;
+  Vec3 look = normalize(Vec3{f.x, 0, f.z}), steep = normalize(Vec3{crown.x, 0, crown.z});
+  Vec3 dir = s <= 0 ? look : s >= 1 ? steep : lerp(look, steep, s);
+  yaw = std::atan2(-dir.x, -dir.z);
+  pitch = std::asin(clampf(f.y, -1, 1));
 }
 
 // Squeezes a lag past `soft` smoothly toward `max`.
@@ -83,30 +89,25 @@ Placement nextPlacement(Placement current, bool plane) {
 
 
 void PinFollow::pin(const Pose& head, const Pose& anchor) {
-  float hy, hp, ay, ap;
-  yawPitchOf(head, hy, hp);
-  yawPitchOf(anchor, ay, ap);
-  homeYaw_ = wrapAngle(ay - hy);
-  homePitch_ = ap - hp;
-  homePos_ = rotateY(-hy, anchor.position - head.position);
-  startFrom(anchor);
+  // The follower starts at the view.
+  yawPitchOf(head, yaw_, pitch_);
+  pitch_ = clampf(pitch_, -kMaxPitch, kMaxPitch);
+  pos_ = head.position;
+  yawVel_ = pitchVel_ = 0;
+  vel_ = {};
+  home_ = Pose{pos_, Quat::yawPitch(yaw_, pitch_)}.inverse() * anchor;
+  homeShare_ = 1;
+  homeVel_ = 0;
+  homing_ = false;
   moving_ = false;
   zone_ = 1;
 }
 
 void PinFollow::recenter(const Pose&) {
-  homeYaw_ = homePitch_ = 0;
-  homePos_ = {};
+  homing_ = true;
   if (!moving_) ++moves_;
   moving_ = true;
   zone_ = 0;
-}
-
-void PinFollow::startFrom(const Pose& anchor) {
-  yawPitchOf(anchor, yaw_, pitch_);
-  pos_ = anchor.position;
-  yawVel_ = pitchVel_ = 0;
-  vel_ = {};
 }
 
 bool PinFollow::update(const Pose& head, Pose& anchor, float dt, bool held) {
@@ -123,20 +124,13 @@ bool PinFollow::update(const Pose& head, Pose& anchor, float dt, bool held) {
     pin(head, anchor);
     return false;
   }
-  if (!moving_) {
-    // The caller's anchor is the truth at rest, but keep the unwrapped yaw.
-    float y;
-    yawPitchOf(anchor, y, pitch_);
-    yaw_ += wrapAngle(y - yaw_);
-    pos_ = anchor.position;
-  }
 
-  // Home as seen from the head now.
+  // Where the follower should be: the view now.
   float hy, hp;
   yawPitchOf(head, hy, hp);
-  float goalYaw = yaw_ + wrapAngle(hy + homeYaw_ - yaw_);
-  float goalPitch = clampf(hp + homePitch_, -kMaxPitch, kMaxPitch);
-  Vec3 goalPos = head.position + rotateY(hy, homePos_);
+  float goalYaw = yaw_ + wrapAngle(hy - yaw_);
+  float goalPitch = clampf(hp, -kMaxPitch, kMaxPitch);
+  Vec3 goalPos = head.position;
 
   // The error: yaw counts less toward the angle the higher the pitch.
   auto angleOff = [&](float ey, float ep, float pitch) { return std::hypot(ey * std::cos(pitch), ep); };
@@ -157,29 +151,38 @@ bool PinFollow::update(const Pose& head, Pose& anchor, float dt, bool held) {
     zone_ = 1;
   }
 
-  // The zone shrinks away while home is outside it, and grows back once
-  // the anchor has caught up.
+  // The zone shrinks away while the view is outside it, and grows back once
+  // the follower has caught up.
   if (share > 1)
     zone_ *= std::exp(-dt / kZoneCollapse);
   else if (share < kRegrowShare)
     zone_ = 1 - (1 - zone_) * std::exp(-dt / kZoneRegrow);
   // The spring pulls toward the part of the error past the zone: a goal
-  // between the anchor and home, never behind the anchor.
+  // between the follower and the view, never behind the follower.
   float fa = ea > 1e-9f ? std::max(0.0f, ea - zone_ * kZone) / ea : 0;
   float fl = el > 1e-9f ? std::max(0.0f, el - zone_ * kPosZone) / el : 0;
   springStep(yaw_, yawVel_, yaw_ + ey * fa, kOmega, dt);
   springStep(pitch_, pitchVel_, pitch_ + ep * fa, kOmega, dt);
   springStep(pos_, vel_, pos_ + e * fl, kOmega, dt);
-  if ((zone_ > 0.98f || share < kRegrowShare) && std::hypot(yawVel_ * std::cos(pitch_), pitchVel_) < kSettleTurn &&
+  if (homing_) {
+    springStep(homeShare_, homeVel_, 0.0f, kOmega, dt);
+    if (homeShare_ < 1e-4f) {
+      home_ = {};
+      homeShare_ = 1;
+      homeVel_ = 0;
+      homing_ = false;
+    }
+  }
+  if (!homing_ && (zone_ > 0.98f || share < kRegrowShare) && std::hypot(yawVel_ * std::cos(pitch_), pitchVel_) < kSettleTurn &&
       length(vel_) < kSettleSpeed) {
-    // At rest again until home leaves the zone.
+    // At rest again until the view leaves the zone.
     zone_ = 1;
     yawVel_ = pitchVel_ = 0;
     vel_ = {};
     moving_ = false;
   }
 
-  // What is shown trails home by no more than the cap. The spring's own
+  // What is shown trails the view by no more than the cap. The spring's own
   // state may trail further on a fast turn, up to twice the cap.
   ey = goalYaw - yaw_;
   ep = goalPitch - pitch_;
@@ -207,7 +210,9 @@ bool PinFollow::update(const Pose& head, Pose& anchor, float dt, bool held) {
   pitchOff_ = ep * ka;
   posOff_ = std::hypot(e.x * kl, e.z * kl);
   heightOff_ = e.y * kl;
-  anchor = Pose{showPos, Quat::yawPitch(wrapAngle(showYaw), showPitch)};
+  Pose home = home_;
+  if (homing_) home = {home_.position * homeShare_, slerp(Quat{}, home_.orientation, homeShare_)};
+  anchor = Pose{showPos, Quat::yawPitch(wrapAngle(showYaw), showPitch)} * home;
   return true;
 }
 

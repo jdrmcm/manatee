@@ -3405,9 +3405,36 @@ static void testPinned() {
     CHECK(near(anchor.position, head.position, 0.003f) && f.moves() == 2);
   }
 
-  // Home keeps the offset the screen was pinned with: 20 degrees right,
-  // 10 up and half a metre ahead stays that way after a turn and a look
-  // up.
+  // The screen keeps its direction and distance in view wherever the head
+  // turns, however the anchor sat when it was pinned: looking up, the
+  // anchor turned away, above or beside the head, the screen off center.
+  // Also with the head tilted, and looking steeply up and down.
+  for (float roll : {0.f, 8.f})
+    for (Pose anchor0 : {yawHead(0), yawHead(-40, {0.3f, 1.4f, 0.2f}), Pose{{0, 1.7f, -0.5f}, head2(-20, 10).orientation}})
+      for (Vec3 center : {Vec3{0, 1.2f, -2.2f}, Vec3{0.8f, -0.3f, -2}}) {
+        PinFollow f;
+        Pose anchor = anchor0, head = head2(5, 35);
+        ScreenPlacement sp;
+        sp.center = center;
+        sp.face();
+        Vec3 world = anchor.transform(center);
+        Vec3 seen = head.inverseTransform(world);
+        f.pin(head, anchor);
+        CHECK(near(anchor.transform(center), world, 1e-5f));  // pinning moves nothing
+        float worst = 0, tilt = 0;
+        for (Vec2 to : {Vec2{5, -30}, Vec2{-60, -55}, Vec2{-60, -70}, Vec2{100, 60}, Vec2{5, 35}}) {
+          Pose level = head2(to.x, to.y, {0.1f, 1.5f, 0});
+          head = level;
+          head.orientation = head.orientation * Quat::axisAngle({0, 0, 1}, radians(roll));
+          for (int i = 0; i < 300; ++i) f.update(head, anchor, dt, false);
+          worst = std::max(worst, length(level.inverseTransform(anchor.transform(center)) - seen));
+          Pose shown = ScreenGeometry::make(sp, anchor, 16.f / 9, 0).pose;
+          tilt = std::max(tilt, std::fabs(shown.right().y));
+        }
+        CHECK(worst < 0.02f && tilt < 1e-4f);
+      }
+
+  // So does the anchor: 20 degrees right, 10 up and half a metre ahead.
   {
     PinFollow f;
     Pose head = yawHead(0);
@@ -3415,8 +3442,8 @@ static void testPinned() {
     f.pin(head, anchor);
     for (int i = 1; i <= 90; ++i) f.update(head = head2(-90.0f * i / 90, 20.0f * i / 90), anchor, dt, false);
     for (int i = 0; i < 300; ++i) f.update(head, anchor, dt, false);
-    CHECK(std::fabs(yawDeg(anchor) + 110) < 0.15f && std::fabs(pitchDeg(anchor) - 30) < 0.15f && upright(anchor));
-    CHECK(near(anchorFromHead(head).inverseTransform(anchor.position), {0, 0, -0.5f}, 0.003f));
+    CHECK(near(head.inverseTransform(anchor.position), {0, 0, -0.5f}, 0.005f));
+    CHECK(angle(head.orientation.conjugate() * anchor.orientation, Quat::yawPitch(radians(-20), radians(10))) < 0.2f);
   }
 
   // A grab holds it and pins anew where the screen was left: turn 30

@@ -2068,28 +2068,34 @@ motion does not shake it. No controller needed. `PinFollow`
 (`scene/anchor.*`) is pure, with no clock, so the tests drive it with
 fixed steps.
 
-- It moves only the anchor: a position, a yaw and a pitch, never a roll,
-  so the screen stays upright whichever way you look. While pinned the
-  anchor may have pitch; leaving Pinned makes it level again, and the
-  app puts the placement in the level anchor so the screen does not move.
-- Home is where the anchor sat from the head when it was pinned or a
-  grab let go: a yaw and a pitch off the head's, and a position offset in
-  the head's level frame. A screen pinned off to one side, or above the
-  line of sight, stays there in view.
-- Every frame the target is home as seen from the head now, and the
-  anchor follows it on a critically damped spring, stepped with its exact
+- It moves only the anchor. While pinned the anchor may have pitch, and
+  roll when it sat off to one side; `ScreenGeometry` keeps the screen
+  itself level whichever way you look. Leaving Pinned makes the anchor
+  level again, and the app puts the placement in the level anchor so the
+  screen does not move.
+- The view is the head without its roll: position, yaw and pitch. The yaw
+  is the line of sight's own until close to straight up or down (74
+  degrees), where the crown's direction takes over bit by bit, so a tilted
+  head makes no step.
+- Home is the anchor's whole pose as seen from the view when it was pinned
+  or a grab let go. Wherever the anchor and the screen sat then, the
+  screen keeps its direction and distance in view. Adding the yaw and
+  pitch apart does not do this: the screen would turn about the anchor's
+  sideways axis rather than the head's, and drift as you look up or down.
+- A follower trails the view, and the anchor is home as seen from the
+  follower. It is on a critically damped spring, stepped with its exact
   solution, so it never overshoots or backs up and a long frame changes
   nothing. A step is 98% done in under 0.6 s; a 40 degree turn of the
   head in 0.45 s leaves the screen at home well within a second of the
   head stopping.
 - A soft dead zone filters jitter and breathing. At rest the anchor does
-  not move until home is 1.5 degrees or 2 cm away. The spring pulls only
+  not move until the view is 1.5 degrees or 2 cm away. The spring pulls only
   on the part of the error past the zone, so the pull grows from nothing
   at its edge and the start shows no snap. Once moving, the zone shrinks
   away (0.1 s), so the screen ends at home rather than at the zone's
   edge. Once the error is under a tenth of the zone the zone grows back
   (0.25 s) and the spring's damping brings the screen to rest; it then
-  stays put until home leaves the zone again.
+  stays put until the view leaves the zone again.
 - The lag is capped. Up to 8 degrees of trailing is the spring's own;
   past that it is squeezed smoothly toward 15 degrees (0.15 m toward
   0.3 m for position), so on a fast turn the screen keeps up with the
@@ -2099,7 +2105,7 @@ fixed steps.
   turning alone brings the screen round, at the same distance.
 - Grabbing, resizing and turning hold it still. On release the spot
   where the screen was left becomes home.
-- Recenter (a held stick click, R) keeps Pinned: home becomes straight
+- Recenter (a held stick click, R) keeps Pinned: home eases to straight
   ahead and the screen goes there, even from inside the zone. When the
   runtime moves its origin, a pinned screen stays where it is in view;
   only the room comes round.

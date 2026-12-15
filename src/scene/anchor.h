@@ -30,30 +30,30 @@ Placement nextPlacement(Placement current, bool plane);
 // pinned to your view, but moves smoothly instead of being stuck to the
 // head, so small head motion does not shake it.
 //
-// Home is where the anchor sat relative to the head (its yaw and pitch off
-// the head's, and its offset in the head's level frame) when it was pinned
-// or a grab let go. Every frame the target is home as seen from the head
-// now, and the anchor follows it on a critically damped spring (kOmega):
-// no overshoot, 98% of a step in under 0.6 s. The anchor takes yaw and
-// pitch, never roll, so the screen stays upright as you look up or down.
+// The view is the head with its roll left out: position, yaw and pitch.
+// Home is the anchor's whole pose as seen from the view when it was pinned
+// or a grab let go, so the screen keeps its direction and distance wherever
+// you look. A follower trails the view on a critically damped spring
+// (kOmega): no overshoot, 98% of a step in under 0.6 s. The anchor is home
+// as seen from the follower. A home off to one side can roll the anchor as
+// you look up or down; ScreenGeometry keeps the screen itself level.
 //
 // - A soft dead zone filters jitter and breathing: while the anchor rests
-//   it does not move until home is kZone (or kPosZone) away. The spring
+//   it does not move until the view is kZone (or kPosZone) away. The spring
 //   pulls only on the part of the error past the zone, so the pull grows
 //   from nothing at the edge: no snap when it starts. Once moving, the zone
-//   shrinks away (kZoneCollapse) so the anchor ends at home, not at the
-//   zone's edge. While the error is under kRegrowShare of the zone, the
+//   shrinks away (kZoneCollapse) so the follower ends at the view, not at
+//   the zone's edge. While the error is under kRegrowShare of the zone, the
 //   zone grows back (kZoneRegrow) and the spring's damping brings the
 //   anchor to rest; the next small motion then stays inside the zone.
-// - The lag is capped: past kSoftLag the angle the anchor trails home by
-//   is squeezed smoothly toward kMaxLag (kSoftLagPos, kMaxLagPos for
+// - The lag is capped: past kSoftLag the angle the follower trails by is squeezed smoothly toward kMaxLag (kSoftLagPos, kMaxLagPos for
 //   position), so a fast turn never leaves the screen behind.
 // Pure: no clock, no tracking, so the tests drive it with fixed steps.
 class PinFollow {
  public:
   // Tuning. The Frame shows about 110 degrees across; the default screen
   // is about 60 wide.
-  static constexpr float kZone = radians(1.5f);       // home this far off before the screen moves
+  static constexpr float kZone = radians(1.5f);       // the view this far off before the screen moves
   static constexpr float kPosZone = 0.02f;            // m, the same for position
   static constexpr float kZoneCollapse = 0.1f;        // s, the zone shrinks away once moving
   static constexpr float kZoneRegrow = 0.25f;         // s, and grows back once caught up
@@ -71,8 +71,8 @@ class PinFollow {
 
   // Home is `anchor` as it sits from `head` now; any move stops.
   void pin(const Pose& head, const Pose& anchor);
-  // Home straight ahead of the head (no offset), and move there now, even
-  // from inside the zone.
+  // Home straight ahead (no offset), and glide there now, even from inside
+  // the zone.
   void recenter(const Pose& head);
   // One step. `anchor` is the pinned anchor; it changes while it moves.
   // While `held` (a grab) nothing moves; on release home is where the
@@ -82,21 +82,21 @@ class PinFollow {
   bool moving() const { return moving_; }
   // Times it started moving from rest.
   int moves() const { return moves_; }
-  // How far home is from the anchor now (radians; m sideways and up).
+  // How far the view is from the follower now (radians; m sideways and up).
   float yawOff() const { return yawOff_; }
   float pitchOff() const { return pitchOff_; }
   float posOff() const { return posOff_; }
   float heightOff() const { return heightOff_; }
-  // Current speed of the anchor's yaw (rad/s), for tests.
+  // Current speed of the follower's yaw (rad/s), for tests.
   float turnSpeed() const { return yawVel_; }
 
  private:
-  void startFrom(const Pose& anchor);
-
-  // Home: yaw and pitch off the head's, position in the head's level frame.
-  float homeYaw_ = 0, homePitch_ = 0;
-  Vec3 homePos_;
-  // The spring's state: yaw (unwrapped), pitch and position, with speeds.
+  // Home: the anchor as seen from the view. After a recenter it eases from
+  // there to straight ahead: `homeShare_` of it is left.
+  Pose home_;
+  float homeShare_ = 1, homeVel_ = 0;
+  bool homing_ = false;
+  // The follower: yaw (unwrapped), pitch and position, with speeds.
   float yaw_ = 0, pitch_ = 0, yawVel_ = 0, pitchVel_ = 0;
   Vec3 pos_, vel_;
   float zone_ = 1;  // share of the dead zone in force, 0..1

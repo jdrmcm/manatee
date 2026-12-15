@@ -18,8 +18,9 @@ turned round midway), the pinned follow (still under jitter of half a degree, a 
 breathing sway, with the head tilted; turns in yaw, pitch and both that
 end at home with a soft start, no overshoot, no backing up and no step in
 speed, the same path at 90 and 45 Hz; a fast turn that never trails by
-more than the cap; walking and sitting down; a home off to one side and
-above; a grab that pins anew; looking straight up; position lost;
+more than the cap; walking and sitting down; a screen that keeps its spot
+in view through looks up, down and aside, wherever the anchor sat and with
+the head tilted; a grab that pins anew; looking straight up; position lost;
 switching between Follow, Lock and Pinned; recenter, also from inside
 the zone), environments (info.json kept to its limits, the
 folders in order with a user folder replacing a bundled one and broken
