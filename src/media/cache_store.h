@@ -27,7 +27,9 @@ class CacheStore {
 
   // `updated` gets the Unix time the value was stored.
   bool get(const std::string& key, std::string& value, int64_t* updated = nullptr);
-  void put(const std::string& key, const std::string& value);
+  // `durable`: synced to disk before it returns, so it survives power loss
+  // (the store is in WAL mode with synchronous=NORMAL otherwise).
+  void put(const std::string& key, const std::string& value, bool durable = false);
   void erase(const std::string& key);
   // Removes every key starting with `prefix`.
   void erasePrefixed(const std::string& prefix);

@@ -985,7 +985,9 @@ done; Start over plays from 0.
 `media/playback_session.*` reports start when the file opens, progress
 every 10 s and on pause or seek, stop when leaving, and at the natural end
 reports stop at the end and marks the item played. It also saves the
-position on the device every 3 s (see Progress and sync).
+position on the device every 3 s (see Progress and sync). Reports go out
+one at a time, in order, on a thread of their own: a progress report the
+server took after the stop would start the session again.
 
 The resume rule matches Jellyfin's defaults (MinResumePct 5, MaxResumePct
 90; `stopResult` and `resumePoint` in `media/model.h`). A stop at 90% of
@@ -1267,6 +1269,26 @@ Conflict rule (`planSync`):
   flag of an unsent change, else the item's own), so its newer position
   still goes up; a finish sends position 0.
 - Nothing is sent when both already agree (within a second).
+
+A playback that never sent its stop (a crash, a dead battery, no network
+at the end) needs more. Jellyfin keeps the session playing and moves its
+position on by itself, a second each second (`StartAutomaticProgress`),
+until the session has had no report for 5 minutes; its idle check (every
+5 minutes) then stops the item at that position and saves it with the
+stop's date. The item comes back minutes past where it was left, or past
+90% and played, gone from Continue Watching, and the rule above takes the
+server's copy since its date is later. So from the start report until
+the server answers the stop, the playback is kept in the store
+(`OpenPlaybacks`, key `playing/<user>`, written durably with each position
+save). A sync pass first handles any left over from an earlier run, or
+from a stop that failed (`recoverPlaybacks`): it reads the server's user
+data and, unless it shows a play somewhere else since (`planRecovery`:
+dated more than 11 minutes after the last save, or a position the
+server's clock could not have reached), sends the missing stop with the
+last position the device saw, then `POST /UserItems/{id}/UserData` with
+the resume rule's result and the last save's date, which undoes a played
+flag the clock set. The local row is saved to match, clean. Items playing
+now, or whose stop is still on its way, are left alone.
 
 Once per user, the pass also clears resume points that older versions
 left behind: items the server lists as resumable that are played, past

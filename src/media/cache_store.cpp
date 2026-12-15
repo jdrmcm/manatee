@@ -122,15 +122,20 @@ bool CacheStore::get(const std::string& key, std::string& value, int64_t* update
   return true;
 }
 
-void CacheStore::put(const std::string& key, const std::string& value) {
+void CacheStore::put(const std::string& key, const std::string& value, bool durable) {
   std::lock_guard<std::mutex> lock(mu_);
   if (!db_) return;
-  Stmt st(db_, "INSERT OR REPLACE INTO entries(key, value, updated) VALUES(?1, ?2, ?3)");
-  if (!st) return;
-  sqlite3_bind_text(st.s, 1, key.data(), int(key.size()), SQLITE_TRANSIENT);
-  sqlite3_bind_text(st.s, 2, value.data(), int(value.size()), SQLITE_TRANSIENT);
-  sqlite3_bind_int64(st.s, 3, int64_t(std::time(nullptr)));
-  if (sqlite3_step(st.s) != SQLITE_DONE) LOGW("cache write failed");
+  if (durable) exec(db_, "PRAGMA synchronous=FULL");
+  {
+    Stmt st(db_, "INSERT OR REPLACE INTO entries(key, value, updated) VALUES(?1, ?2, ?3)");
+    if (st) {
+      sqlite3_bind_text(st.s, 1, key.data(), int(key.size()), SQLITE_TRANSIENT);
+      sqlite3_bind_text(st.s, 2, value.data(), int(value.size()), SQLITE_TRANSIENT);
+      sqlite3_bind_int64(st.s, 3, int64_t(std::time(nullptr)));
+      if (sqlite3_step(st.s) != SQLITE_DONE) LOGW("cache write failed");
+    }
+  }
+  if (durable) exec(db_, "PRAGMA synchronous=NORMAL");
 }
 
 void CacheStore::erase(const std::string& key) {

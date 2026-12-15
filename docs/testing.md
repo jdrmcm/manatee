@@ -37,7 +37,10 @@ moved once with their contents, a new folder winning, an old app still
 running, a failed rename; a card's folder and marker; the old unit), the download queue against a fake
 transport (a dropped connection resumed with a range, pause and resume,
 quitting mid-transfer and resuming on the next start, not enough space),
-and the sync rule, local progress surviving a reopen, the subtitle
+and the sync rule, local progress surviving a reopen, a playback that died
+before its stop (stopped where it was left on the next sync, a played flag
+from the server's clock undone, a play elsewhere since left alone, kept
+while the server is away), playback reports in order, the subtitle
 choice, the audio and subtitle choice (language codes, track ranking,
 which choice wins), the page stack (replace, back to a page below), and
 for Seerr: JSON mapping (results, movie and show details,

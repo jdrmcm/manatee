@@ -1,6 +1,7 @@
 #include "media/jellyfin_repository.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <random>
@@ -81,7 +82,15 @@ JellyfinRepository::JellyfinRepository(Session session, CacheStore* store, net::
 JellyfinRepository::~JellyfinRepository() {
   *alive_ = false;
   pool_.clear();
+  reports_.clear();
   *cancel_ = true;
+}
+
+void JellyfinRepository::flush(int ms) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  reports_.waitIdle(ms);
+  int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count());
+  pool_.waitIdle(std::max(0, left));
 }
 
 net::Response JellyfinRepository::send(net::Request r, const std::string& path) {
@@ -609,7 +618,7 @@ void JellyfinRepository::reportStart(const Playable& p, double position, bool pa
             {"CanSeek", true}};
   if (playerReport) jf::addPlayerReport(j, playerReport(p));
   std::string body = j.dump();
-  pool_.post([this, body] { post("/Sessions/Playing", body); });
+  reports_.post([this, body] { post("/Sessions/Playing", body); });
 }
 
 void JellyfinRepository::reportProgress(const Playable& p, double position, bool paused) {
@@ -619,7 +628,7 @@ void JellyfinRepository::reportProgress(const Playable& p, double position, bool
             {"CanSeek", true},            {"EventName", "timeupdate"}};
   if (playerReport) jf::addPlayerReport(j, playerReport(p));
   std::string body = j.dump();
-  pool_.post([this, body] { post("/Sessions/Playing/Progress", body); });
+  reports_.post([this, body] { post("/Sessions/Playing/Progress", body); });
 }
 
 void JellyfinRepository::reportStop(const Playable& p, double position) {
@@ -637,9 +646,11 @@ void JellyfinRepository::reportStop(const Playable& p, double position) {
     }
   }
   std::string body = j.dump();
-  pool_.post([this, body] {
-    post("/Sessions/Playing/Stopped", body);
+  std::string id = p.item.id;
+  reports_.post([this, body, id] {
+    net::Response res = post("/Sessions/Playing/Stopped", body);
     ++userDataVersion_;
+    if (onStopReported) onStopReported(id, res.ok());
   });
 }
 

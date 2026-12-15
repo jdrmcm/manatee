@@ -211,6 +211,11 @@ class LibraryRepository : public Repository {
   std::string authHeader_;
 
   std::unique_ptr<LocalStates> states_;
+  // Before online_: its report thread ends them.
+  std::unique_ptr<OpenPlaybacks> open_;
+  std::mutex liveMu_;
+  std::vector<std::string> live_;      // items playing now, reported to the server
+  std::vector<std::string> stopping_;  // their stop report not answered yet
   std::unique_ptr<DownloadManager> downloads_;
   std::unique_ptr<OfflineRepository> offlineRepo_;
   std::unique_ptr<JellyfinRepository> online_;

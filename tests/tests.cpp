@@ -1687,6 +1687,168 @@ static void testSync() {
 }
 
 
+// A playback that died before its stop: the next sync stops it where it was
+// left, undoing what Jellyfin's own clock did to it meanwhile, but leaves a
+// copy alone that came from somewhere else since.
+static void testOpenPlayback() {
+  using namespace media;
+  const int64_t T = 1800000000000;  // the last save, Unix ms
+  const int64_t minute = 60000;
+  OpenPlayback o;
+  o.itemId = "m1";
+  o.runtime = 1000;
+  o.position = 600;
+  o.updated = T;
+  // The server's last progress report lags a few seconds: stop at 600.
+  RecoveryPlan p = planRecovery(o, {false, 595, T - 5000});
+  CHECK(p.stop && !p.played && near(float(p.position), 600));
+  // Stopped idle 7 minutes later at the clock's position.
+  p = planRecovery(o, {false, 600 + 420, T + 7 * minute});
+  CHECK(p.stop && !p.played && near(float(p.position), 600));
+  // The clock ran past 90%: the server holds it as played.
+  o.position = 850;
+  p = planRecovery(o, {true, 0, T + 8 * minute});
+  CHECK(p.stop && !p.played && near(float(p.position), 850));
+  // A rewatch stays played.
+  o.wasPlayed = true;
+  p = planRecovery(o, {true, 0, T + 8 * minute});
+  CHECK(p.stop && p.played && near(float(p.position), 850));
+  o.wasPlayed = false;
+  // Played somewhere else since: hours later, further than the clock
+  // could go, or back from where it was.
+  CHECK(!planRecovery(o, {false, 300, T + 3 * 60 * minute}).stop);
+  CHECK(!planRecovery(o, {false, 990, T + 1 * minute}).stop);
+  o.position = 100;
+  CHECK(!planRecovery(o, {true, 0, T + 2 * minute}).stop);  // 90% is 800 s away
+  o.position = 600;
+  CHECK(!planRecovery(o, {false, 200, T + 2 * minute}).stop);
+  // Past 90% when it died: the resume rule.
+  o.position = 950;
+  p = planRecovery(o, {false, 940, T - 5000});
+  CHECK(p.stop && p.played && p.position == 0);
+
+  std::string dir = tempDir("manatee-test-open");
+  {
+    CacheStore store;
+    store.open(dir + "/meta.db");
+    OpenPlaybacks open(&store, "playing/u");
+    OpenPlayback a;
+    a.itemId = "m1";
+    a.mediaSourceId = "src1";
+    a.playSessionId = "ps1";
+    a.runtime = 1000;
+    a.position = 10;
+    open.begin(a);
+    open.progress("m1", 600);
+    a.itemId = "m2";
+    open.begin(a);
+    open.end("m2");
+    LocalStates states(&store);
+    states.save("m1", 603, false);  // the device's last save, then the crash
+  }
+  CacheStore store;
+  store.open(dir + "/meta.db");
+  OpenPlaybacks open(&store, "playing/u");
+  LocalStates states(&store);
+  auto all = open.all();
+  CHECK(all.size() == 1 && all[0].itemId == "m1" && all[0].playSessionId == "ps1" && near(float(all[0].position), 600));
+
+  // The server ran the clock to 92% and stopped it there, 8 minutes on.
+  struct Sent {
+    std::string method, path, body;
+  };
+  std::vector<Sent> sent;
+  bool down = true;
+  int64_t idleStop = all[0].updated + 8 * minute;
+  SendFn send = [&](const std::string& m, const std::string& path, const std::string& body) {
+    net::Response r;
+    if (down) {
+      r.error = "Couldn't connect to server";
+      return r;
+    }
+    sent.push_back({m, path, body});
+    r.status = 200;
+    if (m == "GET")
+      r.body = nlohmann::json{{"Played", true}, {"PlaybackPositionTicks", 0}, {"LastPlayedDate", isoFromMs(idleStop)}}.dump();
+    return r;
+  };
+  // No server: kept for the next pass.
+  CHECK(!recoverPlaybacks(open, states, "u", {}, send) && open.all().size() == 1);
+  down = false;
+  // Playing again now: left to that playback.
+  CHECK(recoverPlaybacks(open, states, "u", {"m1"}, send) && sent.empty() && open.all().size() == 1);
+  CHECK(recoverPlaybacks(open, states, "u", {}, send));
+  CHECK(sent.size() == 3 && sent[1].path == "/Sessions/Playing/Stopped");
+  auto stop = nlohmann::json::parse(sent[1].body);
+  CHECK(stop["PlaySessionId"] == "ps1" && stop["MediaSourceId"] == "src1" &&
+        stop["PositionTicks"] == jf::secondsToTicks(600));
+  auto data = nlohmann::json::parse(sent[2].body);
+  CHECK(data["Played"] == false && data["PlaybackPositionTicks"] == jf::secondsToTicks(600) &&
+        data["LastPlayedDate"] == isoFromMs(all[0].updated));
+  LocalState l;
+  CHECK(states.get("m1", l) && !l.dirty && near(float(l.position), 600) && !l.played);
+  CHECK(open.all().empty());
+  // Gone from the store too.
+  OpenPlaybacks again(&store, "playing/u");
+  CHECK(again.all().empty());
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// Playback reports reach the server in the order they were made, so a
+// progress report never lands after the stop.
+class SlowReports : public net::Transport {
+ public:
+  std::mutex mu;
+  std::atomic<int> started{0};
+  std::vector<std::string> order;  // as they finish
+  net::Response send(const net::Request& r) override {
+    // The first requests take longest: a pool would reorder them.
+    int n = started++;
+    std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, 40 - 10 * n)));
+    nlohmann::json j = nlohmann::json::parse(r.body, nullptr, false);
+    std::string what = r.url.substr(r.url.find("/Sessions/")) + ":" +
+                       std::to_string(j.value("PositionTicks", int64_t(0)) / 10000000);
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      order.push_back(what);
+    }
+    net::Response res;
+    res.status = 204;
+    return res;
+  }
+};
+
+static void testReportOrder() {
+  using namespace media;
+  MainQueue main;
+  SlowReports t;
+  CacheStore store;
+  CHECK(store.open(":memory:"));
+  Session s;
+  s.serverUrl = "http://fake";
+  s.userId = "u";
+  s.accessToken = "t";
+  std::vector<std::string> stopped;
+  {
+    JellyfinRepository repo(s, &store, &t, &main, 6);
+    repo.onStopReported = [&](const std::string& id, bool ok) {
+      if (ok) stopped.push_back(id);
+    };
+    Playable p;
+    p.item.id = "m1";
+    repo.reportStart(p, 1, false);
+    repo.reportProgress(p, 2, true);
+    repo.reportProgress(p, 3, false);
+    repo.reportStop(p, 4);
+    repo.flush(3000);
+  }
+  CHECK(t.order.size() == 4);
+  CHECK(t.order.size() == 4 && t.order[0] == "/Sessions/Playing:1" && t.order[1] == "/Sessions/Playing/Progress:2" &&
+        t.order[2] == "/Sessions/Playing/Progress:3" && t.order[3] == "/Sessions/Playing/Stopped:4");
+  CHECK(stopped.size() == 1 && stopped[0] == "m1");
+}
+
 // Synthetic head streams: the screen, as the runtime would draw it from its
 // own head pose, must stay put in view and change smoothly.
 static void testStabilizer() {
@@ -6167,6 +6329,8 @@ int main() {
   testOldName();
   testDownloads();
   testSync();
+  testOpenPlayback();
+  testReportOrder();
   testResumeRule();
   testSeerrMapping();
   testRequestStates();

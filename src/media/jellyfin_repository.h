@@ -33,10 +33,13 @@ class JellyfinRepository : public Repository {
   // Main thread, when a report is made: what remote controls read
   // (media/jellyfin_remote.h). Unset: plain reports.
   std::function<PlayerReport(const Playable&)> playerReport;
+  // Report thread, once the stop report for `itemId` got an answer (or
+  // none: `ok` false).
+  std::function<void(const std::string& itemId, bool ok)> onStopReported;
   // Requests queued or running.
-  bool busy() const { return !pool_.idle(); }
+  bool busy() const { return !pool_.idle() || !reports_.idle(); }
   // Waits up to `ms` for queued reports to go out (before quitting).
-  void flush(int ms) { pool_.waitIdle(ms); }
+  void flush(int ms);
 
   void home(Callback<Home> cb) override;
   void item(const std::string& id, Callback<Item> cb) override;
@@ -100,6 +103,10 @@ class JellyfinRepository : public Repository {
   std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   mutable TaskPool pool_;  // last: its threads stop before the members they use go
+  // Playback reports go out one at a time, in order. A progress report the
+  // server took after the stop would start the session again, and with it
+  // the server's own clock (see media/sync.h).
+  TaskPool reports_{1, "mt-jf-report"};
 };
 
 // Sign-in steps, blocking; run them off the main thread.

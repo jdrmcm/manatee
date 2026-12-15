@@ -104,6 +104,7 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
     : opts_(std::move(o)), store_(store), transport_(transport), main_(main), volumes_(volumes) {
   prefs_ = opts_.prefs;
   states_ = std::make_unique<LocalStates>(store_);
+  open_ = std::make_unique<OpenPlaybacks>(store_, "playing/" + opts_.session.userId);
   downloads_ = std::make_unique<DownloadManager>(store_, transport_, main_, volumes_, opts_.artDir,
                                                  opts_.folderPrefix);
   if (!opts_.volume.empty()) downloads_->setVolume(opts_.volume);
@@ -132,6 +133,12 @@ LibraryRepository::LibraryRepository(Options o, CacheStore* store, net::Transpor
     jfBase_ = std::make_shared<ServerBase>(opts_.session.serverUrl, opts_.session.localUrl);
     online_ = std::make_unique<JellyfinRepository>(opts_.session, store_, transport_, main_, 6, jfBase_);
     online_->playerReport = [this](const Playable& p) { return playerReport ? playerReport(p) : PlayerReport{}; };
+    // Kept until the server has the stop; a sync pass sends it otherwise.
+    online_->onStopReported = [this](const std::string& id, bool ok) {
+      if (ok) open_->end(id);
+      std::lock_guard<std::mutex> lock(liveMu_);
+      if (auto it = std::find(stopping_.begin(), stopping_.end(), id); it != stopping_.end()) stopping_.erase(it);
+    };
     authHeader_ = jf::authHeader(jf::deviceName(), opts_.session.deviceId, JellyfinRepository::kVersion,
                                  opts_.session.accessToken);
     net::Transport* t = transport_;
@@ -434,8 +441,16 @@ void LibraryRepository::syncPass() {
     return transport_->send(r);
   };
   int sent = 0, kept = 0;
-  bool reached = true;
-  for (const LocalState& l : states_->dirty()) {
+  std::vector<std::string> live;
+  {
+    std::lock_guard<std::mutex> lock(liveMu_);
+    live = live_;
+    live.insert(live.end(), stopping_.begin(), stopping_.end());
+  }
+  // Stops the last run never sent first, so the rule below sees the
+  // server's copy as it should be.
+  bool reached = recoverPlaybacks(*open_, *states_, s.userId, live, send);
+  for (const LocalState& l : reached ? states_->dirty() : std::vector<LocalState>{}) {
     net::Response res = send("GET", "/UserItems/" + l.itemId + "/UserData?userId=" + s.userId, "");
     if (!res.error.empty() || res.status == 0 || res.status >= 500) {
       reached = res.status != 0 && res.error.empty();
@@ -1068,7 +1083,21 @@ ImageRequest LibraryRepository::trickplayTile(const Playable& p, int tile) const
 }
 
 void LibraryRepository::reportStart(const Playable& p, double position, bool paused) {
-  if (!offline_ && online_ && !isWebId(p.item.id)) online_->reportStart(p, position, paused);
+  if (offline_ || !online_ || isWebId(p.item.id)) return;
+  // Kept until the server takes the stop (see media/sync.h).
+  OpenPlayback o;
+  o.itemId = p.item.id;
+  o.mediaSourceId = p.mediaSourceId;
+  o.playSessionId = p.playSessionId;
+  o.runtime = p.item.runtime;
+  o.wasPlayed = p.item.user.played;
+  o.position = position;
+  open_->begin(o);
+  {
+    std::lock_guard<std::mutex> lock(liveMu_);
+    if (std::find(live_.begin(), live_.end(), p.item.id) == live_.end()) live_.push_back(p.item.id);
+  }
+  online_->reportStart(p, position, paused);
 }
 
 void LibraryRepository::reportProgress(const Playable& p, double position, bool paused) {
@@ -1077,6 +1106,12 @@ void LibraryRepository::reportProgress(const Playable& p, double position, bool 
 }
 
 void LibraryRepository::reportStop(const Playable& p, double position) {
+  bool live;
+  {
+    std::lock_guard<std::mutex> lock(liveMu_);
+    live = std::erase(live_, p.item.id) > 0;
+  }
+  if (live) open_->progress(p.item.id, position);
   // The resume rule (media/model.h). PlaybackSession tells the server
   // about a finish with setPlayed.
   StopResult r = stopResult(position, p.item.runtime);
@@ -1085,6 +1120,10 @@ void LibraryRepository::reportStop(const Playable& p, double position) {
   else
     savePosition(p, r == StopResult::NoResume ? 0 : position);
   if (!offline_ && online_ && !isWebId(p.item.id)) {
+    if (live) {
+      std::lock_guard<std::mutex> lock(liveMu_);
+      stopping_.push_back(p.item.id);  // the sync leaves it to the report
+    }
     online_->reportStop(p, position);
     scheduleSync(3000);
   }
@@ -1097,6 +1136,12 @@ void LibraryRepository::savePosition(const Playable& p, double position) {
   LocalState l;
   bool played = states_->get(p.item.id, l) && l.dirty ? l.played : p.item.user.played;
   states_->save(p.item.id, position, played);
+  bool live;
+  {
+    std::lock_guard<std::mutex> lock(liveMu_);
+    live = std::find(live_.begin(), live_.end(), p.item.id) != live_.end();
+  }
+  if (live) open_->progress(p.item.id, position);
 }
 
 void LibraryRepository::setPlayed(const std::string& itemId, bool played, Callback<UserState> cb) {
