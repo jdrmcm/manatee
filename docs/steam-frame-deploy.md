@@ -374,9 +374,21 @@ error of type 0x5000003`). Patch 0013 waits for the format and sets the
 capture queue up once. After it, ten H.264 clips played in hardware, with
 three seeks each, and the kernel log showed no firmware crash.
 
-Seeking in hdr10-4k still makes the driver give up the session (`session
-error received 0x4000005: insufficient resources`), as it did before. The
-decode now fails at once and mpv goes on in software, about 0.1 s later.
+### Seeking dropped some videos to software (found and fixed)
+
+On some HEVC streams the driver refuses the flush of every seek with
+`EBUSY` and gives up the session (`session error received 0x4000005:
+insufficient resources`): hdr10-4k and 5400x2700 8-bit at 60 fps do this,
+5760x2880 10-bit and 7680x3840 10-bit do not. Asking for 8 or 12 capture
+buffers instead of 20 changes nothing. One seek then put the video on the
+processor.
+
+Patch 0015 opens a new session with the first packet after the seek, which
+takes 0.01 to 0.08 s. 45 seeks in a row in hdr10-4k and 10 in the
+5400x2700 clip stayed in hardware, with memory and open files steady. The
+picture after four seeks is the software decoder's, exactly in 8-bit and
+within rounding in 10-bit (PSNR 74 dB). The kernel still logs the session
+errors.
 
 ### Largest picture (tested)
 

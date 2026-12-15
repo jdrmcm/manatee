@@ -1,0 +1,139 @@
+V4L2 decoders: open a new session when the driver refuses a flush.
+
+On some streams iris (Steam Frame) answers the flush of a seek with EBUSY
+and "session error: insufficient resources". The session is lost, and the
+decode failed for good, so one seek put the video on the processor.
+
+Open the device again with the first packet after the flush, which is a
+keyframe with its parameter sets. The HDR10 metadata carries over. A
+session that gave no picture is not replaced: that fails as before, and
+the player goes to software.
+
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -64,6 +64,9 @@
+     /* packets queued since the start or the last flush */
+     int sent_since_flush;
+ 
++    /* the driver refused a flush: open a new session for the next packet */
++    int reopen;
++
+     /* a source change event has been handled */
+     int source_changed;
+ 
+@@ -76,7 +79,7 @@
+     struct v4l2_rect visible;
+ 
+     /* MANATEE_V4L2_FAIL_AFTER: fail after this many frames (tests), and
+-     * the frames returned so far */
++     * the frames returned so far (by this session) */
+     int fail_after, frames_out;
+ 
+     /* the Q10C converter for this decoder (v4l2_q10c.c), or NULL */
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -258,23 +258,73 @@
+ {
+     int ret = ff_v4l2_context_dequeue_frame(&s->capture, frame, timeout);
+ 
+-    if (!ret && s->fail_after > 0 && ++s->frames_out >= s->fail_after) {
++    if (!ret)
++        s->frames_out++;
++    if (!ret && s->fail_after > 0 && s->frames_out >= s->fail_after) {
+         av_log(avctx, AV_LOG_ERROR, "failing after %d frames (MANATEE_V4L2_FAIL_AFTER)\n", s->frames_out);
+         s->failed = 1;
+     }
+     return ret;
+ }
+ 
++static av_cold int v4l2_decode_init(AVCodecContext *avctx);
++
++/* Replaces a session the driver gave up at a flush with a new one, which
++ * starts with the first packet after the flush. Pictures the caller still
++ * holds keep their part of the old one alive. */
++static int v4l2_reopen(AVCodecContext *avctx)
++{
++    V4L2m2mPriv *priv = avctx->priv_data;
++    V4L2m2mContext *s = priv->context;
++    AVMasteringDisplayMetadata mastering = s->mastering;
++    AVContentLightMetadata light = s->light;
++    int has_mastering = s->has_mastering, has_light = s->has_light;
++    AVPacket pkt = { 0 };
++    int ret;
++
++    ret = ff_decode_get_packet(avctx, &pkt);
++    if (ret < 0)
++        return ret;
++
++    av_log(avctx, AV_LOG_VERBOSE, "opening a new session after a refused flush\n");
++    ff_v4l2_m2m_codec_end(priv);
++    ret = v4l2_decode_init(avctx);
++    s = priv->context;
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "can't open a new session (%s)\n", av_err2str(ret));
++        if (s)
++            s->failed = 1;
++        av_packet_unref(&pkt);
++        return AVERROR(EINVAL);
++    }
++    s->mastering     = mastering;
++    s->light         = light;
++    s->has_mastering = has_mastering;
++    s->has_light     = has_light;
++    if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        v4l2_read_hevc_sei(s, &pkt);
++    av_packet_move_ref(&s->buf_pkt, &pkt);
++    return 0;
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+-    V4L2Context *const capture = &s->capture;
+-    V4L2Context *const output = &s->output;
++    V4L2Context *capture, *output;
+     int ret;
+ 
+     if (!s || s->failed)
+         return AVERROR(EINVAL);
+ 
++    if (s->reopen) {
++        ret = v4l2_reopen(avctx);
++        if (ret < 0)
++            return ret;
++        s = ((V4L2m2mPriv*)avctx->priv_data)->context;
++    }
++    capture = &s->capture;
++    output  = &s->output;
++
+     /* libavcodec calls again after EOF; the drain is over, do not wait. */
+     if (s->draining && capture->done)
+         return AVERROR_EOF;
+@@ -382,7 +432,7 @@
+     output = &s->output;
+ 
+     av_packet_unref(&s->buf_pkt);
+-    if (s->failed)
++    if (s->failed || s->reopen)
+         return;
+ 
+     /* Drop the bitstream still queued. */
+@@ -407,10 +457,15 @@
+     }
+ 
+     if (ret) {
+-        /* Iris refuses at times (EBUSY), and the session is lost then. Fail,
+-         * so that the player goes to software. */
+-        av_log(avctx, AV_LOG_ERROR, "flush refused (%s)\n", av_err2str(ret));
+-        s->failed = 1;
++        /* Iris refuses at times (EBUSY), and the session is lost then. Start
++         * a new one at the next packet. If this one gave no picture, a new
++         * one would do no better: fail, so that the player goes to
++         * software. */
++        av_log(avctx, s->frames_out ? AV_LOG_WARNING : AV_LOG_ERROR, "flush refused (%s)\n", av_err2str(ret));
++        if (s->frames_out)
++            s->reopen = 1;
++        else
++            s->failed = 1;
+         return;
+     }
