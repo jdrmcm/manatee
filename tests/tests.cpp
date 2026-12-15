@@ -2696,6 +2696,29 @@ static void testPinned() {
   auto same = [&](const Pose& a, const Pose& b) {
     return near(a.position, b.position, 1e-6f) && angle(a.orientation, b.orientation) < 1e-3f;
   };
+  {
+    // A screen off to one side stays level when the pinned anchor pitches,
+    // and keeps its own roll.
+    for (float rollDeg : {0.f, 10.f}) {
+      ScreenPlacement sp;
+      sp.center = {1.2f, -0.3f, -2.2f};
+      sp.roll = radians(rollDeg);
+      sp.face();
+      for (float pitchDeg : {-45.f, -20.f, 30.f, 60.f}) {
+        Pose anchor{{0, 1.6f, 0}, Quat::yawPitch(radians(25), radians(pitchDeg))};
+        ScreenGeometry g = ScreenGeometry::make(sp, anchor, 16.f / 9, 0);
+        Vec3 right = g.pose.orientation.rotate({1, 0, 0});
+        Vec3 d = g.pose.orientation.rotate({0, 0, -1});
+        Vec3 level = normalize(cross(d, Vec3{0, 1, 0}));  // right of the line of sight, level
+        float roll = degrees(std::atan2(dot(cross(level, right), d), dot(level, right)));
+        CHECK(std::fabs(roll + rollDeg) < 0.01f || std::fabs(roll - rollDeg) < 0.01f);
+        // The facing still points from the anchor's view at the screen.
+        Pose raw = anchor * Pose{sp.center, sp.orientation};
+        CHECK(near(d, raw.orientation.rotate({0, 0, -1}), 1e-5f));
+        CHECK(near(g.pose.position, anchor.transform(sp.center), 1e-5f));
+      }
+    }
+  }
   // A follower pinned with the anchor right at the head, facing ahead.
   auto pinned = [&](PinFollow& f, Pose& anchor, const Pose& head) {
     anchor = anchorFromHead(head);

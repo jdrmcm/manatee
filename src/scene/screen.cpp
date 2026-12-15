@@ -103,6 +103,15 @@ bool easeShown(ScreenPlacement& s, const ScreenPlacement& t, float k, bool follo
 ScreenGeometry ScreenGeometry::make(const ScreenPlacement& p, const Pose& anchor, float aspect, float curveAmount) {
   ScreenGeometry g;
   g.pose = anchor * Pose{p.center, p.orientation};
+  // A pitched anchor (pinned, looking up or down) turns a screen that sits
+  // off to one side about its line of sight. Rebuild the facing from yaw and
+  // pitch so the screen stays level, then put back its own roll. Straight
+  // up or down the yaw is undefined, so the pose stays as it is.
+  Vec3 d = g.pose.orientation.rotate({0, 0, -1});
+  if (std::fabs(d.y) < 0.999f) {
+    float yaw = std::atan2(-d.x, -d.z), pitch = std::asin(clampf(d.y, -1, 1));
+    g.pose.orientation = (Quat::yawPitch(yaw, pitch) * Quat::axisAngle({0, 0, 1}, p.roll)).normalized();
+  }
   g.width = p.width;
   g.height = p.width / std::max(aspect, 0.1f);
   if (aspect < 1) {
