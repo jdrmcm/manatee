@@ -380,17 +380,16 @@ decode now fails at once and mpv goes on in software, about 0.1 s later.
 
 ### Largest picture (tested)
 
-The driver lists sizes up to 8192x8192. With the 20 capture buffers the
-app uses, 8-bit HEVC works at 6400x3200 and not at 6720x3360:
+The driver lists sizes up to 8192x8192. With FFmpeg's usual 20 capture
+buffers, 8-bit HEVC works at 6400x3200 and not at 6720x3360:
 `VIDIOC_STREAMON` returns `ENOMEM`, and the kernel logs `session error
 received 0x1000006` and a videobuf2 warning. The firmware does not
-restart, and the decoder works again for the next file. Larger files play
-in software.
+restart, and the decoder works again for the next file.
 
-With patch 0013 and 8 capture buffers, 6720x3360 and 7680x3840 8-bit
-decode in hardware (the table below, from the same small tool). Before the
-patch 8 buffers failed too. The app does not do this yet, and 7680x3840
-10-bit and 8192x4096 have not been tried this way.
+Patch 0014 asks for 8 buffers above 6400x3200 (before patch 0013, 8
+failed too). 7680x3840 HEVC then plays in hardware through mpv, 8-bit at
+30 fps and 10-bit at 60 fps, with three seeks each. 8192x4096 still fails
+the same way and plays in software.
 
 Decode speed, HEVC, from a small tool on the bundled libavcodec that also
 copies each picture out, as mpv does:

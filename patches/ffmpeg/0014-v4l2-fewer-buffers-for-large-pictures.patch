@@ -1,0 +1,21 @@
+V4L2 decoders: fewer capture buffers for very large pictures.
+
+With 20 capture buffers iris (Steam Frame) runs out of memory above
+6400x3200: VIDIOC_STREAMON returns ENOMEM and the player goes to software.
+Ask for 8 there. 7680x3840 then decodes in hardware, 8 and 10-bit. The
+driver grants more when the stream needs them.
+
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -102,6 +102,11 @@
+ 
+     /* 4. init the capture context now that we have the capture format */
+     if (!capture->buffers) {
++        /* Iris runs out of memory with 20 pictures above 6400x3200 and
++         * decodes 7680x3840 with 8. It grants more when the stream needs
++         * them. */
++        if ((int64_t)capture->format.fmt.pix_mp.width * capture->format.fmt.pix_mp.height > 6400 * 3200)
++            capture->num_buffers = FFMIN(priv->num_capture_buffers, 8);
+         ret = ff_v4l2_context_init(capture);
+         if (ret == AVERROR(EINVAL) && tries++ < 5) {
+             /* The driver settles the stream's format a few ms after the
