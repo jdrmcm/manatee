@@ -359,14 +359,38 @@ format again and makes new buffers. After it, 5760x2880 and 3840x2160
 10-bit start in hardware every time (4 and 7 runs), and the first 40
 pictures of each match software decoding exactly.
 
+### H.264 in Matroska stalled at the start (found and fixed)
+
+H.264 in an MKV file gave no picture: the decoder stalled for 2 s and the
+decode failed. FFmpeg set the capture queue up before the driver had read
+the stream's format, and again when the driver announced it. mpv flushes
+the decoder after the first packet of a Matroska file, and that flush fell
+between the two. The driver then refused `V4L2_DEC_CMD_START` (`EBUSY`)
+and gave up the session. The same clip through mpv's lavf demuxer, which
+does not flush there, played.
+
+Some H.264 starts and seeks also crashed the firmware (`received system
+error of type 0x5000003`). Patch 0013 waits for the format and sets the
+capture queue up once. After it, ten H.264 clips played in hardware, with
+three seeks each, and the kernel log showed no firmware crash.
+
+Seeking in hdr10-4k still makes the driver give up the session (`session
+error received 0x4000005: insufficient resources`), as it did before. The
+decode now fails at once and mpv goes on in software, about 0.1 s later.
+
 ### Largest picture (tested)
 
-The driver lists sizes up to 8192x8192, but 8-bit HEVC works at 6400x3200
-and not at 6720x3360. 7680x3840 (8 and 10-bit) and 8192x4096 (8-bit) fail
-too. `VIDIOC_STREAMON` returns `ENOMEM`, with 20 capture buffers or with
-8, and the kernel logs `session error received 0x1000006` and a videobuf2
-warning. The firmware does not restart, and the decoder works again for the
-next file. Larger files play in software.
+The driver lists sizes up to 8192x8192. With the 20 capture buffers the
+app uses, 8-bit HEVC works at 6400x3200 and not at 6720x3360:
+`VIDIOC_STREAMON` returns `ENOMEM`, and the kernel logs `session error
+received 0x1000006` and a videobuf2 warning. The firmware does not
+restart, and the decoder works again for the next file. Larger files play
+in software.
+
+With patch 0013 and 8 capture buffers, 6720x3360 and 7680x3840 8-bit
+decode in hardware (the table below, from the same small tool). Before the
+patch 8 buffers failed too. The app does not do this yet, and 7680x3840
+10-bit and 8192x4096 have not been tried this way.
 
 Decode speed, HEVC, from a small tool on the bundled libavcodec that also
 copies each picture out, as mpv does:
@@ -377,6 +401,8 @@ copies each picture out, as mpv does:
 | 5760x2880 8-bit | 126 |
 | 5760x2880 10-bit | 158 to 168 |
 | 6400x3200 8-bit | 128 |
+| 6720x3360 8-bit, 8 capture buffers | 108 |
+| 7680x3840 8-bit, 8 capture buffers | 70 and 97 (two runs) |
 
 ### Failure in the middle of a file (found and fixed)
 

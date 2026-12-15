@@ -1,0 +1,259 @@
+V4L2 decoders: wait for the stream's format before the capture setup.
+
+The wrapper set the capture queue up right after the first packet, while
+the driver was still reading the stream's headers, and did it again when
+the driver announced the format. On iris (Steam Frame) that went wrong in
+two ways. mpv's Matroska demuxer makes mpv flush after the first packet;
+the flush fell between the two setups, V4L2_DEC_CMD_START was refused, the
+session died and no picture came (H.264 in Matroska stalled for 2 s on
+every start). And the firmware crashed at times (system error 0x5000003).
+
+Wait up to 0.5 s for the source change event, then set the capture queue
+up once, as the V4L2 decoder interface asks. Drivers that announce nothing
+go on as before. Ask for the announced bit depth first, since iris also
+takes the 8-bit format guessed before for a 10-bit stream.
+
+When the same format is announced again, restart the capture queue instead
+of sending V4L2_DEC_CMD_START, which iris takes as an error before a last
+buffer. Fail the decode when a flush is refused, so that the player goes
+to software. Wait at most 1 s for pictures in use when the format changes.
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -181,18 +181,24 @@
+     }
+ }
+ 
+-static int v4l2_start_decode(V4L2Context *ctx)
++int ff_v4l2_context_restart_capture(V4L2Context *ctx)
+ {
+-    struct v4l2_decoder_cmd cmd = {
+-        .cmd = V4L2_DEC_CMD_START,
+-        .flags = 0,
+-    };
+-    int ret;
++    int i, ret;
+ 
+-    ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_DECODER_CMD, &cmd);
+-    if (ret)
+-        return AVERROR(errno);
++    if (!ctx->streamon || !ctx->buffers)
++        return 0;
+ 
++    ret = ff_v4l2_context_set_status(ctx, VIDIOC_STREAMOFF);
++    if (!ret)
++        ret = ff_v4l2_context_set_status(ctx, VIDIOC_STREAMON);
++    if (ret)
++        return ret;
++    for (i = 0; i < ctx->num_buffers; i++) {
++        V4L2Buffer *b = &ctx->buffers[i];
++        if (b->status == V4L2BUF_IN_DRIVER || b->status == V4L2BUF_AVAILABLE ||
++            (b->status == V4L2BUF_RET_USER && !atomic_load(&b->context_refcount)))
++            ff_v4l2_buffer_enqueue(b);
++    }
+     return 0;
+ }
+ 
+@@ -246,9 +252,20 @@
+         s->capture.height = v4l2_get_height(&cap_fmt);
+         s->capture.width = v4l2_get_width(&cap_fmt);
+         s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
++        /* Ask for the announced depth first. Iris also takes the format
++         * guessed before, 8-bit for a 10-bit stream. */
++        s->capture.av_pix_fmt = cap_fmt.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC10C ? AV_PIX_FMT_P010 :
++            ff_v4l2_format_v4l2_to_avfmt(cap_fmt.fmt.pix_mp.pixelformat, AV_CODEC_ID_RAWVIDEO);
+     } else {
+-        v4l2_start_decode(ctx);
+-        return 0;
++        /* The same format again, as after a flush. Iris takes
++         * V4L2_DEC_CMD_START before it has flagged a last buffer as an error
++         * and gives up the session, so restart the capture queue. */
++        ret = ff_v4l2_context_restart_capture(&s->capture);
++        if (ret < 0) {
++            av_log(logger(ctx), AV_LOG_ERROR, "can't restart the capture queue (%s)\n", av_err2str(ret));
++            s->failed = 1;
++        }
++        return ret;
+     }
+ 
+     s->reinit = 1;
+@@ -272,6 +289,30 @@
+     return 1;
+ }
+ 
++int ff_v4l2_context_wait_source_change(V4L2Context *ctx, int timeout)
++{
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++    struct pollfd pfd = { .fd = s->fd, .events = POLLPRI };
++    int ret;
++
++    while (!s->source_changed) {
++        do {
++            ret = poll(&pfd, 1, timeout);
++        } while (ret < 0 && errno == EINTR);
++
++        /* POLLERR alone: the driver took the input and wants more. */
++        if (ret <= 0 || !(pfd.revents & POLLPRI))
++            return 0;
++
++        ret = v4l2_handle_event(ctx);
++        if (ret < 0)
++            return ret;
++        if (!ret) /* another event, or one that could not be read */
++            return 0;
++    }
++    return 1;
++}
++
+ static int v4l2_stop_decode(V4L2Context *ctx)
+ {
+     struct v4l2_decoder_cmd cmd = {
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -184,4 +184,24 @@
+  */
+ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* f);
+ 
++/**
++ * Restarts the capture queue on the same buffers: drops decoded pictures not
++ * yet returned and gives the driver every buffer the caller does not hold.
++ *
++ * @param[in] ctx The capture V4L2Context.
++ * @return 0 on success, a negative error code if the driver refuses.
++ */
++int ff_v4l2_context_restart_capture(V4L2Context *ctx);
++
++/**
++ * Waits for the driver to announce the stream's format, before the capture
++ * queue is set up, and takes the format over.
++ *
++ * @param[in] ctx The capture V4L2Context.
++ * @param[in] timeout Milliseconds to wait.
++ * @return 1 if the format is known, 0 if the driver announced nothing, a
++ *         negative error code if the format is of no use.
++ */
++int ff_v4l2_context_wait_source_change(V4L2Context *ctx, int timeout);
++
+ #endif // AVCODEC_V4L2_CONTEXT_H
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -27,6 +27,7 @@
+ #include <unistd.h>
+ #include <dirent.h>
+ #include <fcntl.h>
++#include <time.h>
+ #include "libavcodec/avcodec.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/pixdesc.h"
+@@ -223,8 +224,18 @@
+      *    to queue new buffers.
+      */
+     av_log(log_ctx, AV_LOG_DEBUG, "waiting for user to release AVBufferRefs\n");
+-    if (atomic_load(&s->refcount))
+-        while(sem_wait(&s->refsync) == -1 && errno == EINTR);
++    if (atomic_load(&s->refcount)) {
++        struct timespec until;
++        clock_gettime(CLOCK_REALTIME, &until);
++        until.tv_sec += 1;
++        while ((ret = sem_timedwait(&s->refsync, &until)) == -1 && errno == EINTR);
++        if (ret) {
++            /* The caller may hold them until this call returns. */
++            av_log(log_ctx, AV_LOG_ERROR, "%u pictures still in use, can't change the capture format\n",
++                   atomic_load(&s->refcount));
++            return AVERROR(EBUSY);
++        }
++    }
+ 
+     ff_v4l2_q10c_close(s);
+     ff_v4l2_context_release(&s->capture);
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -57,6 +57,17 @@
+     if (capture->streamon)
+         return 0;
+ 
++    /* 1.1 wait for the driver to read the stream's format, as the V4L2
++     * decoder interface asks. Setting the capture queue up while iris is
++     * still reading it can crash the firmware. Drivers that announce
++     * nothing go on with the format they report now. */
++    if (!s->source_changed) {
++        ret = ff_v4l2_context_wait_source_change(capture, 500);
++        if (ret < 0)
++            return ret;
++        av_log(avctx, AV_LOG_VERBOSE, ret ? "format announced before setup\n" : "no format announced\n");
++    }
++
+ retry:
+     /* 2. get the capture format */
+     capture->format.type = capture->type;
+@@ -256,7 +267,7 @@
+     V4L2Context *const output = &s->output;
+     int ret;
+ 
+-    if (s->failed)
++    if (!s || s->failed)
+         return AVERROR(EINVAL);
+ 
+     /* libavcodec calls again after EOF; the drain is over, do not wait. */
+@@ -357,9 +368,13 @@
+ static void v4l2_decode_flush(AVCodecContext *avctx)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+-    V4L2Context *const capture = &s->capture;
+-    V4L2Context *const output = &s->output;
+-    int i;
++    V4L2Context *capture, *output;
++    int i, ret = 0;
++
++    if (!s)
++        return;
++    capture = &s->capture;
++    output = &s->output;
+ 
+     av_packet_unref(&s->buf_pkt);
+     if (s->failed)
+@@ -367,29 +382,31 @@
+ 
+     /* Drop the bitstream still queued. */
+     if (output->streamon) {
+-        ff_v4l2_context_set_status(output, VIDIOC_STREAMOFF);
++        ret = ff_v4l2_context_set_status(output, VIDIOC_STREAMOFF);
+         for (i = 0; i < output->num_buffers; i++)
+             output->buffers[i].status = V4L2BUF_AVAILABLE;
+-        ff_v4l2_context_set_status(output, VIDIOC_STREAMON);
++        if (!ret)
++            ret = ff_v4l2_context_set_status(output, VIDIOC_STREAMON);
+     }
+ 
+-    if (s->draining) {
++    if (!ret && s->draining) {
+         /* Leave the stopped state of a drain. Cycling the capture queue
+          * instead leaves iris returning nothing. */
+         struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_START };
+         if (ioctl(s->fd, VIDIOC_DECODER_CMD, &cmd))
+-            av_log(avctx, AV_LOG_WARNING, "V4L2_DEC_CMD_START failed\n");
+-    } else if (capture->streamon && capture->buffers) {
++            ret = AVERROR(errno);
++    } else if (!ret) {
+         /* Drop decoded pictures not yet returned. Buffers the caller still
+          * holds go back when it releases them. */
+-        ff_v4l2_context_set_status(capture, VIDIOC_STREAMOFF);
+-        ff_v4l2_context_set_status(capture, VIDIOC_STREAMON);
+-        for (i = 0; i < capture->num_buffers; i++) {
+-            V4L2Buffer *b = &capture->buffers[i];
+-            if (b->status == V4L2BUF_IN_DRIVER || b->status == V4L2BUF_AVAILABLE ||
+-                (b->status == V4L2BUF_RET_USER && !atomic_load(&b->context_refcount)))
+-                ff_v4l2_buffer_enqueue(b);
+-        }
++        ret = ff_v4l2_context_restart_capture(capture);
++    }
++
++    if (ret) {
++        /* Iris refuses at times (EBUSY), and the session is lost then. Fail,
++         * so that the player goes to software. */
++        av_log(avctx, AV_LOG_ERROR, "flush refused (%s)\n", av_err2str(ret));
++        s->failed = 1;
++        return;
+     }
+ 
+     s->draining = 0;
