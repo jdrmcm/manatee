@@ -8,7 +8,8 @@ or mirror an iPhone over AirPlay. Later, home shows the same choices
 until a server is signed in, and Settings, Server, Jellyfin signs in.
 
 Files lists the Videos folder in the home folder and any microSD card or
-USB drive. A file plays as it is, with no server.
+USB drive. A file plays as it is, with no server. Pointing at a video
+shows a picture from the middle of it.
 
 ## Sign-in
 

@@ -134,6 +134,12 @@ state the last input left.
 - `CardRow`, `FactColumn` and `LinkTile` (detail and person pages): a
   titled row of cards; a heading over label and value pairs; a link as a
   small QR code that lifts like a card and opens large.
+- The Files page's still (`files_screen.cpp`): a 480x270 well under the
+  places with the picture whole in it, then its length and size, then the
+  file's whole name, up to five lines. It fades in over the last one
+  (0.2 s); a faint film icon shows where there is no picture. It fades out
+  on a folder. The places scroll when there are more than three, so the
+  still keeps its room.
 - `ScrubBar`: a thin track that thickens under the ray, a thumb that
   appears with it, the time in a small dark bubble with the preview above.
 

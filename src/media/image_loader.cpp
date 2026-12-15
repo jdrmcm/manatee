@@ -93,7 +93,9 @@ bool readAll(const std::string& path, std::string& out) {
   return !out.empty();
 }
 
-uint64_t fnv(const std::string& s) {
+}  // namespace
+
+uint64_t cacheHash(const std::string& s) {
   uint64_t h = 1469598103934665603ull;
   for (char c : s) {
     h ^= uint8_t(c);
@@ -127,8 +129,6 @@ void trimDir(const std::string& dir, int64_t maxBytes) {
   }
 }
 
-}  // namespace
-
 std::shared_ptr<DecodedImage> decodeImage(const uint8_t* d, size_t n) {
   if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8) return decodeJpeg(d, n);
   if (n >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return decodePng(d, n);
@@ -159,7 +159,7 @@ std::string ImageLoader::pathFor(const std::string& key) const {
   std::lock_guard<std::mutex> lock(mu_);
   if (dir_.empty()) return {};
   char name[24];
-  std::snprintf(name, sizeof name, "%016llx", (unsigned long long)fnv(key));
+  std::snprintf(name, sizeof name, "%016llx", (unsigned long long)cacheHash(key));
   return dir_ + "/" + std::string(name, 2) + "/" + name;
 }
 

@@ -42,6 +42,7 @@
 #include "scene/tracking.h"
 #include "ui/focus.h"
 #include "ui/panel.h"
+#include "video/still_cache.h"
 #include "video/video_backend.h"
 #include "video/video_layout.h"
 
@@ -239,6 +240,8 @@ class App : public browse::BrowserHost {
   void welcomeSeen() override;
   void playFile(const std::string& path) override;
   std::vector<media::LocalPlace> localPlaces() const override;
+  StillCache* stills() override { return stills_.get(); }
+  std::string pickedLayout(const std::string& path) const override;
   double now() const override { return time_; }
   const media::Session* jellyfinSession() const override { return session_.valid() ? &session_ : nullptr; }
   void seerrLinked(const media::SeerrSession& s) override;
@@ -513,6 +516,7 @@ class App : public browse::BrowserHost {
   media::CacheStore store_;
   std::unique_ptr<media::ImageLoader> images_;
   std::unique_ptr<TextureCache> textures_;
+  std::unique_ptr<StillCache> stills_;
   std::unique_ptr<media::SystemVolumes> volumeSource_;
   std::unique_ptr<media::VolumeList> volumes_;
 #if MANATEE_YOUTUBE

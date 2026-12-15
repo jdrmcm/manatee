@@ -33,7 +33,12 @@ file permissions, virtual list scrolling and node reuse, the store
 migration from version 1, volume listing from a fake mount table (escaped
 names, markers, a card taken out), the Files page's places from a fake mount
 table, its folder listing (folders first, by name, hidden entries and
-other files left out) and its item ids, the move from the old name (folders
+other files left out) and its item ids, its stills (the middle, one eye's
+part and shape, the tone curve, software decoders only, the cache key,
+nothing made for a sweep, stopped for another file, for none and for a
+video, found on disk by the next run, closing with the worker stuck;
+broken files, and with the `ffmpeg` program, else skipped, real ones: cut
+short, no index, sound only, cover art, wide pixels, turned, 3D, HDR), the move from the old name (folders
 moved once with their contents, a new folder winning, an old app still
 running, a failed rename; a card's folder and marker; the old unit), the download queue against a fake
 transport (a dropped connection resumed with a range, pause and resume,
@@ -606,6 +611,26 @@ Look for the other eye's colours at the edges, at the back of a 360 clip
 
 When the script picks a subtitle, give mpv a moment after `wait-loaded`
 (`wait 0.3`), as the track list may come after the size.
+
+## Files page stills
+
+The page lists `Videos` in `$HOME`, so give it a home of its own:
+
+```sh
+mkdir -p /tmp/mt-home/Videos
+ln -s "$PWD"/media/*.mkv "$PWD"/media/*.mp4 /tmp/mt-home/Videos/
+HOME=/tmp/mt-home ./build/manatee --headless --mute --offline --verbose --config-dir /tmp/mt --size 1600x900 \
+  --script "wait 1; open-files; wait-idle; shot-screen /tmp/mt/first.png; point 0.5 0.4; wait-idle;
+            shot-screen /tmp/mt/hover.png; move 0.5 0.8 0.6; wait-idle; quit"
+```
+
+`--verbose` logs each still and the time it took: one for the first row,
+one for the hover and one where the glide ends, none on the way. Remove
+`cache/stills` in the config folder to make them again.
+
+On a desktop PC (Ryzen 7 9800X3D) a still took about 11 ms for 1080p
+H.264, 30 to 60 ms for 4K 10-bit HEVC and 55 ms for 7680x3840 HEVC, with
+the files already in memory. Not yet measured on the headset.
 
 ## Tracking faults
 

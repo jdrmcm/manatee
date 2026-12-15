@@ -9,7 +9,7 @@ builds.
 ## Build
 
 Needs CMake, Ninja, a C++20 compiler and the development files for mpv,
-FreeType, HarfBuzz, libpng, libjpeg-turbo, libwebp, zlib, libcurl, SQLite,
+FFmpeg, FreeType, HarfBuzz, libpng, libjpeg-turbo, libwebp, zlib, libcurl, SQLite,
 nlohmann-json, EGL, SDL3 and the OpenXR loader.
 
 ```sh

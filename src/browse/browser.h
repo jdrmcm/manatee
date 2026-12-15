@@ -28,6 +28,10 @@
 #include "ui/panel.h"
 #include "ui/widgets.h"
 
+namespace mt {
+class StillCache;
+}
+
 namespace mt::browse {
 
 // What the browser needs from the app.
@@ -51,6 +55,10 @@ class BrowserHost {
   virtual void playFile(const std::string& path) {}
   // Where the Files page looks: Videos, then cards and USB drives.
   virtual std::vector<media::LocalPlace> localPlaces() const { return {}; }
+  // Stills of the videos there, null for none, and the layout picked for a
+  // file in the player ("" for none).
+  virtual StillCache* stills() { return nullptr; }
+  virtual std::string pickedLayout(const std::string& path) const { return {}; }
   virtual double now() const = 0;
   // The Jellyfin session (for approving Seerr's code), null if none.
   virtual const media::Session* jellyfinSession() const { return nullptr; }

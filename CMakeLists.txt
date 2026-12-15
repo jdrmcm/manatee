@@ -29,6 +29,8 @@ option(MANATEE_Q10C "Build libmanatee_q10c, the Steam Frame's 10-bit decode help
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+# The stills on the Files page (video/still_maker.cpp).
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
 pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
 pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
@@ -119,6 +121,8 @@ add_library(manatee_core STATIC
   src/ui/panel.cpp
   src/video/mpv_backend.cpp
   src/video/video_layout.cpp
+  src/video/still_maker.cpp
+  src/video/still_cache.cpp
   src/scene/screen.cpp
   src/scene/overlay_cards.cpp
   src/scene/tracking.cpp
@@ -179,7 +183,7 @@ target_compile_definitions(manatee_core PUBLIC
   MANATEE_VERSION="${PROJECT_VERSION}" MANATEE_SOURCE_URL="${MANATEE_SOURCE_URL}")
 
 target_link_libraries(manatee_core PUBLIC
-  manatee_media PkgConfig::MPV PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
+  manatee_media PkgConfig::MPV PkgConfig::FFMPEG PkgConfig::FREETYPE PkgConfig::HARFBUZZ PkgConfig::EGL PkgConfig::PNG
   ${CMAKE_DL_LIBS})
 
 # libdns_sd.so.1 for the headset bundle: UxPlay registers its services

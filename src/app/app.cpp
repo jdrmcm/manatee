@@ -383,6 +383,12 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     envThumbDir_ = std::filesystem::absolute(cacheRoot_ + "/environment-thumbs", ec).string();
   }
   refreshEnvironments();
+  {
+    std::error_code ec;
+    StillCache::Options so;
+    so.dir = std::filesystem::absolute(cacheRoot_ + "/stills", ec).string();
+    stills_ = std::make_unique<StillCache>(std::move(so), &mainQueue_);
+  }
 #if MANATEE_YOUTUBE
   // yt-dlp and Deno live beside the downloads, outside the app bundle, so
   // they can be updated on their own.
@@ -496,6 +502,7 @@ void App::shutdown() {
   if (repo_) repo_->flush(2000);  // let the stop report out
   saveConfig();
   browser_.reset();
+  stills_.reset();
 #if MANATEE_YOUTUBE
   lounge_.reset();  // tells a connected phone the screen went
 #endif
@@ -654,7 +661,8 @@ void App::showControls(bool show) {
 bool App::wantsText() const { return mode_ == Mode::Browse && browser_ && browser_->wantsText(); }
 
 bool App::idle() const {
-  return !animating_ && mainQueue_.empty() && (!textures_ || !textures_->busy()) && (!repo_ || !repo_->busy());
+  return !animating_ && mainQueue_.empty() && (!textures_ || !textures_->busy()) &&
+         (!stills_ || !stills_->busy()) && (!repo_ || !repo_->busy());
 }
 
 // ---------------------------------------------------------------- comfort
@@ -1691,6 +1699,10 @@ std::vector<media::LocalPlace> App::localPlaces() const {
   const char* home = std::getenv("HOME");
   return media::localPlaces(home ? home : "", volumeSource_ ? volumeSource_->mounts() : std::string(),
                             volumes_ ? volumes_->removablePrefixes : std::vector<std::string>{});
+}
+
+std::string App::pickedLayout(const std::string& path) const {
+  return repo_ ? repo_->trackPrefs(media::fileScope(media::localFileItem(path))).layout : std::string();
 }
 
 void App::playFile(const std::string& path) {
@@ -2983,6 +2995,8 @@ void App::update(const InputFrame& in) {
       if (ui::Node* f = browser_->defaultFocus(); f && f->shown()) focus_.setFocus(f);
     }
   }
+  // No stills while a video plays or opens.
+  if (stills_) stills_->endFrame(mode_ == Mode::Browse);
   if (textures_ && textures_->busy()) moving |= !mainQueue_.empty();
 
   // Handles: in while a pointer moves on the screen or drags it, out once

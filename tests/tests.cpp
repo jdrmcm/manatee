@@ -95,6 +95,8 @@
 #include "input/gestures.h"
 #include "video/decode_policy.h"
 #include "video/display_rate.h"
+#include "video/still_cache.h"
+#include "video/still_maker.h"
 #include "video/video_layout.h"
 #include "app/player_ui.h"
 #include "ui/collections.h"
@@ -1318,6 +1320,278 @@ static void testLocalFiles() {
   CHECK(it.name == "My Film.2019" && it.kind == ItemKind::Video && isPlayable(it));
   CHECK(localFileItem("/a.mkv").id != localFileItem("/b.mkv").id);
   CHECK(localFileItem("/a.mkv").id == localFileItem("/a.mkv").id);
+  std::filesystem::remove_all(dir);
+}
+
+// Stills for the Files page: where they come from, what part of the frame
+// they show, the cache and its worker.
+static void testStillShape() {
+  CHECK(stillTime(120) == 60 && stillTime(0.5) == 0.25);
+  CHECK(stillTime(0) == 0 && stillTime(-3) == 0 && stillTime(NAN) == 0 && stillTime(INFINITY) == 0);
+
+  auto shape = [](const char* id, int w, int h, double sar = 1) {
+    VideoLayout l;
+    CHECK(layoutFromId(id, l));
+    return stillShape(l, w, h, sar, 640, 480);
+  };
+  auto sized = [](const StillShape& s, int w, int h) { return s.width == w && s.height == h; };
+  auto crop = [](const StillShape& s, int x, int y, int w, int h) {
+    return s.crop.x == x && s.crop.y == y && s.crop.w == w && s.crop.h == h;
+  };
+  StillShape s = shape("flat", 1920, 1080);
+  CHECK(sized(s, 640, 360) && crop(s, 0, 0, 1920, 1080));
+  CHECK(sized(shape("flat", 320, 180), 320, 180));          // never larger than the video
+  CHECK(sized(shape("flat", 720, 576, 64 / 45.0), 640, 360));  // a DVD's wide pixels
+  CHECK(sized(shape("flat", 1080, 1920), 270, 480));
+  // One eye, at a film's shape whether its half is squeezed or not.
+  s = shape("sbs-half", 1920, 1080);
+  CHECK(sized(s, 640, 360) && crop(s, 2, 0, 956, 1080));
+  s = shape("sbs-full", 3840, 1080);
+  CHECK(sized(s, 640, 360) && crop(s, 2, 0, 1916, 1080));
+  s = shape("tb-half", 1920, 1080);
+  CHECK(sized(s, 640, 360) && crop(s, 0, 2, 1920, 536));
+  s = shape("tb-full-swap", 1920, 2160);  // the left eye is the lower half
+  CHECK(sized(s, 640, 360) && crop(s, 0, 1082, 1920, 1076));
+  s = shape("180-sbs", 7680, 3840);
+  CHECK(sized(s, 480, 480) && crop(s, 2, 0, 3836, 3840));
+  CHECK(sized(shape("360", 3840, 1920), 640, 320));
+  CHECK(sized(shape("360-tb", 3840, 3840), 640, 320));
+  s = shape("flat", 10000, 10);
+  CHECK(s.width == 640 && s.height >= 8);
+
+  // SDR white stays near white, the peak lands on 1, always rising.
+  CHECK(near(toneMap(0.3f, 10), 0.3f) && near(toneMap(0.5f, 10), 0.5f) && near(toneMap(10, 10), 1, 1e-3f));
+  CHECK(toneMap(1, 10) > 0.6f && toneMap(1, 10) < 0.95f && near(toneMap(0.8f, 1), 0.8f) && toneMap(5, 1) == 1);
+  for (float x = 0; x < 9.9f; x += 0.1f) CHECK(toneMap(x + 0.1f, 10) > toneMap(x, 10));
+
+  // Software decoders only.
+  bool h264 = false, hevc = false;
+  for (const std::string& n : stillDecoders()) {
+    CHECK(n.find("v4l2m2m") == std::string::npos && n.find("cuvid") == std::string::npos &&
+          n.find("_qsv") == std::string::npos);
+    h264 |= n == "h264";
+    hevc |= n == "hevc";
+  }
+  CHECK(h264 && hevc);
+}
+
+static void testStillCache() {
+  std::string dir = tempDir("manatee-test-stills");
+  std::string key = StillCache::keyFor("/v/a.mkv", 10, 20, "");
+  CHECK(key == StillCache::keyFor("/v/a.mkv", 10, 20, ""));
+  CHECK(key != StillCache::keyFor("/v/b.mkv", 10, 20, "") && key != StillCache::keyFor("/v/a.mkv", 11, 20, ""));
+  CHECK(key != StillCache::keyFor("/v/a.mkv", 10, 21, "") && key != StillCache::keyFor("/v/a.mkv", 10, 20, "180-sbs"));
+  CHECK(StillCache::fileFor("/c", key) == StillCache::fileFor("/c", key));
+  CHECK(StillCache::fileFor("/c", key) != StillCache::fileFor("/c", key + "x"));
+
+  std::atomic<int> made{0}, stopped{0};
+  StillCache::Options o;
+  o.dir = dir + "/stills";
+  o.dwellMs = 40;
+  o.make = [&](const std::string& path, const std::string&, const std::atomic<bool>& cancel, VideoStill& out,
+               std::string& error) {
+    if (path == "/slow") {
+      while (!cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      ++stopped;
+      return false;
+    }
+    ++made;
+    out.duration = 61.5;
+    out.videoWidth = 1920;
+    out.videoHeight = 1080;
+    if (path == "/broken") return false;
+    out.width = 64;
+    out.height = 36;
+    out.rgb.assign(64 * 36 * 3, 200);
+    return true;
+  };
+  MainQueue q;
+  // Frames as the app runs them, until `path` is known.
+  auto ask = [&](StillCache& c, const char* path, int ms = 2000) -> const StillInfo* {
+    for (int t = 0; t < ms; t += 2) {
+      q.drain();
+      const StillInfo* s = c.get(path, 1, 2);
+      c.endFrame(true);
+      if (s) return s;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return nullptr;
+  };
+  {
+    StillCache c(o, &q);
+    // A ray sweeping over rows makes nothing.
+    for (int i = 0; i < 20; ++i) ask(c, ("/sweep" + std::to_string(i)).c_str(), 4);
+    CHECK(made == 0 && c.busy());
+    const StillInfo* s = ask(c, "/a");
+    CHECK(s && s->ok && made == 1 && !c.busy());
+    CHECK(s && near(float(s->duration), 61.5f) && s->videoWidth == 1920 && s->videoHeight == 1080);
+    CHECK(s && s->file.rfind(o.dir, 0) == 0);
+    CHECK(c.get("/a", 1, 2) && made == 1);  // at once the second time
+    // The JPEG still reads as one with the facts in it.
+    std::ifstream f(s ? s->file : "", std::ios::binary);
+    std::stringstream bytes;
+    bytes << f.rdbuf();
+    std::string b = bytes.str();
+    auto img = media::decodeImage(reinterpret_cast<const uint8_t*>(b.data()), b.size());
+    CHECK(img && img->width == 64 && img->height == 36);
+
+    s = ask(c, "/broken");
+    CHECK(s && !s->ok && near(float(s->duration), 61.5f) && made == 2);
+    ask(c, "/broken");
+    CHECK(made == 2);  // not tried again and again
+
+    // A job stops when the page asks for another file, for none, or when a
+    // video starts, which also keeps new ones from starting.
+    ask(c, "/slow", 100);
+    CHECK(c.busy() && ask(c, "/b") && stopped == 1);
+    ask(c, "/slow", 100);
+    c.endFrame(true);
+    c.endFrame(true);
+    CHECK(!c.busy());
+    ask(c, "/slow", 100);
+    c.get("/slow", 1, 2);
+    c.endFrame(false);
+    CHECK(!c.busy() && !c.get("/new", 1, 2) && !c.busy());
+    CHECK(ask(c, "/c") && stopped == 3);
+    ask(c, "/slow", 100);
+  }
+  CHECK(stopped == 4);  // closing the cache stops the last one
+  q.drain();            // late answers to a cache that is gone
+
+  // The next run finds them on disk, without the wait.
+  {
+    StillCache::Options again = o;
+    again.dwellMs = 60000;
+    int before = made;
+    StillCache c(again, &q);
+    const StillInfo* s = ask(c, "/a");
+    CHECK(s && s->ok && s->videoWidth == 1920 && near(float(s->duration), 61.5f) && made == before);
+  }
+  // A worker stuck in a read does not hold up closing.
+  {
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    StillCache::Options stuck = o;
+    stuck.make = [release](const std::string&, const std::string&, const std::atomic<bool>&, VideoStill&, std::string&) {
+      while (!*release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return false;
+    };
+    auto start = std::chrono::steady_clock::now();
+    {
+      StillCache c(stuck, &q);
+      ask(c, "/stuck", 100);
+      start = std::chrono::steady_clock::now();
+    }
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1000));
+    *release = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  // Over the limit the oldest go.
+  std::string full = dir + "/full";
+  std::filesystem::create_directories(full);
+  for (int i = 0; i < 10; ++i) {
+    std::string p = full + "/" + std::to_string(i);
+    std::ofstream(p) << std::string(100, 'x');
+    std::filesystem::last_write_time(p, std::filesystem::file_time_type::clock::now() - std::chrono::hours(10 - i));
+  }
+  media::trimDir(full, 500);
+  CHECK(!std::filesystem::exists(full + "/0") && std::filesystem::exists(full + "/9"));
+  std::filesystem::remove_all(dir);
+}
+
+// Real files, made with ffmpeg; skipped where the program is missing.
+static void testMakeStill() {
+  std::string dir = tempDir("manatee-test-makestill");
+  std::atomic<bool> go{false}, cancelled{true};
+  VideoStill s;
+  std::string error;
+  auto junk = [&](const std::string& name, const std::string& bytes) {
+    std::ofstream(dir + "/" + name, std::ios::binary) << bytes;
+    return dir + "/" + name;
+  };
+  CHECK(!makeStill(dir + "/missing.mkv", "", go, s, error) && !error.empty());
+  CHECK(!makeStill(junk("empty.mp4", ""), "", go, s, error));
+  CHECK(!makeStill(junk("text.mkv", std::string(5000, 'x')), "", go, s, error) && s.rgb.empty());
+  CHECK(!makeStill(junk("list.mkv", "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nhttp://127.0.0.1:9/a.ts\n"), "", go,
+                   s, error));
+
+  if (std::system("ffmpeg -version >/dev/null 2>&1") != 0) {
+    std::printf("SKIP stills from real files: no ffmpeg\n");
+    std::filesystem::remove_all(dir);
+    return;
+  }
+  auto ff = [&](const std::string& args) {
+    return std::system(("cd '" + dir + "' && ffmpeg -nostdin -v error -y " + args + " >/dev/null 2>&1").c_str()) == 0;
+  };
+  auto still = [&](const char* name, const char* layout = "") {
+    return makeStill(dir + "/" + name, layout, go, s, error);
+  };
+  // The color at a point given in fractions of the picture.
+  auto is = [&](float fx, float fy, int r, int g, int b) {
+    if (s.rgb.empty()) return false;
+    const uint8_t* p = &s.rgb[(size_t(fy * s.height) * s.width + size_t(fx * s.width)) * 3];
+    return std::abs(p[0] - r) < 24 && std::abs(p[1] - g) < 24 && std::abs(p[2] - b) < 24;
+  };
+  // Red for two seconds, then green, then blue, a keyframe a second.
+  const std::string three = "-f lavfi -i color=red:s=320x180:r=10:d=2 -f lavfi -i color=0x00ff00:s=320x180:r=10:d=2 "
+                            "-f lavfi -i color=blue:s=320x180:r=10:d=2 -filter_complex '[0][1][2]concat=n=3' ";
+  const std::string enc = "-c:v mpeg4 -q:v 2 -g 10 ";
+  if (!ff(three + enc + "plain.mkv")) {
+    std::printf("SKIP stills from real files: ffmpeg made no clip\n");
+    std::filesystem::remove_all(dir);
+    return;
+  }
+  CHECK(still("plain.mkv") && s.width == 320 && s.height == 180 && is(0.5f, 0.5f, 0, 255, 0));
+  CHECK(near(float(s.duration), 6, 0.2f) && s.videoWidth == 320 && s.videoHeight == 180);
+  // Stopped before it starts.
+  CHECK(!makeStill(dir + "/plain.mkv", "", cancelled, s, error) && s.rgb.empty());
+
+  // Cut short: the middle is gone, so the start.
+  CHECK(ff(three + enc + "-movflags +faststart whole.mp4"));
+  std::filesystem::copy_file(dir + "/whole.mp4", dir + "/cut.mp4");
+  std::filesystem::resize_file(dir + "/cut.mp4", std::filesystem::file_size(dir + "/cut.mp4") * 4 / 10);
+  CHECK(still("whole.mp4") && is(0.5f, 0.5f, 0, 255, 0));
+  CHECK(still("cut.mp4") && is(0.5f, 0.5f, 255, 0, 0));
+  // No index and no duration (written to a pipe).
+  CHECK(std::system(("cd '" + dir + "' && ffmpeg -nostdin -v error " + three + enc +
+                     "-f matroska - 2>/dev/null | cat > piped.mkv")
+                        .c_str()) == 0);
+  CHECK(still("piped.mkv") && (is(0.5f, 0.5f, 255, 0, 0) || is(0.5f, 0.5f, 0, 255, 0)));
+  CHECK(ff(three + "-c:v mpeg2video -q:v 2 -g 10 stream.ts"));
+  // A transport stream has no index: the first keyframe after the middle.
+  CHECK(still("stream.ts") && is(0.5f, 0.5f, 0, 0, 255));
+
+  // Sound only, and sound with a cover.
+  CHECK(ff("-f lavfi -i sine=d=2 -c:a aac sound.mp4"));
+  CHECK(!still("sound.mp4") && s.duration > 1 && s.videoWidth == 0);
+  CHECK(ff("-f lavfi -i sine=d=2 -f lavfi -i color=red:s=64x64:d=0.1 -map 0 -map 1 -frames:v 1 -c:a aac -c:v mjpeg "
+           "-disposition:v attached_pic cover.mp4"));
+  CHECK(!still("cover.mp4") && s.rgb.empty());
+
+  // Wide pixels, and a phone's video turned a quarter.
+  CHECK(ff("-f lavfi -i color=red:s=160x180:r=10:d=1 -vf setsar=2 " + enc + "wide.mkv"));
+  CHECK(still("wide.mkv") && s.width == 320 && s.height == 180);
+  CHECK(ff("-f lavfi -i color=red:s=320x180:r=10:d=1 -vf drawbox=x=160:w=160:h=180:t=fill:c=blue " + enc + "flat.mp4"));
+  CHECK(ff("-display_rotation -90 -i flat.mp4 -c copy turned.mp4"));
+  CHECK(still("turned.mp4") && s.width == 180 && s.height == 320 && s.videoWidth == 180 && s.videoHeight == 320);
+  CHECK(is(0.5f, 0.2f, 255, 0, 0) && is(0.5f, 0.8f, 0, 0, 255));  // clockwise: the left end is up
+
+  // 3D and 180: the left eye alone, from the name, the pick or the mark.
+  const std::string eyes = "-f lavfi -i color=red:s=640x320:r=10:d=1 -vf drawbox=x=320:w=320:h=320:t=fill:c=blue ";
+  CHECK(ff(eyes + enc + "a_180_LR.mkv") && ff(eyes + enc + "b.mkv"));
+  CHECK(still("a_180_LR.mkv") && s.width == s.height && is(0.02f, 0.5f, 255, 0, 0) && is(0.98f, 0.5f, 255, 0, 0));
+  CHECK(still("b.mkv") && s.width == 640 && is(0.9f, 0.5f, 0, 0, 255));
+  CHECK(still("b.mkv", "sbs-half-swap") && s.width == 640 && s.height == 320 && is(0.02f, 0.5f, 0, 0, 255));
+  CHECK(ff(eyes + enc + "-metadata:s:v:0 stereo_mode=left_right marked.mkv"));
+  CHECK(still("marked.mkv") && is(0.98f, 0.5f, 255, 0, 0));
+
+  // HDR: the grey a screen shows at 203 nits (SDR white) is light, not the
+  // dull grey of the code value, and black stays black.
+  if (ff("-f lavfi -i color=black:s=320x180:r=10:d=1 -vf "
+         "format=yuv420p10le,drawbox=x=0:w=160:h=180:t=fill:c=0x949494,setparams=color_primaries=bt2020:color_trc="
+         "smpte2084:colorspace=bt2020nc:range=tv -c:v ffv1 hdr.mkv")) {
+    CHECK(still("hdr.mkv") && is(0.8f, 0.5f, 0, 0, 0));
+    CHECK(s.rgb.size() > 0 && s.rgb[size_t(90 * 320 + 80) * 3] > 225);
+  }
   std::filesystem::remove_all(dir);
 }
 
@@ -6633,6 +6907,9 @@ int main() {
   testStoreMigration();
   testVolumes();
   testLocalFiles();
+  testStillShape();
+  testStillCache();
+  testMakeStill();
   testOldName();
   testDownloads();
   testSync();

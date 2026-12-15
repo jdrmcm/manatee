@@ -32,7 +32,8 @@ src/
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
-                        hardware decode policy, 3D and 180/360 layouts
+                        hardware decode policy, 3D and 180/360 layouts, the
+                        stills on the Files page
     q10c/               libmanatee_q10c: the Steam Frame decoder's 10-bit
                         pictures to P010 on the GPU (Vulkan), for libavcodec
   platform/
@@ -49,7 +50,8 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         stabiliser, pinned placement and mode switches,
                         the comments panel beside or over the screen,
                         accent options, input and playback rules, track
-                        choice, 3D and 180/360 layouts, page stack, media
+                        choice, 3D and 180/360 layouts, stills of local files,
+                        page stack, media
                         addresses, yt-dlp and
                         Deno handling, subprocesses, InnerTube parsing,
                         the YouTube repository and download queue, the
@@ -769,7 +771,7 @@ for any one show.
 | Screen | File | Contents |
 |---|---|---|
 | Welcome | `start.cpp` | first run only (no session, no downloads, nothing played): the name, one line on what it is, and four choice cards: Sign in to Jellyfin, Play files on this headset, Paste a media URL, Mirror an iPhone (when UxPlay is there). Picking one sets `welcome.seen`, swaps the page for home and opens the choice over it |
-| Files | `files_screen.cpp` | places on the left (the Videos folder in the home folder, then each microSD card and USB drive from the mount table, `media/local_files.*`), the open folder on the right: folders, then video files by name with their size. A folder opens in place and back goes up; a file plays with no server (`playFile`; a `web:file:` id, so its position is kept locally) |
+| Files | `files_screen.cpp` | places on the left (the Videos folder in the home folder, then each microSD card and USB drive from the mount table, `media/local_files.*`), the open folder on the right: folders, then video files by name with their size. A folder opens in place and back goes up; a file plays with no server (`playFile`; a `web:file:` id, so its position is kept locally). Under the places, a still from the middle of the video pointed at, with its length, picture size and whole name (see Stills of local files) |
 | AirPlay | `start.cpp` | turns AirPlay on and says how to mirror from Control Center, with the receiver's state; Turn off |
 | Home | `home_screen.cpp` | tab bar (search, home, libraries, YouTube, requests, downloads, files, offline, sign in when signed out, settings); signed out, the same choice cards as the welcome page under "Watch something", then any downloads; signed in, a hero over a featured backdrop, rows: Continue Watching, Next Up, Recently Added, one per library ending in "See all", then Seerr's Trending, Popular Movies, Popular Shows, Upcoming |
 | Library | `library_screen.cpp` | 8-column poster grid, pills for sort, genre, decade and watched state, and Audio and Subtitles for the library's default languages (popup lists) |
@@ -1035,6 +1037,54 @@ saved as typed and used once they prove themselves.
    (YouTube's large picture does not exist for every video).
    Textures stay up to 384 MB, least recently used out first. The disk
    cache is trimmed to 1 GB, oldest first, at startup.
+
+### Stills of local files
+
+The Files page shows one picture from the middle of the video under the
+ray. The page shows the row the ray came to last, or the one the stick
+went to, and keeps it when the ray leaves the list. Folders show nothing.
+
+`StillCache` (`video/still_cache.*`) is used like the texture cache: the
+page asks for its still every frame, and a job nobody asks for any more
+stops. One worker thread of low priority (nice 10) looks on disk first. If
+the still is not there it waits until the row has been pointed at for
+0.2 s, so a ray sweeping down the list makes none, then makes it. The
+answer comes back through `MainQueue`, and the page loads the JPEG through
+the image loader and the texture cache like any other picture. Nothing
+opens, probes or decodes a file on the render thread.
+
+`makeStill` (`video/still_maker.*`) opens the file with libavformat,
+seeks to the keyframe at or before the middle and decodes that one picture,
+then libswscale brings it down to at most 640x480. In a transport stream,
+which has no index, it is the first keyframe after the middle. Where the
+middle gives nothing (cut short, no index, broken there, or no length) it
+takes the first picture of the file.
+
+- Software only. The headset's hardware decoder is fragile and the player
+  may need it, so the decoder comes from a list that leaves out every
+  hardware one, and FFmpeg gets the same list for the decoders it opens
+  while looking for the streams. Two threads.
+- No more than 6 s per try, 192 MB read, and pictures up to 100 million
+  pixels. Cover art does not count as video. A playlist named as a video
+  cannot reach the network.
+- 3D and 180/360 files show the left eye at its right shape, by the same
+  `resolveLayout` as the player, with the layout picked for the file there.
+  Turned video and pixels that are not square come out right.
+- HDR (PQ and HLG) and BT.2020 go through linear light: 203 nits is SDR
+  white, a curve brings the picture's own peak down to it, then BT.709
+  colors. It is close to the player's picture, not the same.
+
+The stills are in `stills/` in the cache folder (about 40 KB each), named
+by a hash of the path, size, modified time and picked layout, with the
+video's length and size in a JPEG comment. Over 64 MB the oldest go.
+Nothing is written beside the videos. A file that gave no still shows a
+film icon and is tried again after a minute at the earliest.
+
+No still is made while a video opens or plays: `App` ends every frame with
+`endFrame`, which stops the job outside the browser. A stop takes effect at
+the next read or packet; a picture being decoded is finished first. FFmpeg
+cannot break off a read that hangs on a card that went away, so closing
+the app waits 0.25 s for the worker and then leaves it behind.
 
 ### Playback of library items
 

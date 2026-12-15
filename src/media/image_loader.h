@@ -34,6 +34,11 @@ struct DecodedImage {
 // Decodes JPEG, PNG or WebP by content. Null on failure.
 std::shared_ptr<DecodedImage> decodeImage(const uint8_t* data, size_t size);
 
+// For folders of cached pictures: the hash a file is named by, and removing
+// the oldest files once they take more than `maxBytes`.
+uint64_t cacheHash(const std::string& key);
+void trimDir(const std::string& dir, int64_t maxBytes);
+
 class ImageLoader {
  public:
   ImageLoader(net::Transport* transport, MainQueue* main, int threads = 4);
