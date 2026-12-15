@@ -15,7 +15,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Person, id, name, role, type, im
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaStream, index, type, codec, language, title, videoRange,
                                                 external, isDefault, forced, width, height, channels, bitDepth,
                                                 videoRangeType, profile, channelLayout)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaSource, id, container, size, bitrate, directPlay, streams)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MediaSource, id, container, fileName, size, bitrate, directPlay, streams)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrickplayInfo, mediaSourceId, width, height, tileColumns, tileRows,
                                                 count, interval)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SeasonState, number, name, episodes, status)

@@ -5,6 +5,10 @@
 #   hdr10-4k.mkv        HEVC Main10 4K24 tagged HDR10 (BT.2020, PQ, mastering metadata)
 #   av1-1080p.mkv       AV1 10-bit 1080p24
 #   tracks.mkv          H.264 1080p, two audio tracks, two subtitle tracks, chapters
+#   vr-*.mkv, 3d-*.mkv  180 and 360 degree and flat 3D, named by their layout:
+#                       the left eye's picture is red, the right eye's blue,
+#                       each says which way it looks and has a bright edge
+#   marked-3d.mkv       side by side, said by the file's stereo mode alone
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p media
@@ -115,4 +119,72 @@ PY
     -map "[v]" -map 2:a -map 3:s -c:v libx265 -preset ultrafast -crf 20 -x265-params log-level=error \
     -c:a aac -b:a 128k -c:s srt -metadata:s:s:0 language=eng $out/frames-1080p.mkv
 fi
+
+# 3D and 180/360. Each eye's picture has its own colour and letter, a grid
+# (every 15 degrees in the 180 and 360 ones) and a 4 px edge in a colour
+# nothing else has, so a wrong half or a bleed at an edge shows at once.
+# eye LETTER COLOR EDGE SHIFT WIDTH HEIGHT GRID LABELS: one picture's filters.
+# SHIFT moves FRONT sideways in pixels, so it stands off the background.
+eye() {
+  printf '%s' "color=$2:size=$5x$6:rate=24:duration=10,drawgrid=w=$7:h=$7:t=2:c=white@0.35"
+  echo "$8" | while IFS=, read -r x y text; do
+    [ -z "$text" ] && continue
+    s=0
+    [ "$text" = FRONT ] && s=$4
+    printf '%s' ",drawtext=text='$text $1':fontsize=$6/18:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=8:x=w*$x-tw/2+$s:y=h*$y-th/2"
+  done
+  printf '%s' ",drawtext=text='o':fontsize=$6/12:fontcolor=yellow:x=w*(0.5+0.1*sin(t))-tw/2+$4:y=h*0.62"
+  printf '%s' ",drawbox=x=0:y=0:w=iw:h=ih:t=4:c=$3"
+}
+around360="0.5,0.45,FRONT
+0.75,0.5,RIGHT
+0.25,0.5,LEFT
+0.94,0.5,BACK
+0.06,0.5,BACK
+0.5,0.2,UP
+0.5,0.8,DOWN"
+around180="0.5,0.45,FRONT
+0.8,0.5,RIGHT
+0.2,0.5,LEFT
+0.5,0.2,UP
+0.5,0.8,DOWN"
+flat3d="0.5,0.4,FRONT
+0.12,0.08,TOP LEFT
+0.88,0.08,TOP RIGHT
+0.12,0.75,LOW LEFT
+0.88,0.75,LOW RIGHT"
+cat > "$tmp/3d.srt" <<'SRT'
+1
+00:00:00,500 --> 00:00:09,500
+A subtitle both eyes should see.
+SRT
+# stereo FILE WIDTH HEIGHT GRID LABELS PACKING [FFMPEG ARGUMENTS]; width and
+# height are one eye's. PACKING: hstack, vstack (after a "squeeze," or not)
+# or mono.
+stereo() {
+  f=$1 w=$2 h=$3 grid=$4 labels=$5 pack=$6
+  shift 6
+  [ -f "$out/$f" ] && return 0
+  l=$(eye L 0x802020 lime 12 "$w" "$h" "$grid" "$labels")
+  r=$(eye R 0x203080 magenta -12 "$w" "$h" "$grid" "$labels")
+  case $pack in
+    mono) graph="$l,format=yuv420p[v]" ;;
+    squeeze,hstack) graph="$l,scale=iw/2:ih[l];$r,scale=iw/2:ih[r];[l][r]hstack,setsar=1,format=yuv420p[v]" ;;
+    squeeze,vstack) graph="$l,scale=iw:ih/2[l];$r,scale=iw:ih/2[r];[l][r]vstack,setsar=1,format=yuv420p[v]" ;;
+    *) graph="$l[l];$r[r];[l][r]$pack,format=yuv420p[v]" ;;
+  esac
+  $ff -f lavfi -i "$tone:duration=10" -i "$tmp/3d.srt" -filter_complex "$graph" -map "[v]" -map 0:a -map 1:s \
+    -c:v libx264 -preset veryfast -crf 18 -c:a aac -b:a 96k -c:s srt -metadata:s:s:0 language=eng "$@" "$out/$f"
+}
+stereo vr-test_180_LR.mkv 1440 1440 120 "$around180" hstack
+stereo vr-test_180_TB.mkv 1440 1440 120 "$around180" vstack
+stereo vr-test_180_mono.mkv 1440 1440 120 "$around180" mono
+stereo vr-test_360_LR.mkv 1920 960 80 "$around360" hstack
+stereo vr-test_360_TB.mkv 1920 960 80 "$around360" vstack
+stereo vr-test_360_mono.mkv 1920 960 80 "$around360" mono
+stereo 3d-test_HSBS.mkv 1920 1080 120 "$flat3d" squeeze,hstack
+stereo 3d-test_FSBS.mkv 1920 1080 120 "$flat3d" hstack
+stereo 3d-test_HTAB.mkv 1920 1080 120 "$flat3d" squeeze,vstack
+stereo 3d-test_FTAB.mkv 1920 1080 120 "$flat3d" vstack
+stereo marked-3d.mkv 1920 1080 120 "$flat3d" squeeze,hstack -metadata:s:v:0 stereo_mode=left_right
 ls -la $out

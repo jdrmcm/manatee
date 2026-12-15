@@ -28,6 +28,27 @@ Paste media URL on the Downloads tab plays or downloads a video by its
 address. Downloads carry on after Manatee closes, in
 `manatee --download-service` (Settings, Downloads turns it off).
 
+## 3D and 180/360 video
+
+Manatee plays side-by-side and top-bottom 3D on the screen, and 180 and
+360 degree video (equirectangular, flat or 3D) all around you. It finds
+the kind from the file's own 3D mark or from the file name: `_180_LR`,
+`_180x180_3dh`, `_360_TB`, `VR180`, `3D.HSBS`, `3D.HOU` and the like. A
+title that only holds 180 or 360 stays flat.
+
+When it guesses wrong, press the goggles button at the right end of the
+player controls and pick the kind. Swap eyes is there too, for files with
+the right eye first. Manatee remembers the pick for that file; Auto
+forgets it.
+
+While a 180 or 360 video plays, Recenter turns it to face you, and a
+click anywhere shows or hides the controls. Screen shape, placement,
+environment and passthrough wait until it ends. Text subtitles float in
+front of you; picture subtitles (Blu-ray, DVD) do not show.
+
+In overlay mode all of these show the left eye's picture on the flat
+screen. Fisheye video is not supported.
+
 ## Desktop controls
 
 The mouse is the controller ray:
@@ -38,6 +59,7 @@ The mouse is the controller ray:
   turn the screen; double-click it to level it.
 - The wheel scrolls, and pushes and pulls while dragging the screen.
 - Right drag looks around.
+- 3D video shows the left eye's picture.
 
 Arrow keys navigate, Enter selects, Esc goes back, Space plays or pauses,
 R recenters, M or Tab shows the controls (the quick bar while browsing).

@@ -983,8 +983,10 @@ bool XrFrontend::frame() {
   bool render = fs.shouldRender || renderAlways_;
   {
     // A picture drawn now reaches the display with the next frame's
-    // submission when content images go out a frame late.
-    XrTime shown = fs.predictedDisplayTime + (kReleaseNextFrame ? fs.predictedDisplayPeriod : 0);
+    // submission when content images go out a frame late. A video all
+    // around is drawn into the projection layer and goes out with this one.
+    bool late = kReleaseNextFrame && !app_->scene().sphere;
+    XrTime shown = fs.predictedDisplayTime + (late ? fs.predictedDisplayPeriod : 0);
     int64_t ns = int64_t(shown);
     timespec ts;
     if (toTimespec_ && XR_SUCCEEDED(toTimespec_(instance_, shown, &ts))) ns = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
@@ -1027,12 +1029,14 @@ bool XrFrontend::frame() {
     hi.subactionPath = hands_[h.pointer];
     xrApplyHapticFeedback(session_, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
   }
-  quads.reserve(scene.layers.size());
-  cyls.reserve(scene.layers.size());
+  // Twice: 3D video takes a layer for each eye. `layers` points into these.
+  quads.reserve(scene.layers.size() * 2);
+  cyls.reserve(scene.layers.size() * 2);
 
-  // The projection layer holds the environment and meshes the compositor
-  // cannot show. In the void with nothing like that it is left out, and an
-  // unchanged quad layer is submitted again without drawing.
+  // The projection layer holds the environment or a 180/360 video, and
+  // meshes the compositor cannot show. In the void with nothing like that
+  // it is left out, and an unchanged quad layer is submitted again without
+  // drawing.
   bool anyInProjection = false;
   for (const Layer& l : scene.layers) anyInProjection |= l.inProjection;
   // Without input focus everything fades out (FocusFade). The compositor
@@ -1067,7 +1071,7 @@ bool XrFrontend::frame() {
           t->bind();
           gl::enableSrgbWrite(true);
           renderer_.setDrawShown(fading);
-          renderer_.drawView(scene, view, pm, eye.position, fading);
+          renderer_.drawView(scene, view, pm, eye.position, fading, e);
           renderer_.setDrawShown(false);
           if (fading) renderer_.fade(scene.shown);
           gl::enableSrgbWrite(false);
@@ -1094,30 +1098,39 @@ bool XrFrontend::frame() {
       auto* ss = dynamic_cast<SwapchainSurface*>(l.surface);
       if (!ss || !ss->swapchain().released) continue;
       if (ss == videoSc) videoSubmitted = true;
-      XrSwapchainSubImage sub{ss->swapchain().handle, {{0, 0}, {ss->width, ss->height}}, 0};
       XrCompositionLayerFlags flags = l.blend ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
-      if (l.shape == Layer::Shape::Cylinder && hasCylinder_) {
-        XrCompositionLayerCylinderKHR c{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
-        c.layerFlags = flags;
-        c.space = local_;
-        c.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        c.subImage = sub;
-        c.pose = toXr(l.pose);
-        c.radius = l.radius;
-        c.centralAngle = l.width / l.radius;
-        c.aspectRatio = l.width / l.height;
-        cyls.push_back(c);
-        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&cyls.back()));
-      } else {
-        XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
-        q.layerFlags = flags;
-        q.space = local_;
-        q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        q.subImage = sub;
-        q.pose = toXr(l.pose);
-        q.size = {l.width, l.height};
-        quads.push_back(q);
-        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads.back()));
+      // 3D video: the same layer twice, each for one eye and its part of the
+      // image. Image rectangles count from the bottom here, as glViewport.
+      const bool stereo = l.layout.stereo();
+      for (int e = 0; e < (stereo ? 2 : 1); ++e) {
+        PixelRect r = eyePixels(l.layout, e, ss->width, ss->height);
+        XrSwapchainSubImage sub{ss->swapchain().handle, {{r.x, r.y}, {r.w, r.h}}, 0};
+        XrEyeVisibility eyes = !stereo  ? XR_EYE_VISIBILITY_BOTH
+                               : e == 0 ? XR_EYE_VISIBILITY_LEFT
+                                        : XR_EYE_VISIBILITY_RIGHT;
+        if (l.shape == Layer::Shape::Cylinder && hasCylinder_) {
+          XrCompositionLayerCylinderKHR c{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+          c.layerFlags = flags;
+          c.space = local_;
+          c.eyeVisibility = eyes;
+          c.subImage = sub;
+          c.pose = toXr(l.pose);
+          c.radius = l.radius;
+          c.centralAngle = l.width / l.radius;
+          c.aspectRatio = l.width / l.height;
+          cyls.push_back(c);
+          layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&cyls.back()));
+        } else {
+          XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
+          q.layerFlags = flags;
+          q.space = local_;
+          q.eyeVisibility = eyes;
+          q.subImage = sub;
+          q.pose = toXr(l.pose);
+          q.size = {l.width, l.height};
+          quads.push_back(q);
+          layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads.back()));
+        }
       }
     }
     if (!shotPath_.empty()) captureFlat(views[0]);

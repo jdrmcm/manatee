@@ -18,6 +18,11 @@ These exist but have not been proven on real hardware or servers.
 - On the Frame: the turn arc's smaller card (a large card used to show
   over the picture near the corners), and rows and pills that grow under
   the ray without losing their sides.
+- 3D and 180/360 video in a headset; only the desktop mode has shown them.
+  Check that each eye gets its own picture (flat and curved), that the
+  picture is the right way up, that a 180/360 video holds still when the
+  head turns and shows no stale frames, the distance of the controls and
+  subtitles, and the frame rate at 4K and above.
 - Downloads to a real microSD card.
 - Battery drain per hour of playback.
 - Plane mode on a real trip.
@@ -84,7 +89,11 @@ These exist but have not been proven on real hardware or servers.
   Jellyfin; the code is in place).
 - A check of E-AC3 and TrueHD output, and a night mode that evens out loud
   and quiet parts.
-- 3D and 180/360 video.
+- 3D and 180/360 video, beyond what exists (architecture.md, 3D and
+  180/360 video): fisheye lenses, MV-HEVC, the spherical metadata in MP4
+  and Matroska files (mpv does not pass it on), 3D marked only in the
+  H.264 stream, picture subtitles over 180/360, YouTube's 360 videos, and
+  3D in overlay mode.
 - Show the active audio and subtitle choice on episode and movie pages.
 - Casting from the Jellyfin apps, beyond what exists: repeat and shuffle
   modes (`SetRepeatMode`, `SetShuffleQueue`), the phone removing or

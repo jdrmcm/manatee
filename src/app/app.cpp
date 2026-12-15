@@ -203,6 +203,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   night_ = config_.getBool("view.night", false);
   passthroughAvailable_ = surfaces_->supportsPassthrough();
   dimAvailable_ = surfaces_->supportsBackgroundDim();
+  immersive_ = surfaces_->supportsImmersive();
   if (!tintPass_.init()) return false;
   if (!backdropPass_.init()) return false;
   mainQueue_.setWake(wake);
@@ -254,6 +255,7 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     config_.setInt("subs.pos", subPosUser_);
     configDirty_ = true;
   };
+  a.selectLayout = [this](const std::string& id) { setVideoLayout(id); };
   a.toggleCurve = [this] { toggleCurve(); };
   a.playNext = [this] { mainQueue_.post([this] { playNext(); }); };
   a.dismissUpNext = [this] {
@@ -311,6 +313,9 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   ui_->subsButton()->onActivate = [this] {
     ui_->openPicker(PlayerUI::Picker::Subtitles, video_->state(), focus_, routers(), fonts_);
   };
+  ui_->layoutButton()->onActivate = [this] {
+    ui_->openPicker(PlayerUI::Picker::Layout, video_->state(), focus_, routers(), fonts_);
+  };
   ui_->scrub()->previewProvider = [this](double t, ui::Preview& out) { return previewAt(t, out); };
 
   for (auto& p : pointers_) {
@@ -327,8 +332,10 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   auto surface = [&](ui::Panel& p, const char* name) {
     return surfaces_->createSurface(p.width, p.height, false, name);
   };
+  // Subtitles and comments first: they lie under the controls.
+  if (immersive_)
+    subtitlesH_ = panels_.add(&ui_->subtitles, surface(ui_->subtitles, "subtitles"), [this] { return ui_->subtitleBox(); });
 #if MANATEE_YOUTUBE
-  // Comments first: over the screen they lie under the controls.
   comments_ = std::make_unique<browse::yt::CommentsPanel>(focus_, [this] { return repo(); });
   comments_->onClose = [this] { closeComments(true); };
   comments_->mayTakeFocus = [this] {
@@ -456,6 +463,13 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
   std::string media = opts.resume.media.empty() ? opts.media : opts.resume.media;
   if (!media.empty()) {
     mode_ = Mode::Play;
+    {
+      // The same id as from the Files page, so a picked layout holds for both.
+      std::error_code ec;
+      bool url = media.find("://") != std::string::npos;
+      std::string path = url ? media : std::filesystem::absolute(media, ec).lexically_normal().string();
+      beginLayout(media::localFileItem(path), path);
+    }
     video_->load(media, opts.resume.valid() ? opts.resume.position : opts.start);
     if (opts.resume.valid()) {
       pauseOnLoad_ = true;
@@ -545,12 +559,14 @@ void App::setScreenWidth(float meters) {
 }
 
 void App::toggleCurve() {
+  if (sphere()) return;
   placement_.curved = !placement_.curved;
   configDirty_ = true;
   touchActivity();
 }
 
 void App::recenter(bool fromRuntime) {
+  if (sphere()) sphereView_.recenter(head_);
   anchors_.recenter(head_, fromRuntime);
   // The anchor goes to the head, so the screen faces its origin again.
   // A runtime recenter while pinned turns only the room.
@@ -562,6 +578,7 @@ void App::recenter(bool fromRuntime) {
 }
 
 void App::resetScreen() {
+  if (sphere()) return;
   resetUndo_.placement = placement_;
   resetUndo_.anchors = anchors_;
   resetUndo_.until = time_ + kResetUndoS;
@@ -1414,6 +1431,7 @@ void App::airplayOpen() {
   streamUrl_.clear();
   webExpires_ = 0;
   rebaseTo_.clear();
+  beginLayout({}, {});
   LoadOptions lo;
   lo.live = true;
   video_->load(airplay_->sdpPath(), 0, lo);
@@ -2119,11 +2137,127 @@ void App::scriptPickTrack(bool audio, int64_t id) {
   rememberTrack(audio, id);
 }
 
-void App::scriptOpenPicker(bool audio) {
+void App::scriptOpenPicker(const std::string& kind) {
   if (mode_ != Mode::Play) return;
   showControls(true);
-  ui_->openPicker(audio ? PlayerUI::Picker::Audio : PlayerUI::Picker::Subtitles, video_->state(), focus_, routers(),
-                  fonts_);
+  ui_->openPicker(kind == "audio"    ? PlayerUI::Picker::Audio
+                  : kind == "layout" ? PlayerUI::Picker::Layout
+                                     : PlayerUI::Picker::Subtitles,
+                  video_->state(), focus_, routers(), fonts_);
+}
+
+// ---------------------------------------------------------------- 3D and 180/360
+
+void App::beginLayout(const media::Item& item, const std::string& path) {
+  layoutScope_ = media::fileScope(item);
+  layoutChoice_ = repo_ && !layoutScope_.empty() ? repo_->trackPrefs(layoutScope_).layout : std::string();
+  // The file's name, else the title. Not for YouTube: its 360 degree videos
+  // are cube maps, so a title that says 360 would show them wrong.
+  layoutName_.clear();
+  if (!media::youtubeIdOf(item.id).empty()) return;
+  std::vector<std::string> names;
+  if (path.find("://") == std::string::npos) names.push_back(path);
+  for (const auto& s : item.sources) names.push_back(s.fileName);
+  names.push_back(item.name);
+  for (const std::string& n : names)
+    if (layoutFromName(n).any()) {
+      layoutName_ = n;
+      break;
+    }
+}
+
+void App::setVideoLayout(const std::string& id) {
+  VideoLayout l;
+  if (mode_ != Mode::Play || airplayViewing_ || (!id.empty() && !layoutFromId(id, l))) return;
+  layoutChoice_ = id;
+  if (repo_ && !layoutScope_.empty()) {
+    media::TrackPrefs prefs = repo_->trackPrefs(layoutScope_);
+    prefs.layout = id;
+    repo_->setTrackPrefs(layoutScope_, prefs);
+  }
+  touchActivity();
+  LOGI("layout: picked %s", id.empty() ? "auto" : id.c_str());
+}
+
+void App::updateLayout(const PlayerState& st) {
+  ResolvedLayout now = layout_;
+  if (mode_ == Mode::Browse || airplayViewing_) {
+    now = layoutAuto_ = {};
+  } else if (st.loaded && st.frameAspect > 0) {
+    layoutAuto_ = resolveLayout({}, st.stereoMode, layoutName_, float(st.frameAspect));
+    now = resolveLayout(layoutChoice_, st.stereoMode, layoutName_, float(st.frameAspect));
+  }
+  if (now.layout != layout_.layout) {
+    static const char* const from[] = {"default", "name", "file", "picked"};
+    LOGI("layout: %s (%s)", layoutId(now.layout).c_str(), from[int(now.source)]);
+    forceVideoRender_ = true;
+  }
+  layout_ = now;
+  const VideoLayout& l = layout_.layout;
+
+  // mpv draws subtitles into the frame: once for each eye's picture in 3D,
+  // and for a squeezed one at the shape of two whole pictures, so the letters
+  // are not squeezed. Around the viewer they go on a panel instead.
+  bool marked = layoutFromStereoMode(st.stereoMode).any();
+  std::string mode;
+  double aspect = 0;
+  if (l.stereo() && !(immersive_ && l.spherical())) {
+    bool sbs = l.packing == StereoPacking::SideBySide;
+    mode = std::string(sbs ? "sbs2" : "ab2") + (l.swapEyes ? "r" : "l");
+    double whole = double(eyeAspect(l, float(st.frameAspect))) * (sbs ? 2.0 : 0.5);
+    // A hair over: mpv rounds the size down.
+    if (std::fabs(whole / st.frameAspect - 1) > 0.01) aspect = whole * (sbs ? 1 + 1e-6 : 1 - 1e-6);
+    if (mode == st.stereoMode && aspect == 0) mode.clear();
+  } else if (marked && !l.stereo()) {
+    mode = "mono";
+  }
+  std::string key = mode.empty() ? mode : mode + "/" + std::to_string(aspect);
+  if (key != frameLayoutSent_) {
+    video_->setFrameLayout(mode, aspect);
+    frameLayoutSent_ = key;
+  }
+  bool inPicture = !(immersive_ && l.spherical());
+  if (inPicture != subsInPicture_) {
+    video_->setSubtitlesInPicture(inPicture);
+    subsInPicture_ = inPicture;
+  }
+
+  bool around = sphere();
+  if (around != sphereWas_) {
+    sphereWas_ = around;
+    if (around) {
+      // The screen goes: let go of it. The video starts where it was.
+      if (manipPointer_ >= 0) manip_.end();
+      manipPointer_ = -1;
+      barMoving_ = false;
+      dragSettling_ = false;
+      if (resetUndo_.until > 0) {
+        resetUndo_.until = -1;
+        ui_->setResetUndo(false);
+      }
+      sphereView_.start(head_, ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_).pose.position -
+                                   head_.position);
+    }
+  }
+  if (subtitlesH_) ui_->setSubtitle(around ? st.subText : std::string(), float(st.subScale));
+}
+
+ScreenGeometry App::shownGeometry() const {
+  if (!sphere()) return ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
+  ScreenPlacement def;
+  def.face();
+  return ScreenGeometry::make(def, sphereView_.anchor(), 16.f / 9.f, 0);
+}
+
+void App::printLayout() {
+  const PlayerState& st = video_->state();
+  static const char* const from[] = {"default", "name", "file", "picked"};
+  std::printf("LAYOUT %s from=%s auto=%s sphere=%d yaw=%.0f panels=%.0f aspect=%.3f video=%dx%d surface=%dx%d mpv=%s\n",
+              layoutId(layout_.layout).c_str(), from[int(layout_.source)], layoutId(layoutAuto_.layout).c_str(),
+              int(sphere()), degrees(sphereView_.yaw()), degrees(sphereView_.panelYaw()), aspect_, st.videoWidth,
+              st.videoHeight, screenSurface_ ? screenSurface_->width : 0, screenSurface_ ? screenSurface_->height : 0,
+              frameLayoutSent_.empty() ? "-" : frameLayoutSent_.c_str());
+  std::fflush(stdout);
 }
 
 void App::startPlayback(media::Playable p) {
@@ -2157,6 +2291,7 @@ void App::startPlayback(media::Playable p) {
     if (src.id == p.mediaSourceId || p.mediaSourceId.empty())
       for (const auto& s : src.streams)
         if (s.type == "Video" && !lo.videoBitDepth) lo.videoBitDepth = s.bitDepth;
+  beginLayout(p.item, p.local ? p.url : std::string("://"));
   video_->load(p.url, p.startPosition, lo);
   streamUrl_ = p.local ? std::string() : p.url;
   streamLoad_ = lo;
@@ -2250,6 +2385,7 @@ void App::stopPlayback() {
   ui_->setCommentsAvailable(false);
   showControls(false);
   mode_ = Mode::Browse;
+  beginLayout({}, {});
   aspect_ = 16.f / 9.f;
   browser_->setLoading(false);
   browser_->setBlackout(1, true);
@@ -2418,18 +2554,53 @@ void App::ensureScreenSurface() {
   const PlayerState& s = video_->state();
   int w = s.videoWidth > 0 ? s.videoWidth : 1920;
   int h = s.videoHeight > 0 ? s.videoHeight : 1080;
-  // Cap at 4K-ish; mpv scales larger sources down with good filtering.
-  if (w > 3840) {
+  const VideoLayout& l = layout_.layout;
+  bool around = immersive_ && l.spherical();
+  bool sbs = l.packing == StereoPacking::SideBySide;
+  auto fit = [&](int maxW, int maxH) {
+    double k = std::min({1.0, double(maxW) / w, double(maxH) / h});
+    w = int(std::lround(w * k));
+    h = int(std::lround(h * k));
+  };
+  if (around) {
+    // Spread over 180 or 360 degrees every pixel counts: the video's own
+    // size, as far as the GPU can.
+    static const int most = [] {
+      GLint m = 4096;
+      glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m);
+      return int(m);
+    }();
+    fit(most, most);
+  } else if (l.stereo()) {
+    // The cap below holds for each eye's picture. A squeezed one has half
+    // its pixels made up, so it gets by with less.
+    int eye = l.squeezed ? 2560 : 3840;
+    fit(sbs ? 2 * eye : eye, 1 << 20);
+  } else if (w > 3840) {
+    // Cap at 4K-ish; mpv scales larger sources down with good filtering.
     h = int(std::lround(h * 3840.0 / w));
     w = 3840;
   }
-  bool sampled = placement_.curved || curve_.value > 0.001f ? !surfaces_->supportsCylinderLayers() : false;
+  if (l.stereo() && !around) (sbs ? w : h) &= ~1;  // two halves of the same size
+  if (!immersive_ && l.stereo()) {
+    // One picture for both eyes: mpv draws the whole frame aside, and the
+    // screen is as large as the left eye's part.
+    if (wholeFrame_.width() != w || wholeFrame_.height() != h) {
+      if (!wholeFrame_.create(w, h, GL_SRGB8_ALPHA8)) LOGE("no room for the whole 3D frame");
+      forceVideoRender_ = true;
+    }
+    (sbs ? w : h) /= 2;
+  } else if (wholeFrame_.width() > 0) {
+    wholeFrame_.destroy();
+    forceVideoRender_ = true;
+  }
+  bool sampled = around || ((placement_.curved || curve_.value > 0.001f) && !surfaces_->supportsCylinderLayers());
   if (screenSurface_ && screenSurface_->width == w && screenSurface_->height == h && screenSampled_ == sampled)
     return;
   screenSurface_ = surfaces_->createSurface(w, h, sampled, "screen");
   screenSampled_ = sampled;
   forceVideoRender_ = true;
-  LOGI("screen surface %dx%d%s", w, h, sampled ? " (drawn in projection)" : "");
+  LOGI("screen surface %dx%d%s", w, h, around ? " (around the viewer)" : sampled ? " (drawn in projection)" : "");
 }
 
 void App::ensureBrowserSurface() {
@@ -2571,8 +2742,10 @@ void App::update(const InputFrame& in) {
     }
   }
 
+  updateLayout(st);
   if (mode_ == Mode::Play) {
     if (st.videoAspect > 0.1) aspect_ = float(st.videoAspect);
+    if (!layout_.layout.plain() && st.frameAspect > 0) aspect_ = eyeAspect(layout_.layout, float(st.frameAspect));
   } else {
     aspect_ = 16.f / 9.f;
   }
@@ -2603,7 +2776,10 @@ void App::update(const InputFrame& in) {
     float k = smoothK(dt, dragSettling_ ? smoothing::kDragEase : 0.13f);
     moving |= easeShown(shownPlacement_, placement_, k, dragSettling_);
   }
-  geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
+  if (sphere()) {
+    moving |= sphereView_.update(head_, dt, controlsShown_ || controlsFade_.value > 0.01f, !st.subText.empty());
+  }
+  geom_ = shownGeometry();
   // Undo of a reset: offered for a few seconds, gone once the screen is grabbed.
   if (resetUndo_.until > 0) {
     if (time_ > resetUndo_.until || manipPointer_ >= 0) {
@@ -2629,6 +2805,10 @@ void App::update(const InputFrame& in) {
     v.plane = planeMode_;
     v.follow = followOn_;
     v.placement = placementMode();
+    v.sphere = sphere();
+    v.layout = layout_.layout;
+    v.layoutPicked = layout_.source == LayoutSource::Choice;
+    v.layoutFound = layoutAuto_;
     ui_->sync(st, placement_.curved, v);
   }
 #if MANATEE_YOUTUBE
@@ -2670,7 +2850,7 @@ void App::update(const InputFrame& in) {
   }
   // A drag set the target geometry for its hits; the frame shows the eased
   // screen.
-  if (dragSettling_) geom_ = ScreenGeometry::make(shownPlacement_, anchors_.anchor(), aspect_, curve_);
+  if (dragSettling_) geom_ = shownGeometry();
 
   // Typed text goes to the browser's text field.
   if (!inx.text.empty() && mode_ == Mode::Browse) {
@@ -3045,9 +3225,11 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   }
   // The picture, and the handles outside its corners. Inside the picture
   // the picture always wins, so its corners stay clickable.
+  // A video all around has no edges to hold.
+  const bool around = sphere();
   std::optional<SurfaceHit> sh;
   ScreenGeometry::Handle handle;
-  if (auto h = geom_.hit(p.ray, geom_.handleReach(1.25f)); h && h->t < bestT) {
+  if (auto h = around ? std::nullopt : geom_.hit(p.ray, geom_.handleReach(1.25f)); h && h->t < bestT) {
     handle = handleFor(ctx, h->local);
     bool inside = std::fabs(h->local.x) <= geom_.width * 0.5f && std::fabs(h->local.y) <= geom_.height * 0.5f;
     if (handle.corner >= 0 || inside) {
@@ -3062,7 +3244,7 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
   ctx.handle = handle;
   // The grab bar under the screen, where nothing nearer took the ray.
   std::optional<SurfaceHit> barHit;
-  if (ctx.target != PointerCtx::Target::Screen && ctx.target != PointerCtx::Target::Corner) {
+  if (!around && ctx.target != PointerCtx::Target::Screen && ctx.target != PointerCtx::Target::Corner) {
     GrabBar b = grabBar();
     if (auto h = geom_.hit(p.ray, b.halfLength + b.reach + geom_.height); h && h->t < bestT && onGrabBar(h->local)) {
       barHit = h;
@@ -3126,6 +3308,17 @@ void App::handlePointer(const PointerState& p, PointerCtx& ctx, float dt) {
     return;
   }
   if (ctx.router.hovered() || ctx.router.down()) ctx.router.cancel();
+  if (around) {
+    // The picture is everywhere a panel is not: a click on it shows or
+    // hides the controls, as on the screen.
+    if (selPress) ctx.pendingClick = true;
+    if (beyondSlop) ctx.pendingClick = false;
+    if (ctx.pendingClick && !p.select) {
+      ctx.pendingClick = false;
+      showControls(!controlsShown_);
+    }
+    return;
+  }
   if (!sh) {
     ctx.pendingClick = false;
     // A controller trigger pointed at nothing accepts the focused item, so
@@ -3518,6 +3711,21 @@ void App::layoutPanels() {
     n.sharedOffset = {-n.width * 0.5f, -(y + n.height * 0.5f)};
   }
 
+  // Subtitles of a video all around: where the picture's bottom would be,
+  // moved by the subtitle picker's Position, above the controls.
+  if (subtitlesH_) {
+    PanelPlacement& s = subtitlesH_->pl;
+    size(subtitlesH_);
+    float low = -geom_.height * 0.5f + geom_.height * (0.03f + float(100 - subPosUser_) / 100.f);
+    float bottom = lerpf(low, std::max(low, controlsTop + 14 * mpp), ui::ease::outCubic(controlsFade_));
+    float y = bottom - margin * mpp + s.height * 0.5f;
+    s.pose = geom_.pose * Pose{{0, y, dist * 0.004f}, {}};
+    s.sharedOffset = {-s.width * 0.5f, -(y + s.height * 0.5f)};
+    subtitlesH_->shown = sphere() && ui_->subtitles.root.visible;
+    subtitlesH_->focusable = false;
+    subtitlesH_->interactive = false;
+  }
+
   // Which panels show, take focus and take pointer hits.
   bool play = mode_ == Mode::Play;
   float fade = controlsFade_.value;
@@ -3577,7 +3785,19 @@ bool App::renderSurfaces() {
   if (marks_) marks_->poll();
   if (screenSurface_ && (video_->frameReady() || forceVideoRender_)) {
     const RenderTarget& t = screenSurface_->begin();
-    video_->render(t);
+    if (wholeFrame_.width() > 0) {
+      // The left eye's part only. Both are sRGB textures, so the colours
+      // pass as they are.
+      video_->render(wholeFrame_);
+      PixelRect r = eyePixels(layout_.layout, 0, wholeFrame_.width(), wholeFrame_.height());
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, wholeFrame_.fbo());
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t.fbo());
+      glDisable(GL_SCISSOR_TEST);
+      glBlitFramebuffer(r.x, r.y, r.x + r.w, r.y + r.h, 0, 0, t.width(), t.height(), GL_COLOR_BUFFER_BIT, GL_LINEAR);
+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    } else {
+      video_->render(t);
+    }
     forceVideoRender_ = false;
     videoRendered_ = true;
     const PlayerState& st = video_->state();
@@ -3616,7 +3836,7 @@ bool App::renderSurfaces() {
   Vec3 tn = tint();
   auto before = [&](HostedPanel& h) {
     setBackdropFor(&h, h.panel->width, h.panel->height,
-                   behindFor(h.pl.pose, h.pl.width, h.pl.height, 0, mode_ == Mode::Play));
+                   behindFor(h.pl.pose, h.pl.width, h.pl.height, 0, mode_ == Mode::Play && !sphere()));
   };
   drawn |= panels_.render(painter_, [&](const RenderTarget& t) { tintPass_.apply(t, tn); }, before);
   ui::setBackdrop({});
@@ -3654,7 +3874,7 @@ void App::checkBackdrop(const void* key, const Pose& pose, bool& dirty) {
   k.eye = head_.position;
   k.at = pose.position;
   k.turn = pose.orientation;
-  k.play = mode_ == Mode::Play;
+  k.play = mode_ == Mode::Play && !sphere();
   auto it = backdropKeys_.find(key);
   if (it != backdropKeys_.end()) {
     const BackdropKey& o = it->second;
@@ -3704,7 +3924,11 @@ void App::buildScene() {
 
   Surface* screen = mode_ == Mode::Play ? screenSurface_.get() : browserSurface_.get();
   bool sampled = mode_ == Mode::Play ? screenSampled_ : browserSampled_;
-  if (screen) {
+  const bool around = sphere();
+  scene_.sphere = around ? screen : nullptr;
+  scene_.sphereLayout = layout_.layout;
+  scene_.sphereTurn = sphereView_.turn();
+  if (screen && !around) {
     Layer l;
     l.surface = screen;
     l.width = geom_.width;
@@ -3712,6 +3936,8 @@ void App::buildScene() {
     // Pages that show the world behind them blend; video never does.
     l.blend = mode_ != Mode::Play;
     l.screen = true;
+    // Two pictures in the surface: each eye its own.
+    if (mode_ == Mode::Play && immersive_) l.layout = layout_.layout;
     if (geom_.flat()) {
       l.shape = Layer::Shape::Quad;
       l.pose = geom_.pose;
@@ -3733,6 +3959,9 @@ void App::buildScene() {
   scene_.panoramaYaw = shown.yaw;
   scene_.panoramaLevel = envFade_.value * shown.dim * (envDim_ ? lerpf(kPlayDim, 1, ambient_.value) : 1.f);
   scene_.passthrough = passthrough_.value;
+  // Nothing shows through a video all around, nor past the edge of a 180
+  // degree one.
+  if (around) scene_.panoramaLevel = scene_.passthrough = 0;
   scene_.backgroundDim = backgroundDim_;
   scene_.room = anchors_.room();
   scene_.shown = focusFade_.value();

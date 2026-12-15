@@ -249,8 +249,9 @@ with and without a game running.
   the standalone mode; SteamVR's own grab bar is always there.
 - A game also sees the presses Manatee acts on (see Controller buttons).
 - Haptics (the tick when turning the screen) are not played.
-- No 3D, in either mode: the app has no side-by-side or top-bottom video
-  layout yet. When it gets one, the screen overlay can take
+- No 3D and no 180/360: these videos show the left eye's picture on the
+  flat screen, in its right shape (180/360 as the stretched
+  equirectangular picture). For 3D, the screen overlay could take
   `VROverlayFlags_SideBySide_Parallel` (or `_Crossed`). OpenVR has no
   top-bottom flag; a top-bottom film would need its halves copied side
   by side first.

@@ -222,11 +222,12 @@ void eraseState(CacheStore& s, const std::string& id) {
 TrackPrefs loadTrackPrefs(CacheStore& s, const std::string& scope) {
   TrackPrefs p;
   s.with([&](sqlite3* db) {
-    Stmt st(db, "SELECT audio, subtitles FROM track_prefs WHERE scope = ?1");
+    Stmt st(db, "SELECT audio, subtitles, layout FROM track_prefs WHERE scope = ?1");
     st.text(1, scope);
     if (st.step()) {
       p.audio = st.col(0);
       p.subtitles = st.col(1);
+      p.layout = st.col(2);
     }
   });
   return p;
@@ -234,17 +235,19 @@ TrackPrefs loadTrackPrefs(CacheStore& s, const std::string& scope) {
 
 void saveTrackPrefs(CacheStore& s, const std::string& scope, const TrackPrefs& p) {
   s.with([&](sqlite3* db) {
-    if (p.audio.empty() && p.subtitles.empty()) {
+    if (p.audio.empty() && p.subtitles.empty() && p.layout.empty()) {
       Stmt st(db, "DELETE FROM track_prefs WHERE scope = ?1");
       st.text(1, scope);
       st.run();
       return;
     }
-    Stmt st(db, "INSERT OR REPLACE INTO track_prefs(scope, audio, subtitles, updated) VALUES(?1, ?2, ?3, ?4)");
+    Stmt st(db,
+            "INSERT OR REPLACE INTO track_prefs(scope, audio, subtitles, updated, layout) VALUES(?1, ?2, ?3, ?4, ?5)");
     st.text(1, scope);
     st.text(2, p.audio);
     st.text(3, p.subtitles);
     st.i64(4, int64_t(std::time(nullptr)));
+    st.text(5, p.layout);
     st.run();
   });
 }

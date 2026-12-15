@@ -131,8 +131,17 @@ void trackText(const Track& t, int index, std::string& title, std::string& detai
   for (size_t i = 0; i < parts.size(); ++i) detail += (i ? "  \xC2\xB7  " : "") + parts[i];
 }
 
+// What Auto finds for this file, and where it says so.
+std::string foundText(const ResolvedLayout& r) {
+  const char* from = r.source == LayoutSource::File ? " (marked in the file)"
+                     : r.source == LayoutSource::Name ? " (from the name)" : "";
+  return layoutTitle(r.layout) + from;
+}
+
 // Panel textures keep a margin so shadows have room.
 constexpr float kMargin = 20;
+// Subtitles over a 180 or 360 degree video, at 100%: 1.4 degrees.
+constexpr float kSubtitlePx = 44;
 
 }  // namespace
 
@@ -219,6 +228,7 @@ void PlayerUI::setLive(bool on, const std::string& label) {
   skipFwd_->setVisible(!on);
   audio_->setVisible(!on);
   subs_->setVisible(!on);
+  layoutButton_->setVisible(!on);
   chapter_->setVisible(false);
   remaining_->setVisible(!on);
   // Without the bar the box is shorter: the label and the one button.
@@ -291,7 +301,7 @@ void PlayerUI::buildControls() {
   row->grow = 1;
 
   // Tracks on the left, the transport in the middle (Play largest), the
-  // comments on the right; the side groups have the same width so the
+  // 3D layout and the comments on the right; the side groups have the same width so the
   // transport sits in the middle.
   constexpr float kSide = 130, kSmall = 56;
   Node* left = row->add<Node>();
@@ -336,6 +346,10 @@ void PlayerUI::buildControls() {
   right->justify = Align::End;
   right->align = Align::Center;
   right->gap = th.space1;
+  layoutButton_ = right->add<Button>(Icon::Goggles);
+  layoutButton_->quiet = true;
+  layoutButton_->width = layoutButton_->height = kSmall;
+  layoutButton_->iconSize = 28;
   // YouTube videos only: the comments beside the screen.
   comments_ = right->add<Button>(Icon::Comment);
   comments_->quiet = true;
@@ -540,9 +554,35 @@ void PlayerUI::buildDock() {
   noticeBox_->shadowBlur = 16;
   noticeBox_->padding = Insets{th.space6 + 8, th.space4 + 2, th.space6 + 8, th.space4 + 2};
   noticeText_ = noticeBox_->add<Label>("", th.textTitle, FontWeight::SemiBold);
+
+  // Subtitles for a video with no screen to draw them on: the text on a
+  // dark plate, growing up from the panel's bottom edge.
+  Node& st = subtitles.root;
+  st.padding = Insets::all(kMargin);
+  st.justify = Align::Center;
+  st.align = Align::End;
+  st.visible = false;
+  subtitleBox_ = st.add<Box>();
+  subtitleBox_->fill = Color{0, 0, 0, 0.6f};
+  subtitleBox_->radius = th.radiusItem;
+  subtitleBox_->padding = Insets{28, 10, 28, 14};
+  subtitleText_ = subtitleBox_->add<Label>("", int(kSubtitlePx), FontWeight::Medium);
+  subtitleText_->textAlign = Align::Center;
+  subtitleText_->lineSpacing = 1.25f;
 }
 
 void PlayerUI::setNotice(const std::string& text) { noticeText_->setText(text); }
+
+void PlayerUI::setSubtitle(const std::string& text, float scale) {
+  int px = int(std::lround(kSubtitlePx * clampf(scale, 0.5f, 2.f)));
+  subtitleText_->setSize(px);
+  // As many lines as the panel holds.
+  float room = float(subtitles.height) - 2 * kMargin - 24;
+  subtitleText_->setWrap(float(subtitles.width) - 2 * kMargin - 56,
+                         std::max(1, int(room / (float(px) * subtitleText_->lineSpacing))));
+  subtitleText_->setText(text);
+  subtitles.root.setVisible(!text.empty());
+}
 
 void PlayerUI::themeChanged() { badgeBox_->border = theme().accent.withAlpha(0.55f); }
 
@@ -590,16 +630,29 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   }
   audio_->enabled = hasAudio;
   subs_->enabled = hasSubs;
+  // While a 180 or 360 degree video is all around, the tiles for the
+  // screen and for what is behind it wait.
+  auto usable = [](Tile* t, bool on) {
+    if (t->enabled == on) return;
+    t->enabled = on;
+    t->invalidate();
+  };
+  const char* const kAround = "Not for 180/360";
+  layout_ = v.layout;
+  layoutPicked_ = v.layoutPicked;
+  layoutFound_ = v.layoutFound;
+  layoutButton_->setSelected(!layout_.plain());
   curve_->setIcon(curved ? Icon::Curved : Icon::Flat);
-  curve_->setValue(curved ? "Curved" : "Flat");
+  curve_->setValue(v.sphere ? kAround : curved ? "Curved" : "Flat");
+  usable(curve_, !v.sphere);
+  usable(follow_, !v.sphere);
+  usable(reset_, !v.sphere);
+  usable(env_, !v.sphere);
   bool pass = v.passthrough && v.passthroughAvailable;
   passthrough_->setOn(pass);
-  passthrough_->setValue(!v.passthroughAvailable ? "Not here" : pass ? "On" : "Off");
-  if (passthrough_->enabled != v.passthroughAvailable) {
-    passthrough_->enabled = v.passthroughAvailable;
-    passthrough_->invalidate();
-  }
-  env_->setValue(v.environmentName);
+  passthrough_->setValue(!v.passthroughAvailable ? "Not here" : v.sphere ? kAround : pass ? "On" : "Off");
+  usable(passthrough_, v.passthroughAvailable && !v.sphere);
+  env_->setValue(v.sphere ? kAround : v.environmentName);
   for (auto& e : envChoices_)
     if (e.name == v.environmentName) env_->setImage(e.thumb);
   char pct[16];
@@ -621,13 +674,17 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   // Outside plane mode Follow does nothing: the screen is locked.
   Placement mode = v.placement == Placement::Follow && !v.plane ? Placement::Lock : v.placement;
   follow_->setIcon(mode == Placement::Follow ? Icon::Follow : mode == Placement::Lock ? Icon::Lock : Icon::Pin);
-  follow_->setValue(mode == Placement::Follow ? "Follow" : mode == Placement::Lock ? "Lock" : "Pinned");
+  follow_->setValue(v.sphere                      ? kAround
+                    : mode == Placement::Follow ? "Follow"
+                    : mode == Placement::Lock   ? "Lock"
+                                                : "Pinned");
   if (subScaleValue_) {
     char buf[16];
     std::snprintf(buf, sizeof buf, "%d%%", int(s.subScale * 100 + 0.5));
     subScaleValue_->setText(buf);
   }
-  if (pickerKind_ != Picker::None) {
+  if (pickerKind_ == Picker::Layout) syncLayoutPicker();
+  if (pickerKind_ == Picker::Audio || pickerKind_ == Picker::Subtitles) {
     // Keep check marks in step with the player.
     for (auto& c : pickerBox_->children) {
       auto* list = dynamic_cast<ScrollList*>(c.get());
@@ -659,11 +716,30 @@ void PlayerUI::sync(const PlayerState& s, bool curved, const ViewState& v) {
   }
 }
 
+void PlayerUI::syncLayoutPicker() {
+  VideoLayout plain = layout_;  // the rows are the layouts with the eyes not swapped
+  plain.swapEyes = false;
+  for (size_t i = 0; i < layoutItems_.size(); ++i) {
+    bool sel = i == 0 ? !layoutPicked_ : layoutPicked_ && allLayouts()[i - 1] == plain;
+    if (sel != layoutItems_[i]->selected) {
+      layoutItems_[i]->selected = sel;
+      layoutItems_[i]->invalidate();
+    }
+  }
+  if (!layoutItems_.empty()) layoutItems_[0]->setDetail(foundText(layoutFound_));
+  if (layoutSwap_) {
+    layoutSwap_->setOn(layout_.swapEyes);
+    layoutSwap_->setVisible(layout_.stereo());
+  }
+}
+
 void PlayerUI::rebuildPicker(const PlayerState& s) {
   const Theme& th = theme();
   Node& root = picker.root;
   root.clearChildren();
   subScaleValue_ = nullptr;
+  layoutItems_.clear();
+  layoutSwap_ = nullptr;
   root.padding = Insets::all(kMargin);
   root.align = Align::End;  // sits on the panel's bottom edge, grows upward
   root.justify = Align::End;
@@ -703,6 +779,31 @@ void PlayerUI::rebuildPicker(const PlayerState& s) {
       std::string id = e.id;
       item->onActivate = [this, id] { if (act_.selectEnvironment) act_.selectEnvironment(id); };
     }
+    root.invalidateLayout();
+    return;
+  }
+
+  if (pickerKind_ == Picker::Layout) {
+    auto* header = pickerBox_->add<Label>("3D and 180/360", th.textTitle, FontWeight::SemiBold);
+    header->padding = Insets{18, 4, 16, 10};
+    auto* list = pickerBox_->add<ScrollList>();
+    list->align = Align::Stretch;
+    list->maxHeight = 400;
+    auto item = [&](const std::string& title, const std::string& detail, const std::string& id) {
+      auto* li = list->add<ListItem>(title, detail, false);
+      li->onActivate = [this, id] { if (act_.selectLayout) act_.selectLayout(id); };
+      layoutItems_.push_back(li);
+    };
+    item("Auto", foundText(layoutFound_), "");
+    for (const VideoLayout& l : allLayouts()) item(layoutTitle(l), "", layoutId(l));
+    layoutSwap_ = pickerBox_->add<Row>("Swap eyes", Row::Kind::Toggle);
+    layoutSwap_->last = true;
+    layoutSwap_->onActivate = [this] {
+      VideoLayout l = layout_;
+      l.swapEyes = !l.swapEyes;
+      if (act_.selectLayout) act_.selectLayout(layoutId(l));
+    };
+    syncLayoutPicker();
     root.invalidateLayout();
     return;
   }
@@ -804,6 +905,7 @@ void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> rout
   if (pickerKind_ == Picker::None) return;
   Node* back = pickerKind_ == Picker::Audio         ? static_cast<Node*>(audio_)
                : pickerKind_ == Picker::Environment ? static_cast<Node*>(env_)
+               : pickerKind_ == Picker::Layout      ? static_cast<Node*>(layoutButton_)
                                                     : subs_;
   focus.forgetWithin(&picker.root);
   for (auto* r : routers) r->forgetWithin(&picker.root);
@@ -812,6 +914,8 @@ void PlayerUI::closePicker(FocusManager& focus, std::vector<PointerRouter*> rout
   picker.root.clearChildren();
   pickerBox_ = nullptr;
   subScaleValue_ = nullptr;
+  layoutItems_.clear();
+  layoutSwap_ = nullptr;
   focus.setFocus(back);
 }
 

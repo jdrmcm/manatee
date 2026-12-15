@@ -10,6 +10,7 @@
 #include "gfx/painter.h"
 #include "gfx/shader.h"
 #include "scene/screen.h"
+#include "video/video_layout.h"
 
 namespace mt {
 
@@ -45,6 +46,10 @@ class SurfaceFactory {
   // black layer of its own (the SteamVR overlay's background dim, see
   // SceneFrame::backgroundDim).
   virtual bool supportsBackgroundDim() const { return false; }
+  // True when each eye can see a picture of its own and the app draws the
+  // view behind the layers: 3D and 180/360 video. False in the SteamVR
+  // overlay, which shows one flat picture to both eyes.
+  virtual bool supportsImmersive() const { return true; }
 };
 
 struct Layer {
@@ -62,6 +67,9 @@ struct Layer {
   bool interactive = true;
   float hitX = 0, hitY = 0, hitW = 1, hitH = 1;
   bool screen = false;  // the screen (video or library), not a panel
+  // Flat 3D video: the surface holds a picture for each eye, and each eye
+  // sees its own (eyePixels).
+  VideoLayout layout;
 };
 
 struct OverlayShape {
@@ -99,13 +107,20 @@ struct SceneFrame {
   float passthrough = 0;              // 0 the environment .. 1 the real world
   float backgroundDim = 0;                // overlay mode: black behind everything, 0 off .. 1 black
   Pose room;                          // how the environment is turned (runtime space)
+  // A 180 or 360 degree video: drawn around the viewer in place of the
+  // environment, at infinity, with `sphereTurn` the way its middle faces.
+  Surface* sphere = nullptr;
+  VideoLayout sphereLayout;
+  Quat sphereTurn;
   // How much of all this shows: 1 normally, down to 0 while the XR
   // session lacks input focus (see FocusFade). Everything above fades
   // together, the environment included.
   float shown = 1;
   // True when the environment draws nothing (black, no passthrough): an XR
   // front end can skip the projection layer.
-  bool environmentEmpty() const { return (panorama == 0 || panoramaLevel <= 0.001f) && passthrough <= 0.001f; }
+  bool environmentEmpty() const {
+    return !sphere && (panorama == 0 || panoramaLevel <= 0.001f) && passthrough <= 0.001f;
+  }
 };
 
 }  // namespace mt

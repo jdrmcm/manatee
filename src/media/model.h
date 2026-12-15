@@ -55,6 +55,7 @@ struct MediaStream {
 
 struct MediaSource {
   std::string id, container;
+  std::string fileName;  // without its folder
   int64_t size = 0;
   int64_t bitrate = 0;
   bool directPlay = false;
@@ -281,9 +282,10 @@ struct SubtitlePrefs {
 // default) or for one show or movie (the user's pick in the player).
 // Empty means Auto. Audio: a language ("jpn") or "#<track id>".
 // Subtitles: "off", a language, a language with "/signs" (signs and songs
-// only), or "#<track id>".
+// only), or "#<track id>". Layout, for one file only (fileScope): a layout id
+// (video/video_layout.h).
 struct TrackPrefs {
-  std::string audio, subtitles;
+  std::string audio, subtitles, layout;
 };
 
 // Languages (ISO 639-2 codes) seen in a library's files, most common first.

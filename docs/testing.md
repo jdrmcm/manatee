@@ -133,6 +133,11 @@ again, silence for the sound, nothing after detach), and the receiver
 with a stand-in script (started with the relay's ports, events and
 airplay.log, drop, a crash restarted after a second, off, not installed).
 Portrait pictures keep a 16:9 screen's height and resize like any other.
+3D and 180/360 video: layouts from file names (and the titles that must
+stay flat), the order of pick, file mark and name, each eye's part of the
+frame for even and odd sizes and both eye orders, the picture's shape, the
+pick's place in the store and the migration to version 5, and the way a
+180/360 video and its panels turn with the head.
 They run in about 6 s (the receiver's restart waits a second) and need no
 GPU or network.
 
@@ -238,7 +243,9 @@ Commands, separated by `;` or new lines:
 | `mode` | print a `MODE` line: online or offline, signed in, can download |
 | `tracks` | print a `TRACKS` line: tracks, position, duration |
 | `pick audio\|sub ID` | select a track as the player's list does, and remember it for the show or movie (`sub 0`: off) |
-| `picker audio\|sub` | open the player's audio or subtitle list |
+| `picker audio\|sub\|layout` | open the player's audio, subtitle or 3D and 180/360 list |
+| `layout [ID\|auto]` | pick how the file is packed, as the list does: `flat`, `sbs-half`, `sbs-full`, `tb-half`, `tb-full`, `180`, `180-sbs`, `180-tb`, `360`, `360-sbs`, `360-tb`, with `-swap` for the right eye first; `auto` forgets the pick. Alone, print a `LAYOUT` line: the layout, where it came from (default, name, file, picked), what Auto gives, whether it is all around, the way the video and the panels face, sizes |
+| `eye left\|right` | desktop: whose picture the view shows |
 | `comments` | press the player's Comments button (a YouTube video playing): focus goes to the button, the panel opens or closes |
 | `uptime` | print milliseconds since the process started |
 | `perf-start`, `perf-stop` | time frames; stop prints a `PERF` line |
@@ -577,6 +584,28 @@ The three `SCREEN` lines read the odd place (`off=48`), the default
 (`center=0.00,0.00,-2.40 width=2.80 roll=0 ... off=0.0 undo=1`) and the
 odd place again (`undo=0`). The menu is the same size in all three
 shots; on the small screen the controls hang under it.
+
+## 3D and 180/360 runs
+
+`tools/make-test-clips.sh` makes one small clip per layout
+(`media/vr-test_*.mkv`, `media/3d-test_*.mkv`, `media/marked-3d.mkv`). The
+left eye's picture is red with a lime edge and an L on every label, the
+right eye's blue with a magenta edge and an R. `eye` shows each in turn:
+
+```sh
+./build/manatee --headless --mute --config-dir /tmp/mt --size 1200x750 media/vr-test_180_LR.mkv \
+  --script "wait-loaded; layout; pause; wait 0.5; key menu; wait 1; shot /tmp/mt/left.png;
+            eye right; wait 0.3; shot /tmp/mt/right.png; head -88 0; wait 0.5; shot /tmp/mt/edge.png; quit"
+```
+
+`LAYOUT` reads `180-sbs from=name ... sphere=1`. The first shot is all
+red, the second all blue, and the third has the magenta edge, then black.
+Look for the other eye's colours at the edges, at the back of a 360 clip
+(`head 180 0`) and straight up and down (`head 0 85`). With
+`MANATEE_OVERLAY_UI=1` the same clip shows flat, the red picture only.
+
+When the script picks a subtitle, give mpv a moment after `wait-loaded`
+(`wait 0.3`), as the track list may come after the size.
 
 ## Tracking faults
 

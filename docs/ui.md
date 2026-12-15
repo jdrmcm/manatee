@@ -158,7 +158,8 @@ shrinks to keep 100.
 The controls over the bottom of the picture hold the bar, the time gone
 and the time left under its ends with the chapter between them, and one
 row: audio and subtitles on the left, back 10 s, Play (largest)
-and forward 10 s in the middle, comments on the right. On a picture too
+and forward 10 s in the middle, comments and 3D and 180/360 (goggles) on
+the right. On a picture too
 narrow to hold them (less than 1.2 times their width) they hang under
 the screen instead, with the view menu under them. On a picture so tall
 that its bottom lies more than 22 degrees below its middle they stop at
@@ -194,6 +195,13 @@ roll, keeping its shape and the placement mode. Screen and anchor glide
 there in about half a second. For six seconds after, the tile reads
 Undo reset and puts the screen back where it was; grabbing the screen or
 changing the placement mode ends the offer.
+
+A 180 or 360 degree video has no screen: the controls and the view menu
+float in front of the viewer, subtitles on a dark panel above them. The
+environment, passthrough, shape, placement and Reset screen tiles are off
+and read Not for 180/360. The 3D and 180/360 list starts with Auto, which
+names what the app found and where, and ends with a Swap eyes switch when
+the video is 3D.
 
 The environment picker is a grid of pictures, three to a row, with the
 name under each and an accent check and ring on the current one.

@@ -40,6 +40,8 @@ class ScriptHost {
   virtual void scriptPointerStick(float x, float y) {}
   // Shakes the pointer ray by up to `degrees` each frame (a shaky hand).
   virtual void scriptJitter(float degrees) {}
+  // Which eye's picture the desktop view shows (0 left, 1 right).
+  virtual void scriptEye(int eye) {}
 };
 
 class ScriptRunner {

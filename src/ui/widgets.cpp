@@ -302,6 +302,15 @@ void drawIcon(Painter& p, Icon icon, Vec2 c, float size, Color col) {
       p.line(P(1, -5.25f), P(6, -5.25f), stroke * 0.8f, col);
       p.line(P(1, 5.25f), P(6, 5.25f), stroke * 0.8f, col);
       break;
+    case Icon::Goggles:
+      // A headset from the front: the visor with a notch for the nose, and
+      // the strap's ends.
+      p.stroke({c.x - 9 * u, c.y - 6 * u, 18 * u, 12.5f * u}, 4 * u, stroke, col);
+      p.line(P(-3, 6.5f), P(0, 2.5f), stroke * 0.9f, col);
+      p.line(P(0, 2.5f), P(3, 6.5f), stroke * 0.9f, col);
+      p.line(P(-11.3f, -2), P(-11.3f, 2.5f), stroke, col);
+      p.line(P(11.3f, -2), P(11.3f, 2.5f), stroke, col);
+      break;
     case Icon::Film:
       // A strip of film: frame with sprocket holes down both sides.
       p.stroke({c.x - 9 * u, c.y - 10.5f * u, 18 * u, 21 * u}, 2 * u, stroke, col);

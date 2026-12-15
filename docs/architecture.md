@@ -27,11 +27,12 @@ src/
   scene/                screen placement and grab math, layer description,
                         head tracking stabiliser, the anchor (follow, lock,
                         pinned), the place of a panel beside the screen,
-                        the environment folders, the fade without focus
+                        the environment folders, the fade without focus,
+                        the way a 180/360 video and its panels face
   input/                device-neutral input frame, tap and hold, ray
                         filter, simulated tracking faults
   video/                VideoBackend interface, the libmpv backend, the
-                        hardware decode policy
+                        hardware decode policy, 3D and 180/360 layouts
     q10c/               libmanatee_q10c: the Steam Frame decoder's 10-bit
                         pictures to P010 on the GPU (Vulkan), for libavcodec
   platform/
@@ -48,7 +49,8 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         stabiliser, pinned placement and mode switches,
                         the comments panel beside or over the screen,
                         accent options, input and playback rules, track
-                        choice, page stack, media addresses, yt-dlp and
+                        choice, 3D and 180/360 layouts, page stack, media
+                        addresses, yt-dlp and
                         Deno handling, subprocesses, InnerTube parsing,
                         the YouTube repository and download queue, the
                         Lounge messages, state machine and session, the
@@ -88,8 +90,9 @@ Every loop iteration, in both front ends:
    mpv has one, the browser into its surface if it changed, and each UI
    panel only if something in it changed.
 4. The front end shows the `SceneFrame`:
-   - XR: each `Layer` becomes a quad or cylinder composition layer; the
-     projection layer holds the environment and any layer the runtime cannot
+   - XR: each `Layer` becomes a quad or cylinder composition layer (two
+     for 3D video, one per eye); the projection layer holds the environment
+     or a 180/360 video, and any layer the runtime cannot
      show (`inProjection`). Rays, cursors and corner handles go out last, as
      small quad layers (see Overlay in XR).
    - Desktop: `SceneRenderer` draws the same layers as meshes from a virtual
@@ -267,6 +270,69 @@ planes as Vulkan memory, import them into the app's GL context with
 `GL_EXT_memory_object_fd`, and give mpv a custom hwdec that wraps them as
 textures. The copy path costs about 19% of a core at 4K, so this is not
 built.
+
+### 3D and 180/360 video
+
+`video/video_layout.*` describes how a frame holds its picture: the
+projection (flat, 180 or 360 degrees equirectangular), the packing (one
+picture, side by side, top and bottom), whether flat 3D halves are
+squeezed, and whether the right eye comes first. All of it is pure
+functions. `resolveLayout` takes the first of these that says something:
+
+1. the viewer's pick for this file (`track_prefs`, keyed `file/<id>`, not
+   by show, since one show can mix kinds);
+2. the file's 3D mark, from mpv's `video-params/stereo-in` (Matroska
+   StereoMode, MP4 `st3d`). It gives the packing only; the projection then
+   comes from the name;
+3. the name (the file's, also for a Jellyfin item). 180 and 360 count only
+   beside a packing or VR mark, and film marks such as HSBS never make a
+   title with 180 in it a sphere. YouTube titles are not read.
+
+mpv has no property for the spherical metadata (MP4 `sv3d`, Matroska
+Projection), so it is not used, and neither is 3D marked only in the H.264
+stream (frame packing SEI): mpv reports those files as plain. Names that
+say fisheye stay flat.
+
+Squeezed or full is a guess from the frame's shape when the name does not
+say: side by side counts as full from 2.6:1, top and bottom up to 1.25:1.
+Some Matroska writers give one eye's size as the frame's; `eyeAspect`
+corrects shapes no film has.
+
+mpv always draws the whole frame. For flat 3D, `setFrameLayout` labels
+the frames with mpv's `format` filter, which converts nothing and lets
+hardware frames pass. mpv then draws subtitles once per eye, and for
+squeezed files at the unpacked shape, so letters keep theirs.
+
+Drawing:
+
+- Flat 3D in XR: two quad or cylinder layers on one swapchain, each
+  visible to one eye with its part as the image rectangle. The surface
+  holds up to 3840 px across per eye, 2560 for squeezed files. Where the
+  app draws the screen (the desktop, a runtime without cylinders), the
+  surface shader reads one eye's part.
+- 180 and 360: `SceneRenderer::drawSphere`, one full-screen pass at
+  infinity in place of the environment, from a plain texture at the
+  video's own size (up to `GL_MAX_TEXTURE_SIZE`). The desktop's texture
+  has mipmaps, with the level taken from the angle a pixel covers, so there
+  is no line at the back. The headset's has none: spread that wide, even
+  an 8K video has about one pixel per display pixel. Past the edge of a
+  180 degree picture it is black.
+- `eyePixels` leaves 2 px at the split, and the shaders clamp by the
+  filter's reach, so neither eye sees the other's picture.
+- Colour needs nothing extra: the texture is sRGB like every other
+  surface, so reads give linear light.
+
+`SphereView` (`scene/sphere_view.*`) holds the way the video faces and
+the place of the panels, at the height of the head. The video turns only
+on Recenter. The controls come in front when they open and then hold
+still; a subtitle stays put until the head turns 25 degrees from it.
+Subtitles come from mpv's `sub-text` onto a panel of their own, with
+mpv's own drawing off, so picture subtitles do not show there.
+
+`SurfaceFactory::supportsImmersive` is false in overlay mode: mpv draws
+the frame aside and the left eye's part is copied to the screen.
+
+### Calls into mpv
 
 The render context runs with `MPV_RENDER_PARAM_ADVANCED_CONTROL`, so the
 render thread must never make a synchronous mpv call: the core can be
@@ -1036,17 +1102,18 @@ stays valid when the mode changes.
 
 ### Storage
 
-The local store (`meta.db`) is at schema version 4. Version 1 stores (the
+The local store (`meta.db`) is at schema version 5. Version 1 stores (the
 cache) open and gain the tables below; the cache rows stay. Version 3
 added `track_prefs`; version 4 added `source` and `source_url` to
-`downloads` for videos by address (see youtube.md).
+`downloads` for videos by address (see youtube.md); version 5 added
+`layout` to `track_prefs`.
 
 | Table | Rows |
 |---|---|
 | `downloads` | one per movie or episode asked for: state, error, volume id, folder, file name, total, done and synced bytes, side file bytes, times, the item JSON, side files (subtitles, trickplay) |
 | `offline_items` | show and season metadata for offline pages |
 | `user_state` | position and played state saved on this device, `dirty` until the server has it |
-| `track_prefs` | audio and subtitle choice per library, show or movie |
+| `track_prefs` | audio and subtitle choice per library, show or movie; 3D and 180/360 layout per file |
 
 Media files live on the chosen volume, under `manatee/<library key>/` on
 a card or `<data>/downloads/<library key>/` on internal storage
@@ -2054,6 +2121,9 @@ second.
 | Void | nothing: the projection layer is left out in XR, a clear on the desktop | none |
 | A panorama | one full-screen pass in the projection layer: the view direction, turned into the panorama's frame, looks up the equirectangular picture | one texture read per pixel |
 | Passthrough on | XR: the projection layer's alpha with `ALPHA_BLEND`; desktop: a grey stand-in | a clear (XR) |
+
+A 180 or 360 degree video takes the place of all three while it shows
+(see 3D and 180/360 video).
 
 `scene/environments.*` finds them. Each panorama is a folder with
 `panorama.jpg` (equirectangular, 2:1, the middle of the picture ahead),

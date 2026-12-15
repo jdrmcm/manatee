@@ -320,6 +320,9 @@ class OverlayFrontend : public SurfaceFactory, public ScriptHost {
   bool supportsCylinderLayers() const override { return true; }
   bool supportsPassthrough() const override { return false; }
   bool supportsBackgroundDim() const override { return true; }
+  // No projection layer, and one picture for both eyes: 3D and 180/360
+  // video show the left eye's picture on the flat screen.
+  bool supportsImmersive() const override { return false; }
 
   // Scripts: pointer commands act as a right hand pointing at the screen
   // (0..1 across and down it); keys go in as they are.

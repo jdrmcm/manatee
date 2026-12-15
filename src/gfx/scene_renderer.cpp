@@ -66,6 +66,39 @@ void main() {
 }
 )";
 
+// A 180 or 360 degree video, looked up by direction like the panorama.
+// `u_rect` is this eye's part of the texture. The mip level comes from the
+// angle one pixel covers, which is even over the whole sphere: no line at
+// the back, where the longitude wraps, and no smear at the poles. Lookups
+// stay far enough inside the part that filtering never reaches the other
+// eye's picture. A 180 degree picture ends in black.
+const char* kSphereFS = R"(
+in vec2 v_ndc;
+uniform mat4 u_invViewProj;
+uniform vec3 u_eye;
+uniform mat4 u_toVideo;
+uniform sampler2D u_tex;
+uniform vec4 u_rect;  // x, y, width, height
+uniform int u_half;   // 180 degrees
+out vec4 o_color;
+const float PI = 3.14159265;
+void main() {
+  vec4 far = u_invViewProj * vec4(v_ndc, 1.0, 1.0);
+  vec3 dir = normalize(far.xyz / far.w - u_eye);
+  vec3 d = normalize(mat3(u_toVideo) * dir);
+  float span = u_half == 1 ? PI : 2.0 * PI;
+  vec2 uv = vec2(0.5 + atan(d.x, -d.z) / span, 0.5 + asin(clamp(d.y, -1.0, 1.0)) / PI);
+  vec2 size = vec2(textureSize(u_tex, 0));
+  float angle = max(length(dFdx(d)), length(dFdy(d)));
+  float texels = max(angle * u_rect.w * size.y / PI, 1.0);
+  vec2 pad = min(1.5 * texels / size, u_rect.zw * 0.25);
+  vec2 at = clamp(u_rect.xy + uv * u_rect.zw, u_rect.xy + pad, u_rect.xy + u_rect.zw - pad);
+  vec3 c = textureLod(u_tex, at, log2(texels)).rgb;
+  if (u_half == 1) c *= clamp(0.5 - d.z / max(fwidth(d.z), 1e-6), 0.0, 1.0);
+  o_color = vec4(c, 1.0);
+}
+)";
+
 const char* kSurfaceVS = R"(
 in vec2 a_uv;
 uniform mat4 u_viewProj;
@@ -89,9 +122,19 @@ const char* kSurfaceFS = R"(
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_opaque;
+uniform vec4 u_rect;  // the part of the texture to show: x, y, width, height
 out vec4 o_color;
 void main() {
-  vec4 c = texture(u_tex, v_uv);
+  vec4 c;
+  if (u_rect.z >= 1.0 && u_rect.w >= 1.0) {
+    c = texture(u_tex, v_uv);
+  } else {
+    // One eye's part: filtering must not reach the other's.
+    vec2 uv = u_rect.xy + v_uv * u_rect.zw;
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 pad = max(0.5 / vec2(textureSize(u_tex, 0)), max(abs(dx), abs(dy)));
+    c = textureGrad(u_tex, clamp(uv, u_rect.xy + pad, u_rect.xy + u_rect.zw - pad), dx, dy);
+  }
   if (u_opaque > 0.5) c.a = 1.0;
   o_color = c;
 }
@@ -167,6 +210,9 @@ bool SceneRenderer::init() {
   if (!env_.build("env", kFullscreenVS, kEnvFS, "")) return false;
   env_.use();
   glUniform1i(env_.loc("u_pano"), 0);
+  if (!sphere_.build("sphere", kFullscreenVS, kSphereFS, "")) return false;
+  sphere_.use();
+  glUniform1i(sphere_.loc("u_tex"), 0);
   if (!surface_.build("surface", kSurfaceVS, kSurfaceFS, "a_uv")) return false;
   if (!overlay_.build("overlay", kOverlayVS, kOverlayFS, "a_pos,a_local,a_color,a_params")) return false;
   if (!blit_.build("blit", kFullscreenVS, kBlitFS, "")) return false;
@@ -241,8 +287,43 @@ void SceneRenderer::drawEnvironment(const Mat4& view, const Mat4& proj, Vec3 eye
   glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-void SceneRenderer::drawLayer(const Layer& l, const Mat4& viewProj) {
-  GLuint tex = !l.surface ? 0 : drawShown_ ? l.surface->shownTexture() : l.surface->sampleTexture();
+GLuint SceneRenderer::textureOf(const Surface* s) const {
+  return !s ? 0 : drawShown_ ? s->shownTexture() : s->sampleTexture();
+}
+
+// One eye's part of the surface, in texture coordinates.
+static void setEyeRect(GLint loc, const VideoLayout& l, int eyeIndex, const Surface& s) {
+  PixelRect r = eyePixels(l, eyeIndex, s.width, s.height);
+  glUniform4f(loc, float(r.x) / float(s.width), float(r.y) / float(s.height), float(r.w) / float(s.width),
+              float(r.h) / float(s.height));
+}
+
+void SceneRenderer::drawSphere(const Mat4& view, const Mat4& proj, Vec3 eye, const SceneFrame& f, int eyeIndex) {
+  glDisable(GL_BLEND);
+  glDisable(GL_DEPTH_TEST);
+  GLuint tex = textureOf(f.sphere);
+  if (!tex) {
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    return;
+  }
+  Mat4 inv = invert(proj * view);
+  sphere_.use();
+  glUniformMatrix4fv(sphere_.loc("u_invViewProj"), 1, GL_FALSE, inv.m);
+  glUniform3f(sphere_.loc("u_eye"), eye.x, eye.y, eye.z);
+  Mat4 toVideo = Mat4::fromPose({{}, f.sphereTurn.conjugate()});
+  glUniformMatrix4fv(sphere_.loc("u_toVideo"), 1, GL_FALSE, toVideo.m);
+  setEyeRect(sphere_.loc("u_rect"), f.sphereLayout, eyeIndex, *f.sphere);
+  glUniform1i(sphere_.loc("u_half"), f.sphereLayout.projection == Projection::Sphere180 ? 1 : 0);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glBindVertexArray(emptyVao_);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void SceneRenderer::drawLayer(const Layer& l, const Mat4& viewProj, int eyeIndex) {
+  GLuint tex = textureOf(l.surface);
   if (!tex) return;
   if (l.blend) {
     glEnable(GL_BLEND);
@@ -262,6 +343,7 @@ void SceneRenderer::drawLayer(const Layer& l, const Mat4& viewProj) {
   glUniformMatrix4fv(surface_.loc("u_model"), 1, GL_FALSE, model.m);
   glUniform3f(surface_.loc("u_size"), l.width, l.height, radius);
   glUniform1f(surface_.loc("u_opaque"), l.blend ? 0.f : 1.f);
+  setEyeRect(surface_.loc("u_rect"), l.layout, eyeIndex, *l.surface);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, tex);
   glBindVertexArray(gridVao_);
@@ -315,11 +397,14 @@ void SceneRenderer::drawOverlay(const std::vector<OverlayShape>& shapes, const M
 }
 
 void SceneRenderer::drawView(const SceneFrame& f, const Mat4& view, const Mat4& proj, Vec3 eye,
-                             bool allLayers) {
-  drawEnvironment(view, proj, eye, f);
+                             bool allLayers, int eyeIndex) {
+  if (f.sphere)
+    drawSphere(view, proj, eye, f, eyeIndex);
+  else
+    drawEnvironment(view, proj, eye, f);
   Mat4 vp = proj * view;
   for (const Layer& l : f.layers)
-    if (allLayers || l.inProjection) drawLayer(l, vp);
+    if (allLayers || l.inProjection) drawLayer(l, vp, eyeIndex);
   if (allLayers) drawOverlay(f.overlay, vp, eye);
 }
 

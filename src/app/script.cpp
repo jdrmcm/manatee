@@ -509,7 +509,15 @@ void ScriptRunner::step(double now, ScriptHost& host) {
       app.scriptComments();
 #endif
     } else if (c.op == "picker" && !c.args.empty()) {
-      app.scriptOpenPicker(c.args[0] == "audio");
+      app.scriptOpenPicker(c.args[0]);
+    } else if (c.op == "layout") {
+      // With a name: as if picked in the player ("auto": no pick). Alone: print it.
+      if (c.args.empty())
+        app.printLayout();
+      else
+        app.setVideoLayout(c.args[0] == "auto" ? "" : c.args[0]);
+    } else if (c.op == "eye") {
+      host.scriptEye(!c.args.empty() && c.args[0] == "right" ? 1 : 0);
     } else if (c.op == "plane") {
       app.setPlaneMode(c.args.empty() || c.args[0] != "off");
     } else if (c.op == "tilt") {

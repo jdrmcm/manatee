@@ -36,10 +36,13 @@ struct PlayerState {
   double position = 0, duration = 0, cachedUntil = 0;
   int videoWidth = 0, videoHeight = 0;
   double videoAspect = 16.0 / 9.0;
+  double frameAspect = 0;     // the file's own, whatever setFrameLayout says; 0 unknown
+  std::string stereoMode;     // how the file says its eyes are packed (mpv's names: "sbs2l")
   std::vector<Track> tracks;
   std::vector<Chapter> chapters;
   double subScale = 1.0;
   int subPos = 100;
+  std::string subText;        // the subtitle line now, "" for none or a picture
   std::string title;
   std::string error;
 };
@@ -124,6 +127,14 @@ class VideoBackend {
   virtual void setSubtitleTrack(int64_t id) = 0;  // 0 turns subtitles off
   virtual void setSubtitleScale(double scale) = 0;
   virtual void setSubtitlePosition(int pos) = 0;  // 0..150, 100 = bottom
+  // How the eyes are packed, in mpv's names ("sbs2l"; "mono" for one picture
+  // whatever the file says), so subtitles are drawn once for each eye, and
+  // the aspect to show the whole frame at (0: the file's own). An empty
+  // mode leaves both to the file.
+  virtual void setFrameLayout(const std::string& stereoMode, double aspect) {}
+  // False: no subtitles in the picture; PlayerState::subText still has the
+  // line.
+  virtual void setSubtitlesInPicture(bool on) {}
   virtual void setVolume(double percent) = 0;
   // The display's refresh rate, for frame timing (XR: the headset's).
   virtual void setDisplayFps(double hz) {}

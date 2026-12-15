@@ -99,6 +99,15 @@ bool CacheStore::open(const std::string& path) {
               "COMMIT;"))
       exec(db_, "ROLLBACK;");
   }
+  if (version < 5) {
+    // Version 5: the 3D or 180/360 layout picked for one file.
+    if (!exec(db_,
+              "BEGIN;"
+              "ALTER TABLE track_prefs ADD COLUMN layout TEXT NOT NULL DEFAULT '';"
+              "PRAGMA user_version=5;"
+              "COMMIT;"))
+      exec(db_, "ROLLBACK;");
+  }
   return true;
 }
 

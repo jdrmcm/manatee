@@ -31,6 +31,8 @@ class MpvBackend : public VideoBackend {
   void setSubtitleTrack(int64_t id) override;
   void setSubtitleScale(double scale) override;
   void setSubtitlePosition(int pos) override;
+  void setFrameLayout(const std::string& stereoMode, double aspect) override;
+  void setSubtitlesInPicture(bool on) override;
   void setVolume(double percent) override;
   void setDisplayFps(double hz) override;
   void setDisplayTiming(int64_t displayNs, int64_t periodNs) override;

@@ -2,7 +2,8 @@
 // menu under the screen (the quick bar: environment, passthrough,
 // brightness and night on one row; curve, placement and plane mode on the
 // other), the track pickers and the environment picker (a grid of
-// pictures), the hand dock (Back and Menu for hands without buttons),
+// pictures), the 3D layout picker, subtitles for 180 and 360 degree video,
+// the hand dock (Back and Menu for hands without buttons),
 // overlay mode's Quit button, the tracking badge and a short notice line.
 #pragma once
 
@@ -16,6 +17,7 @@
 #include "ui/panel.h"
 #include "ui/widgets.h"
 #include "video/video_backend.h"
+#include "video/video_layout.h"
 
 namespace mt {
 
@@ -27,6 +29,7 @@ struct PlayerActions {
   std::function<void(int64_t)> selectSubtitle;
   std::function<void(double)> subtitleScale;  // delta
   std::function<void(int)> subtitlePosition;  // delta
+  std::function<void(const std::string&)> selectLayout;  // a layout id, "" for Auto
   std::function<void()> toggleCurve;
   std::function<void()> playNext;
   std::function<void()> dismissUpNext;
@@ -58,6 +61,14 @@ struct ViewState {
   bool plane = false;
   bool follow = true;
   Placement placement = Placement::Follow;
+  // A 180 or 360 degree video is all around: no screen to shape or place,
+  // and no environment behind it.
+  bool sphere = false;
+  // The 3D and 180/360 layout: the one in use, whether the viewer picked
+  // it, and what the file says without a pick.
+  VideoLayout layout;
+  bool layoutPicked = false;
+  ResolvedLayout layoutFound;
 };
 
 // Seconds before the end to show Up Next: from a chapter named like the
@@ -66,7 +77,7 @@ double upNextLead(const std::vector<Chapter>& chapters, double duration, double 
 
 class PlayerUI {
  public:
-  enum class Picker { None, Audio, Subtitles, Environment };
+  enum class Picker { None, Audio, Subtitles, Environment, Layout };
 
   // One entry of the environment picker.
   struct EnvChoice {
@@ -92,6 +103,7 @@ class PlayerUI {
   ui::Panel notice{600, 124};
   ui::Panel picker{760, 640};
   ui::Panel upNext{700, 290};  // room for a detail of two lines
+  ui::Panel subtitles{1240, 420};  // over a 180 or 360 degree video
 
   // The accent changed: colors kept outside the draw calls follow.
   void themeChanged();
@@ -125,6 +137,11 @@ class PlayerUI {
   ui::Box* pickerBox() const { return pickerBox_; }
   ui::Node* audioButton() const { return audio_; }
   ui::Node* subsButton() const { return subs_; }
+  ui::Node* layoutButton() const { return layoutButton_; }
+  // The subtitle line over a 180 or 360 degree video; `scale` as the
+  // subtitle picker's Size.
+  void setSubtitle(const std::string& text, float scale);
+  ui::Box* subtitleBox() const { return subtitleBox_; }
   // The comments button: shown for YouTube videos, lit while the panel is open.
   ui::Node* commentsButton() const { return comments_; }
   void setCommentsAvailable(bool on);
@@ -147,6 +164,7 @@ class PlayerUI {
   void buildUpNext();
   void buildDock();
   void rebuildPicker(const PlayerState& s);
+  void syncLayoutPicker();
 
   PlayerActions act_;
   ui::Box* controlsBox_ = nullptr;
@@ -161,6 +179,7 @@ class PlayerUI {
   bool live_ = false;
   ui::Button* audio_ = nullptr;
   ui::Button* subs_ = nullptr;
+  ui::Button* layoutButton_ = nullptr;
   ui::Button* comments_ = nullptr;
   ui::Tile* curve_ = nullptr;
   ui::Tile* passthrough_ = nullptr;
@@ -186,6 +205,14 @@ class PlayerUI {
   ui::Box* noticeBox_ = nullptr;
   ui::Label* noticeText_ = nullptr;
   ui::Label* subScaleValue_ = nullptr;
+  ui::Box* subtitleBox_ = nullptr;
+  ui::Label* subtitleText_ = nullptr;
+  // The layout picker's rows while it is open: Auto, then allLayouts().
+  std::vector<ui::ListItem*> layoutItems_;
+  ui::Row* layoutSwap_ = nullptr;
+  VideoLayout layout_;
+  bool layoutPicked_ = false;
+  ResolvedLayout layoutFound_;
   ui::Box* upNextBox_ = nullptr;
   ui::Button* upNextPlay_ = nullptr;
   ui::Image* upNextImage_ = nullptr;

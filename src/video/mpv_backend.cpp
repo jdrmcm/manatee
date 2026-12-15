@@ -27,6 +27,7 @@ namespace {
 enum Prop : uint64_t {
   kTimePos = 1, kDuration, kPause, kPausedForCache, kEof, kTrackList, kChapterList,
   kDWidth, kDHeight, kCacheTime, kSubScale, kSubPos, kTitle, kAspect,
+  kStereoMode, kSubText,
   // Playback statistics
   kFrameDrops, kDecoderDrops, kDelayed, kAvsync, kTotalAvsync, kContainerFps, kEstimatedFps, kDisplayFps,
   kHwdec, kCodec, kPixFmt, kHwPixFmt,
@@ -134,6 +135,10 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   set("keep-open", "yes");
   set("idle", "yes");
   set("osd-level", "0");
+  // Frames marked as 3D come whole, whatever layout the app shows them in.
+  // Older versions of mpv cut them to one eye unless told; mpv 0.42 has no
+  // such option and never does, so a refusal here is fine.
+  mpv_set_option_string(m, "video-stereo-mode", "no");
   set("input-default-bindings", "no");
   set("input-vo-keyboard", "no");
   set("terminal", "no");
@@ -209,6 +214,8 @@ bool MpvBackend::init(const VideoOptions& opts, void* (*getProc)(const char*), s
   mpv_observe_property(m, kSubPos, "sub-pos", MPV_FORMAT_INT64);
   mpv_observe_property(m, kTitle, "media-title", MPV_FORMAT_STRING);
   mpv_observe_property(m, kAspect, "video-params/aspect", MPV_FORMAT_DOUBLE);
+  mpv_observe_property(m, kStereoMode, "video-params/stereo-in", MPV_FORMAT_STRING);
+  mpv_observe_property(m, kSubText, "sub-text", MPV_FORMAT_STRING);
   // Statistics are observed, not read with mpv_get_property: with advanced
   // control a synchronous call from the render thread can deadlock while
   // the core waits for that thread (hardware decoder setup does).
@@ -624,7 +631,12 @@ void MpvBackend::poll() {
           case kSubScale: if (!none) s.subScale = *static_cast<double*>(p->data); break;
           case kSubPos: if (!none) s.subPos = int(*static_cast<int64_t*>(p->data)); break;
           case kTitle: s.title = none ? "" : *static_cast<char**>(p->data); break;
-          case kAspect: if (!none) s.videoAspect = *static_cast<double*>(p->data); break;
+          case kAspect:
+            s.frameAspect = none ? 0 : *static_cast<double*>(p->data);
+            if (!none) s.videoAspect = s.frameAspect;
+            break;
+          case kStereoMode: s.stereoMode = none ? "" : *static_cast<char**>(p->data); break;
+          case kSubText: s.subText = none ? "" : *static_cast<char**>(p->data); break;
           default: onStat(d_->stats, ev->reply_userdata, p); break;
         }
         break;
@@ -764,6 +776,25 @@ void MpvBackend::setDisplayFps(double hz) {
   setAsync(d_->mpv, "display-fps-override", v);
   LOGI("mpv display-fps-override %.2f", hz);
 }
+
+void MpvBackend::setFrameLayout(const std::string& stereoMode, double aspect) {
+  if (stereoMode.empty()) {
+    const char* cmd[] = {"vf", "remove", "@layout", nullptr};
+    mpv_command_async(d_->mpv, 0, cmd);
+    return;
+  }
+  // Only relabels the frames: no conversion, and hardware frames pass.
+  std::string f = "@layout:format:stereo-in=" + stereoMode;
+  if (aspect > 0) {
+    char dar[32];
+    std::snprintf(dar, sizeof dar, ":dar=%.9f", aspect);
+    f += dar;
+  }
+  const char* cmd[] = {"vf", "add", f.c_str(), nullptr};
+  mpv_command_async(d_->mpv, 0, cmd);
+}
+
+void MpvBackend::setSubtitlesInPicture(bool on) { setAsync(d_->mpv, "sub-visibility", on ? "yes" : "no"); }
 
 void MpvBackend::setVolume(double percent) {
   mpv_set_property_async(d_->mpv, 0, "volume", MPV_FORMAT_DOUBLE, &percent);

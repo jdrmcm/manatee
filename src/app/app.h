@@ -38,10 +38,12 @@
 #include "scene/focus_fade.h"
 #include "scene/layers.h"
 #include "scene/screen.h"
+#include "scene/sphere_view.h"
 #include "scene/tracking.h"
 #include "ui/focus.h"
 #include "ui/panel.h"
 #include "video/video_backend.h"
+#include "video/video_layout.h"
 
 namespace mt {
 
@@ -201,7 +203,12 @@ class App : public browse::BrowserHost {
   void scriptOpen(const std::string& id, bool play);
   // Scripts: pick a track as the player's lists do; open a list.
   void scriptPickTrack(bool audio, int64_t id);
-  void scriptOpenPicker(bool audio);
+  void scriptOpenPicker(const std::string& kind);  // audio, sub or layout
+  // The 3D or 180/360 layout of the video playing, by id (layoutId), or
+  // "" for what the file says. Kept for the file.
+  void setVideoLayout(const std::string& id);
+  // Scripts: a LAYOUT line with the layout in use and how it shows.
+  void printLayout();
 #if MANATEE_YOUTUBE
   // Scripts: press the player's Comments button (a YouTube video playing).
   void scriptComments();
@@ -341,6 +348,15 @@ class App : public browse::BrowserHost {
   void showControls(bool show);
   void touchActivity() { lastActivity_ = time_; }
   void ensureScreenSurface();
+  // Each frame: the layout from the viewer's pick, the file and its name;
+  // what mpv and the panels need to know of it.
+  void updateLayout(const PlayerState& st);
+  void beginLayout(const media::Item& item, const std::string& path);  // a new video
+  // A 180 or 360 degree video is all around: no screen.
+  bool sphere() const { return mode_ == Mode::Play && immersive_ && layout_.layout.spherical(); }
+  // The screen as it shows; with a video all around, a flat stand-in of the
+  // default size that the panels hang on.
+  ScreenGeometry shownGeometry() const;
   void ensureBrowserSurface();
   void updateFocusScopes();
   std::vector<ui::PointerRouter*> routers();
@@ -420,6 +436,7 @@ class App : public browse::BrowserHost {
   HostedPanel *controlsH_ = nullptr, *quickH_ = nullptr, *pickerH_ = nullptr, *upNextH_ = nullptr;
   HostedPanel *dockH_ = nullptr, *badgeH_ = nullptr, *noticeH_ = nullptr;
   HostedPanel* quitH_ = nullptr;  // overlay mode only
+  HostedPanel* subtitlesH_ = nullptr;  // 180/360 video only
 #if MANATEE_YOUTUBE
   std::unique_ptr<browse::yt::CommentsPanel> comments_;
   HostedPanel* commentsH_ = nullptr;
@@ -585,6 +602,19 @@ class App : public browse::BrowserHost {
   ui::Smoothed curve_{0, 0.12f};
   ScreenGeometry geom_;
   float aspect_ = 16.f / 9.f;
+
+  // 3D and 180/360 video (video/video_layout.h).
+  bool immersive_ = true;     // each eye can see its own picture (SurfaceFactory)
+  ResolvedLayout layout_;     // in use
+  ResolvedLayout layoutAuto_;  // what it would be with no pick
+  std::string layoutName_, layoutScope_, layoutChoice_;  // of the video playing
+  std::string frameLayoutSent_;  // what mpv was told
+  bool subsInPicture_ = true;
+  bool sphereWas_ = false;
+  SphereView sphereView_;
+  // Overlay mode: the whole frame, of which the left eye's part goes to the
+  // screen surface.
+  RenderTarget wholeFrame_;
 
   std::unique_ptr<Surface> screenSurface_;
   bool screenSampled_ = false;

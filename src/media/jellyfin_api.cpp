@@ -192,6 +192,11 @@ Item parseItem(const json& j) {
       MediaSource src;
       src.id = str(s, "Id");
       src.container = str(s, "Container");
+      // The server may run on Windows. Without a path, the name is the file's
+      // or a version's.
+      src.fileName = str(s, "Path");
+      if (size_t at = src.fileName.find_last_of("/\\"); at != std::string::npos) src.fileName.erase(0, at + 1);
+      if (src.fileName.empty()) src.fileName = str(s, "Name");
       src.size = int64(s, "Size");
       src.bitrate = int64(s, "Bitrate");
       src.directPlay = flag(s, "SupportsDirectPlay") || flag(s, "SupportsDirectStream");

@@ -62,5 +62,8 @@ std::string subtitlePickValue(const TrackInfo* t);  // null: off
 // Where a choice is kept: "lib/<id>", "show/<series id>", "movie/<id>".
 std::string libraryScope(const std::string& libraryId);
 std::string ownScope(const Item& item);
+// For what belongs to one file, not its whole show (the 3D layout):
+// "file/<id>", empty without an id.
+std::string fileScope(const Item& item);
 
 }  // namespace mt::media

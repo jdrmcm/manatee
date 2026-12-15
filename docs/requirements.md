@@ -40,6 +40,7 @@ A native VR media app for the Valve Steam Frame that browses and plays a persona
 - HDR content is displayed correctly for the headset's screen.
 - Subtitles: embedded and external, with selectable track, size, and position.
 - Multiple audio tracks, selectable during playback.
+- 3D video (side by side, top and bottom) and 180 and 360 degree video, found from the file or its name, with a manual choice kept per file.
 - Resume from where you left off, chapter support, skip forward/back, scrubbing with preview.
 - Next-episode autoplay and an Up Next prompt.
 - Minimal player controls that appear on demand and get out of the way.

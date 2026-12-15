@@ -19,7 +19,7 @@ enum class Icon {
   Search, Home, Grid, Erase, Space, Restart, Star, Sort, Filter, Close, Next, Right,
   Download, Trash, Card, Plane, Warning, Clock,
   Landscape, Window, Sun, Moon, Follow, Lock, Menu, Globe, Pin, Gear, Comment, Heart, Like,
-  Folder, Link, Phone, Server, Film, Power
+  Folder, Link, Phone, Server, Film, Power, Goggles
 };
 
 void drawIcon(Painter& p, Icon icon, Vec2 center, float size, Color c);

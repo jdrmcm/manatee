@@ -82,7 +82,7 @@ void eraseState(CacheStore& s, const std::string& id);
 
 // Empty prefs when none are stored.
 TrackPrefs loadTrackPrefs(CacheStore& s, const std::string& scope);
-// Both values empty removes the row.
+// All values empty removes the row.
 void saveTrackPrefs(CacheStore& s, const std::string& scope, const TrackPrefs& p);
 
 std::string serialize(const DownloadFiles& f);

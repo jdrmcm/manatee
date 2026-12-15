@@ -118,11 +118,13 @@ add_library(manatee_core STATIC
   src/ui/focus.cpp
   src/ui/panel.cpp
   src/video/mpv_backend.cpp
+  src/video/video_layout.cpp
   src/scene/screen.cpp
   src/scene/overlay_cards.cpp
   src/scene/tracking.cpp
   src/scene/anchor.cpp
   src/scene/side_panel.cpp
+  src/scene/sphere_view.cpp
   src/scene/environments.cpp
   src/input/gestures.cpp
   src/input/tracking_sim.cpp

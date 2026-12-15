@@ -254,4 +254,6 @@ std::string ownScope(const Item& item) {
   return "";
 }
 
+std::string fileScope(const Item& item) { return item.id.empty() ? std::string() : "file/" + item.id; }
+
 }  // namespace mt::media

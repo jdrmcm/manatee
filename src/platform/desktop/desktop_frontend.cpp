@@ -80,6 +80,8 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
     const char* e = std::getenv("MANATEE_OVERLAY_UI");
     return e && *e && std::strcmp(e, "0") != 0;
   }
+  // The overlay shows one flat picture to both eyes.
+  bool supportsImmersive() const override { return !supportsBackgroundDim(); }
 
   // ScriptHost
   void scriptPoint(float nx, float ny) override {
@@ -117,10 +119,12 @@ class DesktopFrontend : public SurfaceFactory, public ScriptHost {
     inputChanged_ = true;
   }
   void scriptJitter(float deg) override { jitter_ = deg; }
+  void scriptEye(int eye) override { eye_ = eye; }
   App& scriptApp() override { return *app_; }
 
  private:
   float jitter_ = 0;
+  int eye_ = 0;  // whose picture shows in 3D video
   uint32_t noise_ = 12345;
   bool initWindow();
   bool initHeadless();
@@ -415,7 +419,7 @@ void DesktopFrontend::renderScene() {
 
   sceneRT_.bind();
   gl::enableSrgbWrite(true);
-  renderer_.drawView(app_->scene(), view, proj, head.position, true);
+  renderer_.drawView(app_->scene(), view, proj, head.position, true, eye_);
   gl::enableSrgbWrite(false);
 
   displayRT_.bind();

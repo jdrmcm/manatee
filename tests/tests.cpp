@@ -89,11 +89,13 @@
 #include "scene/anchor.h"
 #include "scene/focus_fade.h"
 #include "scene/environments.h"
+#include "scene/sphere_view.h"
 #include "gfx/panorama.h"
 #include "scene/tracking.h"
 #include "input/gestures.h"
 #include "video/decode_policy.h"
 #include "video/display_rate.h"
+#include "video/video_layout.h"
 #include "app/player_ui.h"
 #include "ui/collections.h"
 #include "ui/focus.h"
@@ -690,7 +692,7 @@ static void testJellyfinMapping() {
     "ImageTags": {"Primary": "p1", "Logo": "l1"}, "BackdropImageTags": ["b1"],
     "UserData": {"Played": false, "PlaybackPositionTicks": 18000000000, "PlayedPercentage": 25.0},
     "People": [{"Id": "x1", "Name": "Lead", "Role": "Hero", "Type": "Actor", "PrimaryImageTag": "t1"}],
-    "MediaSources": [{"Id": "ms1", "Container": "mkv", "SupportsDirectPlay": true, "MediaStreams": [
+    "MediaSources": [{"Id": "ms1", "Container": "mkv", "Path": "D:\\films\\A Film_180_LR.mkv", "SupportsDirectPlay": true, "MediaStreams": [
       {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 1600, "VideoRange": "HDR"},
       {"Index": 3, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "IsExternal": true}]}],
     "Trickplay": {"ms1": {"320": {"Width": 320, "Height": 133, "TileWidth": 10, "TileHeight": 10,
@@ -702,6 +704,7 @@ static void testJellyfinMapping() {
   CHECK(m.primary.valid() && m.backdrop.tag == "b1" && m.logo.kind == ImageKind::Logo);
   CHECK(m.people.size() == 1 && m.people[0].image.itemId == "x1");
   CHECK(m.sources.size() == 1 && m.sources[0].streams[1].external && m.sources[0].directPlay);
+  CHECK(m.sources.size() == 1 && m.sources[0].fileName == "A Film_180_LR.mkv");
   CHECK(m.trickplay.valid() && m.trickplay.tileColumns == 10 && near(float(m.trickplay.interval), 10.f));
 
   // Episodes borrow the show's backdrop and logo, and keep its poster.
@@ -2157,6 +2160,226 @@ static void testTracks() {
   ep.id = "e";
   ep.seriesId = "s";
   CHECK(ownScope(ep) == "show/s" && libraryScope("l") == "lib/l" && libraryScope("").empty());
+}
+
+// 3D and 180/360 marks in file names, and the titles that only look like it.
+static void testLayoutNames() {
+  // What a name alone resolves to, for a 16:9 frame.
+  auto id = [](const std::string& name) { return layoutId(resolveLayout("", "", name, 16.f / 9.f).layout); };
+  auto is = [&](const std::string& name, const std::string& want) {
+    std::string got = id(name);
+    if (got != want) std::printf("layout of '%s': %s, not %s\n", name.c_str(), got.c_str(), want.c_str());
+    return got == want;
+  };
+  // Spheres.
+  CHECK(is("/v/Beach_180_LR.mp4", "180-sbs") && is("Beach_LR_180.mp4", "180-sbs") && is("beach.180.lr.mkv", "180-sbs"));
+  CHECK(is("Beach_180x180_3dh.mp4", "180-sbs") && is("Beach_180x180_3dh_LR.mp4", "180-sbs"));
+  CHECK(is("Beach_180_3dv.mp4", "180-tb") && is("Beach_180_TB.mp4", "180-tb") && is("Beach_180_sbs.mp4", "180-sbs"));
+  CHECK(is("Beach_360_TB.mp4", "360-tb") && is("Beach_360_3dh.mp4", "360-sbs") && is("Beach_360_OU.mkv", "360-tb"));
+  CHECK(is("Beach_360_mono.mp4", "360") && is("Beach_mono_360.mp4", "360") && is("Beach 360 VR 4K.mp4", "360"));
+  CHECK(is("Beach_360TB.mp4", "360-tb") && is("Beach_180LR.mp4", "180-sbs"));
+  CHECK(is("Beach_360_BT.mp4", "360-tb-swap") && is("Beach_180_RL.mp4", "180-sbs-swap"));
+  CHECK(is("Beach_VR360_mono.mp4", "360") && is("Beach 3D VR 180.mp4", "180-sbs") && is("Beach_equirectangular.mp4", "360"));
+  // VR180 is side by side unless the name or the frame says otherwise.
+  CHECK(is("Beach VR180.mp4", "180-sbs") && is("Beach_VR180_TB.mp4", "180-tb") && is("Beach_180_3D_LR.mp4", "180-sbs"));
+  CHECK(layoutId(resolveLayout("", "", "Beach VR180.mp4", 1.f).layout) == "180");
+  CHECK(layoutId(resolveLayout("", "", "Beach VR180.mp4", 0.5f).layout) == "180-tb");
+  CHECK(layoutId(resolveLayout("", "", "Beach VR 360.mp4", 1.f).layout) == "360-tb");
+  CHECK(layoutId(resolveLayout("", "", "Beach VR 360.mp4", 2.f).layout) == "360");
+  // Flat 3D.
+  CHECK(is("Film.2010.3D.HSBS.1080p.mkv", "sbs-half") && is("Film.2010.3D.H-SBS.mkv", "sbs-half"));
+  CHECK(is("Film (2010) 3D Half-SBS.mkv", "sbs-half") && is("Film.3D.SBS.mkv", "sbs-half"));
+  CHECK(is("Film.3D.FSBS.mkv", "sbs-full") && is("Film 3D Full-SBS.mkv", "sbs-full"));
+  CHECK(is("Film.3D.HOU.mkv", "tb-half") && is("Film.3D.Half-OU.mkv", "tb-half") && is("Film.3D.HTAB.mkv", "tb-half"));
+  CHECK(is("Film.3D.ou.mkv", "tb-half") && is("Film_SBS.mkv", "sbs-half") && is("Film_TB.mkv", "tb-half"));
+  CHECK(is("Film.3D.SBS.Full.HD.mkv", "sbs-half"));
+  CHECK(layoutId(resolveLayout("", "", "Film.3D.SBS.mkv", 32.f / 9.f).layout) == "sbs-full");
+  CHECK(layoutId(resolveLayout("", "", "Film.3D.OU.mkv", 8.f / 9.f).layout) == "tb-full");
+  // Flat, whatever it looks like.
+  for (const char* name :
+       {"180.mkv", "180 (2011).mkv", "Film.360p.mp4", "Film 360 mono1.mkv", "Xbox 360 Story.mkv", "Turn 180 degrees.mkv",
+        "The 360.1080p.mkv", "Show.S01E80.mkv", "Film.1080p.x264-TBS.mkv", "Film 3D.mkv", "Size 2 TB.mkv", "Disk 360p TB2.mkv",
+        "Texas vs OU.mp4", "HOU vs DAL.mkv", "Show.E500.SBS.WEB-DL.mkv", "SBS News.mp4", "Un film 3D ou pas.mkv",
+        "lr.mkv", "The LR Story.mkv", "VR Troopers 01.mkv", "Beach_180_LR_FISHEYE190.mp4", "Beach_LR_180_MKX200.mp4", "",
+        ".mkv", "___"})
+    CHECK(is(name, "flat"));
+  // A film called 180 in 3D is no sphere.
+  CHECK(is("180.2011.3D.HSBS.mkv", "sbs-half") && is("180 HSBS.mkv", "sbs-half") && is("360.2016.3D.SBS.mkv", "sbs-half"));
+  // Folders say nothing.
+  CHECK(is("/videos/VR_180_LR/holiday.mp4", "flat"));
+}
+
+// Which source wins: the viewer, the file, its name.
+static void testLayoutResolve() {
+  const float wide = 16.f / 9.f;
+  ResolvedLayout r = resolveLayout("", "", "Film.mkv", wide);
+  CHECK(r.layout.plain() && r.source == LayoutSource::Default);
+  r = resolveLayout("", "mono", "Film.mkv", wide);  // what mpv says of any unmarked file
+  CHECK(r.layout.plain() && r.source == LayoutSource::Default);
+  r = resolveLayout("", "sbs2l", "Film.mkv", wide);
+  CHECK(layoutId(r.layout) == "sbs-half" && r.source == LayoutSource::File);
+  CHECK(layoutId(resolveLayout("", "sbs2l", "Film.mkv", 2 * wide).layout) == "sbs-full");
+  CHECK(layoutId(resolveLayout("", "ab2r", "Film.mkv", wide).layout) == "tb-half-swap");
+  // The file's packing wins over the name's; the name adds the sphere.
+  r = resolveLayout("", "ab2l", "Beach_180_LR.mkv", 0.5f);
+  CHECK(layoutId(r.layout) == "180-tb" && r.source == LayoutSource::File);
+  CHECK(layoutId(resolveLayout("", "mono", "Beach_180_LR.mkv", 2).layout) == "180-sbs");
+  CHECK(layoutId(resolveLayout("", "sbs2l", "Film.FSBS.mkv", wide).layout) == "sbs-full");
+  CHECK(layoutId(resolveLayout("", "ab2l", "Film.FSBS.mkv", wide).layout) == "tb-half");
+  // A pick wins over both; one that no longer means anything is ignored.
+  r = resolveLayout("flat", "sbs2l", "Beach_180_LR.mkv", 2);
+  CHECK(r.layout.plain() && r.source == LayoutSource::Choice);
+  CHECK(resolveLayout("360-tb-swap", "", "", wide).layout.swapEyes);
+  CHECK(layoutId(resolveLayout("cube", "", "Beach_180_LR.mkv", 2).layout) == "180-sbs");
+  // Names go both ways.
+  CHECK(allLayouts().size() == 11);
+  for (VideoLayout l : allLayouts())
+    for (bool swap : {false, true}) {
+      if (swap && !l.stereo()) continue;
+      l.swapEyes = swap;
+      VideoLayout back;
+      CHECK(layoutFromId(layoutId(l), back) && back == l && !layoutTitle(l).empty());
+    }
+  VideoLayout x;
+  CHECK(!layoutFromId("flat-swap", x) && !layoutFromId("", x) && !layoutFromId("180-swap", x));
+}
+
+// Each eye's part of the frame, and the shape of its picture.
+static void testLayoutRects() {
+  auto of = [](const char* id) {
+    VideoLayout l;
+    CHECK(layoutFromId(id, l));
+    return l;
+  };
+  FrameRect a = eyeRect(of("180-sbs"), 0), b = eyeRect(of("180-sbs"), 1);
+  CHECK(a.x == 0 && a.w == 0.5f && a.h == 1 && b.x == 0.5f && b.w == 0.5f && b.y == 0);
+  a = eyeRect(of("360-tb"), 0), b = eyeRect(of("360-tb"), 1);
+  CHECK(a.y == 0 && a.h == 0.5f && a.w == 1 && b.y == 0.5f);
+  CHECK(eyeRect(of("sbs-half-swap"), 0).x == 0.5f && eyeRect(of("sbs-half-swap"), 1).x == 0);
+  CHECK(eyeRect(of("360"), 1).w == 1 && eyeRect(of("flat"), 0).h == 1);
+
+  // In pixels, from the bottom; the same size for both, clear of the split.
+  for (const char* id : {"sbs-full", "tb-full", "180-sbs", "360-tb", "sbs-half-swap", "360-tb-swap"})
+    for (int w : {3840, 3841})
+      for (int h : {2160, 2161}) {
+        VideoLayout l = of(id);
+        PixelRect p = eyePixels(l, 0, w, h), q = eyePixels(l, 1, w, h);
+        CHECK(p.w == q.w && p.h == q.h && p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h);
+        if (l.packing == StereoPacking::SideBySide) {
+          const PixelRect &left = p.x < q.x ? p : q, &right = p.x < q.x ? q : p;
+          CHECK((p.x < q.x) != l.swapEyes);
+          CHECK(left.x + left.w <= w / 2 - kEyeInset && right.x >= w / 2 + kEyeInset);
+          CHECK(left.x == kEyeInset && right.x + right.w == w - kEyeInset && p.h == h);
+        } else {
+          const PixelRect &low = p.y < q.y ? p : q, &high = p.y < q.y ? q : p;
+          CHECK((p.y > q.y) != l.swapEyes);  // the top half is the upper rows
+          CHECK(low.y + low.h <= h / 2 - kEyeInset && high.y >= h / 2 + kEyeInset && p.w == w);
+        }
+      }
+  PixelRect whole = eyePixels(of("360"), 1, 100, 50);
+  CHECK(whole.x == 0 && whole.y == 0 && whole.w == 100 && whole.h == 50);
+
+  const float wide = 16.f / 9.f;
+  CHECK(near(eyeAspect(of("flat"), wide), wide) && near(eyeAspect(of("sbs-half"), wide), wide));
+  CHECK(near(eyeAspect(of("sbs-full"), 2 * wide), wide) && near(eyeAspect(of("tb-full"), wide / 2), wide));
+  CHECK(near(eyeAspect(of("tb-half"), wide), wide) && near(eyeAspect(of("sbs-half"), 2.39f), 2.39f));
+  CHECK(near(eyeAspect(of("180-sbs"), 2), 1) && near(eyeAspect(of("360-tb"), 1), 2));
+  // A frame that gives one eye's size as its own.
+  CHECK(near(eyeAspect(of("sbs-full"), wide), wide) && near(eyeAspect(of("sbs-half"), wide / 2), wide));
+  CHECK(near(eyeAspect(of("tb-half"), wide * 2), wide) && near(eyeAspect(of("sbs-full"), 2), 1));
+}
+
+// The layout picked for one file, beside the tracks picked for its show.
+static void testLayoutStore() {
+  using namespace media;
+  std::string dir = tempDir("manatee-test-layout");
+  Item ep;
+  ep.kind = ItemKind::Episode;
+  ep.id = "e";
+  ep.seriesId = "s";
+  CHECK(fileScope(ep) == "file/e" && fileScope({}).empty());
+  {
+    // A store from before layouts keeps what it has.
+    sqlite3* db = nullptr;
+    sqlite3_open((dir + "/meta.db").c_str(), &db);
+    sqlite3_exec(db,
+                 "CREATE TABLE entries(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);"
+                 "CREATE TABLE track_prefs(scope TEXT PRIMARY KEY, audio TEXT NOT NULL DEFAULT '',"
+                 "  subtitles TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL);"
+                 "INSERT INTO track_prefs VALUES('show/s', 'jpn', 'eng', 1); PRAGMA user_version=4;",
+                 nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+  }
+  CacheStore store;
+  CHECK(store.open(dir + "/meta.db"));
+  TrackPrefs p = offline_store::loadTrackPrefs(store, "show/s");
+  CHECK(p.audio == "jpn" && p.subtitles == "eng" && p.layout.empty());
+  TrackPrefs l;
+  l.layout = "180-sbs";
+  offline_store::saveTrackPrefs(store, "file/e", l);
+  store.close();
+  CHECK(store.open(dir + "/meta.db"));
+  l = offline_store::loadTrackPrefs(store, "file/e");
+  CHECK(l.layout == "180-sbs" && l.audio.empty());
+  CHECK(offline_store::loadTrackPrefs(store, "file/other").layout.empty());
+  l.layout.clear();  // back to Auto: the row goes
+  offline_store::saveTrackPrefs(store, "file/e", l);
+  int rows = -1;
+  store.with([&](sqlite3* d) {
+    sqlite3_stmt* st = nullptr;
+    sqlite3_prepare_v2(d, "SELECT count(*) FROM track_prefs", -1, &st, nullptr);
+    if (sqlite3_step(st) == SQLITE_ROW) rows = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+  });
+  CHECK(rows == 1);
+  store.close();
+  std::filesystem::remove_all(dir);
+}
+
+// A video all around: it turns only when started or recentered; the panels
+// come round to the viewer.
+static void testSphereView() {
+  auto head = [](float yawDeg, float pitchDeg = 0, Vec3 at = {}) {
+    return Pose{at, Quat::axisAngle({0, 1, 0}, radians(yawDeg)) * Quat::axisAngle({1, 0, 0}, radians(pitchDeg))};
+  };
+  auto run = [&](SphereView& v, const Pose& h, float seconds, bool controls, bool sub) {
+    bool moving = false;
+    for (float t = 0; t < seconds; t += 1 / 72.f) moving = v.update(h, 1 / 72.f, controls, sub);
+    return moving;
+  };
+  SphereView v;
+  v.start(head(10), {-1, 0.4f, 0});  // facing left, whatever the height
+  CHECK(near(degrees(v.yaw()), 90) && near(degrees(v.panelYaw()), 90));
+  Vec3 f = v.turn().rotate({0, 0, -1});
+  CHECK(near(f.x, -1) && near(f.y, 0));
+  v.recenter(head(30, 40));
+  CHECK(near(degrees(v.yaw()), 30) && near(degrees(v.panelYaw()), 30));
+  // Nothing shown: the panels keep to the head, the video stays.
+  run(v, head(120), 0.1f, false, false);
+  CHECK(near(degrees(v.yaw()), 30) && near(degrees(v.panelYaw()), 120));
+  // Straight up says nothing about the way ahead.
+  run(v, head(-60, 89), 0.1f, false, false);
+  CHECK(near(degrees(v.panelYaw()), 120));
+  // A subtitle stays put for a glance and comes along for more.
+  run(v, head(0), 0.1f, false, false);
+  run(v, head(20), 1, false, true);
+  CHECK(near(degrees(v.panelYaw()), 0));
+  run(v, head(60), 0.1f, false, true);
+  CHECK(degrees(v.panelYaw()) > 5 && degrees(v.panelYaw()) < 40);
+  CHECK(!run(v, head(60), 3, false, true) && std::fabs(degrees(v.panelYaw()) - 60) < 1.5f);
+  // Opened controls come in front, then hold still to be pointed at.
+  CHECK(!run(v, head(75), 3, true, true) && std::fabs(degrees(v.panelYaw()) - 75) < 1.5f);
+  float was = v.panelYaw();
+  run(v, head(-170), 3, true, true);
+  CHECK(v.panelYaw() == was);
+  // The short way round the back.
+  run(v, head(170), 0.1f, false, false);
+  run(v, head(-150), 0.1f, false, true);
+  CHECK(std::fabs(degrees(wrapAngle(v.panelYaw() - radians(170)))) < 41);
+  // Walking brings them along.
+  run(v, head(-150), 3, false, true);
+  run(v, head(-150, 0, {1, 0, 0}), 3, false, true);
+  CHECK(length(v.anchor().position - Vec3{1, 0, 0}) < 0.05f);
 }
 
 // The page stack: an episode page replaced by another keeps the depth, and
@@ -6384,6 +6607,11 @@ int main() {
   testRequestStates();
   testSearchMerge();
   testTracks();
+  testLayoutNames();
+  testLayoutResolve();
+  testLayoutRects();
+  testLayoutStore();
+  testSphereView();
   testBrowserStack();
   testWebMedia();
   testWebStore();
