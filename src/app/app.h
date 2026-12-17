@@ -31,6 +31,7 @@
 #include "media/cache_store.h"
 #include "media/jellyfin_remote.h"
 #include "media/library_repository.h"
+#include "media/mpris.h"
 #include "media/volumes.h"
 #include "media/playback_session.h"
 #include "scene/anchor.h"
@@ -67,6 +68,7 @@ struct AppOptions {
   std::string cacheDir;       // empty: <configDir>/cache with --config-dir, else XDG cache
   std::string devSession;     // development session file to sign in with
   bool offline = false;       // never touch the network (downloads only)
+  bool mediaKeys = true;      // media keys and headphone buttons, over D-Bus
   bool showControlsAtStart = true;
   ResumeState resume;         // reopen this, paused
   // Text on the system clipboard (desktop); unset where there is none.
@@ -421,6 +423,25 @@ class App : public browse::BrowserHost {
   std::vector<media::jfremote::TrackRef> trackRefs(bool audio) const;
   void setVolume(int volume, bool muted);
   bool previewAt(double t, ui::Preview& out);
+  // What both the Jellyfin apps and media buttons ask of the player. The
+  // caller checks that something is loaded.
+  void remotePause();
+  void remotePlay();
+  void remotePlayPause();
+  void remoteSeek(double seconds);
+  void remoteSeekBy(double seconds);
+  void remoteNext();      // the queue's next entry, else the next episode
+  void remotePrevious();  // the entry before, or back to the start
+  bool remoteHasNext() const;
+  // Media buttons (media/mpris.h): a button, and the player as the buses
+  // see it.
+  void mediaCommand(const media::mpris::Command& c);
+  void pushMediaState();
+  bool mediaLoaded() const;  // something a button can act on
+  // The phone's YouTube list has an entry `step` places from the video
+  // playing, and playing that one. Nothing without MANATEE_YOUTUBE.
+  bool castHas(int step) const;
+  void castStep(int step);
   // AirPlay (media/airplay.h): an event from the receiver, and opening the
   // player on the phone's picture from any page.
   void airplayEvent(const media::airplay::Event& e);
@@ -541,6 +562,8 @@ class App : public browse::BrowserHost {
     std::string itemId;
     int audio = media::jfremote::kUnset, subtitle = media::jfremote::kUnset;
   } jfTracks_;
+  std::unique_ptr<media::Mpris> mpris_;  // none without AppOptions::mediaKeys
+  std::string openedName_;  // of the file or address given on the command line
   std::unique_ptr<media::AirplayReceiver> airplay_;  // none with --offline
   media::airplay::Session airplaySession_;
   bool airplayAllowed_ = false;  // airplay.on

@@ -12,6 +12,7 @@ RUN dpkg --add-architecture arm64 && apt-get update && \
       libopenxr-dev:arm64 libfreetype-dev:arm64 libharfbuzz-dev:arm64 \
       libegl-dev:arm64 libgles-dev:arm64 libpng-dev:arm64 libcurl4-openssl-dev:arm64 \
       libsqlite3-dev:arm64 libturbojpeg0-dev:arm64 libwebp-dev:arm64 zlib1g-dev:arm64 nlohmann-json3-dev \
+      libdbus-1-dev:arm64 \
       gcc libc6-dev make patch curl ca-certificates xz-utils libdav1d-dev:arm64 \
       libvulkan-dev:arm64 glslang-tools \
       libplist-dev:arm64 libssl-dev:arm64 libavahi-compat-libdnssd-dev:arm64 \

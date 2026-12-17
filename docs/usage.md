@@ -73,6 +73,14 @@ The view menu under the screen ends with Reset screen, which brings a
 screen made tiny or left somewhere odd back to its default size and
 place; for six seconds after, the same tile undoes it.
 
+## Media keys and headphones
+
+Play/pause, next and previous on Bluetooth headphones and on a keyboard
+control the video. Next goes to the next episode or the next video a phone
+queued. Previous goes back to the start, or to the one before when pressed
+near the start. Stop pauses. Headphone buttons are not yet tried on the
+headset.
+
 ## Logs
 
 The log goes to `$XDG_STATE_HOME/manatee/manatee.log` (the last five runs

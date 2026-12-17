@@ -79,6 +79,7 @@ struct MpvBackend::Impl {
   bool frameReady = false;
   bool live = false;     // LoadOptions::live: no holding frames for the display
   PlayerState state;
+  bool paused = false;   // mpv's pause: it stays as it is from one file to the next
   PlaybackStats stats;
   VideoOptions opts;
   std::vector<LoadOptions::Subtitle> pendingSubs;  // added once the file opens
@@ -368,6 +369,7 @@ void MpvBackend::load(const std::string& url, double start, const LoadOptions& e
     mpv_command_async(d_->mpv, 0, cmd);
   }
   d_->state = {};
+  d_->state.paused = d_->paused;
 }
 
 void MpvBackend::stop() {
@@ -620,7 +622,7 @@ void MpvBackend::poll() {
         switch (ev->reply_userdata) {
           case kTimePos: s.position = none ? 0 : *static_cast<double*>(p->data); break;
           case kDuration: s.duration = none ? 0 : *static_cast<double*>(p->data); break;
-          case kPause: s.paused = !none && *static_cast<int*>(p->data); break;
+          case kPause: s.paused = d_->paused = !none && *static_cast<int*>(p->data); break;
           case kPausedForCache: s.buffering = !none && *static_cast<int*>(p->data); break;
           case kEof: s.ended = !none && *static_cast<int*>(p->data); break;
           case kTrackList: parseTracks(none ? nullptr : static_cast<mpv_node*>(p->data), s.tracks); break;

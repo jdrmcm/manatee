@@ -57,7 +57,9 @@ void usage() {
       "  --verbose          debug logging\n"
       "\n"
       "Environment: MANATEE_HEADLESS=1, MANATEE_SCRIPT=..., MANATEE_MUTE=1,\n"
-      "MANATEE_DEV_SESSION=1 or a path, MANATEE_FRAMELOG=1 (a line per XR frame)\n"
+      "MANATEE_DEV_SESSION=1 or a path, MANATEE_FRAMELOG=1 (a line per XR frame),\n"
+      "MANATEE_MEDIA_KEYS=0 (no media keys or headphone buttons; 1 turns them on\n"
+      "with --headless, where they are off)\n"
       "\n"
       "The log goes to $XDG_STATE_HOME/manatee/manatee.log (<config-dir>/logs\n"
       "with --config-dir).");
@@ -156,6 +158,9 @@ int main(int argc, char** argv) {
       o.app.media = a;
     }
   }
+  // A scripted run must not take the buttons from a player in use.
+  const char* keys = std::getenv("MANATEE_MEDIA_KEYS");
+  o.app.mediaKeys = keys && *keys ? envFlag("MANATEE_MEDIA_KEYS") : !o.headless;
   namespace bg = mt::media::background;
   // The app was called matinee: with the default folders, its old unit
   // and download service stop first, then its folders move to the new

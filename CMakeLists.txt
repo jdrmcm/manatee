@@ -43,6 +43,8 @@ pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
 pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
 pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
+# Media keys and headphone buttons (media/mpris.cpp).
+pkg_check_modules(DBUS REQUIRED IMPORTED_TARGET dbus-1)
 find_package(nlohmann_json 3 REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -81,6 +83,7 @@ add_library(manatee_media STATIC
   src/media/jellyfin_remote.cpp
   src/media/airplay.cpp
   src/media/mdns.cpp
+  src/media/mpris.cpp
   src/media/background.cpp
 )
 if(MANATEE_YOUTUBE)
@@ -97,7 +100,7 @@ target_compile_definitions(manatee_media PUBLIC MANATEE_YOUTUBE=$<BOOL:${MANATEE
 target_compile_definitions(manatee_media PUBLIC MANATEE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(manatee_media PUBLIC
   PkgConfig::CURL PkgConfig::SQLITE PkgConfig::TURBOJPEG PkgConfig::WEBP PkgConfig::PNG PkgConfig::ZLIB
-  nlohmann_json::nlohmann_json Threads::Threads)
+  PkgConfig::DBUS nlohmann_json::nlohmann_json Threads::Threads)
 
 add_library(manatee_core STATIC
   src/gfx/gl.cpp

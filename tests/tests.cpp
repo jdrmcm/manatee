@@ -11,7 +11,9 @@
 // queue lock and hand over, charger detection, settings), casting from
 // the Jellyfin apps (messages, queue, track numbers, the session), and
 // AirPlay (UxPlay's lines, the session, the relay and the receiver on
-// local sockets and a stand-in program). No network, no GPU.
+// local sockets and a stand-in program), and media buttons (on private
+// D-Bus daemons with a stand-in for BlueZ). No network, no GPU.
+#include <dbus/dbus.h>
 #include <sqlite3.h>
 #include <turbojpeg.h>
 #include <zlib.h>
@@ -63,6 +65,7 @@
 #include "media/airplay.h"
 #include "media/dnssd_shim.h"
 #include "media/mdns.h"
+#include "media/mpris.h"
 #include "core/qr.h"
 #include "media/background.h"
 #include "media/downloads.h"
@@ -6901,6 +6904,520 @@ static void testMdns() {
   dlclose(lib);
 }
 
+// ---------------------------------------------------------------- media buttons
+
+// A bus of the test's own, so nothing reaches the desktop's buses.
+struct PrivateBus {
+  std::string dir, address;
+  ChildProcess daemon;
+  explicit PrivateBus(const std::string& d) : dir(d), address("unix:path=" + d + "/bus") {
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir + "/bus.conf")
+        << "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
+           " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+           "<busconfig><listen>"
+        << address
+        << "</listen><auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>"
+           "<allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n";
+  }
+  bool start(const std::string& program) {
+    ::unlink((dir + "/bus").c_str());
+    std::string err;
+    if (!daemon.start({program, "--nofork", "--nopidfile", "--config-file=" + dir + "/bus.conf"}, {}, &err)) return false;
+    for (int i = 0; i < 200 && daemon.running(); ++i) {
+      daemon.read([](const std::string& l) { std::printf("dbus-daemon: %s\n", l.c_str()); });
+      if (std::filesystem::exists(dir + "/bus")) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  }
+  void stop() { daemon.stop(1000); }
+};
+
+// A value as text, dicts as "{key=value,...}" in their order.
+static std::string busText(DBusMessageIter* it) {
+  int t = dbus_message_iter_get_arg_type(it);
+  if (t == DBUS_TYPE_STRING || t == DBUS_TYPE_OBJECT_PATH) {
+    const char* s;
+    dbus_message_iter_get_basic(it, &s);
+    return s;
+  }
+  if (t == DBUS_TYPE_BOOLEAN) {
+    dbus_bool_t b;
+    dbus_message_iter_get_basic(it, &b);
+    return b ? "true" : "false";
+  }
+  if (t == DBUS_TYPE_INT64) {
+    dbus_int64_t v;
+    dbus_message_iter_get_basic(it, &v);
+    return std::to_string(v);
+  }
+  if (t == DBUS_TYPE_DOUBLE) {
+    double d;
+    dbus_message_iter_get_basic(it, &d);
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2f", d);
+    return b;
+  }
+  DBusMessageIter in;
+  if (t == DBUS_TYPE_VARIANT) {
+    dbus_message_iter_recurse(it, &in);
+    return busText(&in);
+  }
+  if (t == DBUS_TYPE_ARRAY) {
+    std::string out = "{";
+    for (dbus_message_iter_recurse(it, &in); dbus_message_iter_get_arg_type(&in) != DBUS_TYPE_INVALID;
+         dbus_message_iter_next(&in)) {
+      if (out.size() > 1) out += ",";
+      if (dbus_message_iter_get_arg_type(&in) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter e;
+        dbus_message_iter_recurse(&in, &e);
+        out += busText(&e) + "=";
+        dbus_message_iter_next(&e);
+        out += busText(&e);
+      } else {
+        out += busText(&in);
+      }
+    }
+    return out + "}";
+  }
+  return "?";
+}
+
+static std::string busArgs(DBusMessage* m) {
+  DBusMessageIter it;
+  std::string out;
+  if (dbus_message_iter_init(m, &it)) do {
+      out += (out.empty() ? "" : " ") + busText(&it);
+    } while (dbus_message_iter_next(&it));
+  return out;
+}
+
+// Another program on a private bus: a client that calls the player and
+// hears its signals, or a stand-in for bluetoothd with adapters at `adapters`.
+struct BusPeer {
+  DBusConnection* c = nullptr;
+  std::vector<std::string> adapters;
+  std::string refuse;                    // an adapter that takes no player
+  std::vector<std::string> registered;   // "adapter sender path {properties}"
+  std::vector<std::string> signals;      // "Member args" from the player's object
+  std::string player;                    // the unique name that registered
+
+  explicit BusPeer(const std::string& address) {
+    DBusError e = DBUS_ERROR_INIT;
+    c = dbus_connection_open_private(address.c_str(), &e);
+    if (c && !dbus_bus_register(c, &e)) close();
+    dbus_error_free(&e);
+    if (!c) return;
+    dbus_connection_set_exit_on_disconnect(c, FALSE);
+    dbus_connection_add_filter(c, filter, this, nullptr);
+    dbus_bus_add_match(c, "type='signal',path='/org/mpris/MediaPlayer2'", nullptr);
+    dbus_connection_flush(c);
+  }
+  ~BusPeer() { close(); }
+  void close() {
+    if (!c) return;
+    dbus_connection_close(c);
+    dbus_connection_unref(c);
+    c = nullptr;
+  }
+  bool own(const char* name) {
+    return dbus_bus_request_name(c, name, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER;
+  }
+  bool has(const std::string& name) { return dbus_bus_name_has_owner(c, name.c_str(), nullptr); }
+  bool pump(const std::function<bool()>& done, int ms) {
+    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > end) return false;
+      dbus_connection_read_write_dispatch(c, 10);
+    }
+    return true;
+  }
+  // The answer as text, or the error's name.
+  std::string call(const std::string& to, const char* iface, const char* member,
+                   const std::function<void(DBusMessage*)>& args = {}) {
+    DBusMessage* m = dbus_message_new_method_call(to.c_str(), "/org/mpris/MediaPlayer2", iface, member);
+    if (args) args(m);
+    DBusError e = DBUS_ERROR_INIT;
+    DBusMessage* r = dbus_connection_send_with_reply_and_block(c, m, 2000, &e);
+    dbus_message_unref(m);
+    std::string out = r ? busArgs(r) : e.name ? e.name : "?";
+    if (r) dbus_message_unref(r);
+    dbus_error_free(&e);
+    return out;
+  }
+  std::string get(const std::string& to, const char* name) {
+    return call(to, "org.freedesktop.DBus.Properties", "Get", [&](DBusMessage* m) {
+      const char* i = "org.mpris.MediaPlayer2.Player";
+      dbus_message_append_args(m, DBUS_TYPE_STRING, &i, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
+    });
+  }
+  std::string setNumber(const std::string& to, const char* name, double d) {
+    return call(to, "org.freedesktop.DBus.Properties", "Set", [&](DBusMessage* m) {
+      const char* i = "org.mpris.MediaPlayer2.Player";
+      DBusMessageIter it, v;
+      dbus_message_iter_init_append(m, &it);
+      dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &i);
+      dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &name);
+      dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "d", &v);
+      dbus_message_iter_append_basic(&v, DBUS_TYPE_DOUBLE, &d);
+      dbus_message_iter_close_container(&it, &v);
+    });
+  }
+  // As bluetoothd does it: no answer wanted.
+  void press(const char* member) {
+    DBusMessage* m = dbus_message_new_method_call(player.c_str(), "/org/mpris/MediaPlayer2",
+                                                  "org.mpris.MediaPlayer2.Player", member);
+    dbus_message_set_no_reply(m, TRUE);
+    dbus_connection_send(c, m, nullptr);
+    dbus_message_unref(m);
+    dbus_connection_flush(c);
+  }
+
+  static void appendInterfaces(DBusMessageIter* it, const char* iface) {
+    DBusMessageIter d, e, props;
+    dbus_message_iter_open_container(it, DBUS_TYPE_ARRAY, "{sa{sv}}", &d);
+    for (const char* n : {"org.bluez.Adapter1", iface}) {
+      dbus_message_iter_open_container(&d, DBUS_TYPE_DICT_ENTRY, nullptr, &e);
+      dbus_message_iter_append_basic(&e, DBUS_TYPE_STRING, &n);
+      dbus_message_iter_open_container(&e, DBUS_TYPE_ARRAY, "{sv}", &props);
+      dbus_message_iter_close_container(&e, &props);
+      dbus_message_iter_close_container(&d, &e);
+    }
+    dbus_message_iter_close_container(it, &d);
+  }
+  void addAdapter(const char* path) {
+    adapters.push_back(path);
+    DBusMessage* m = dbus_message_new_signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesAdded");
+    DBusMessageIter it;
+    dbus_message_iter_init_append(m, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &path);
+    appendInterfaces(&it, "org.bluez.Media1");
+    dbus_connection_send(c, m, nullptr);
+    dbus_message_unref(m);
+  }
+  void removeAdapter(const char* path) {
+    std::erase(adapters, path);
+    DBusMessage* m = dbus_message_new_signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved");
+    const char* names[] = {"org.bluez.Adapter1", "org.bluez.Media1"};
+    const char** p = names;
+    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &p, 2,
+                             DBUS_TYPE_INVALID);
+    dbus_connection_send(c, m, nullptr);
+    dbus_message_unref(m);
+  }
+
+  static DBusHandlerResult filter(DBusConnection* c, DBusMessage* m, void* self) {
+    BusPeer* p = static_cast<BusPeer*>(self);
+    const char* path = dbus_message_get_path(m);
+    if (dbus_message_get_type(m) == DBUS_MESSAGE_TYPE_SIGNAL) {
+      if (path && std::string(path) == "/org/mpris/MediaPlayer2")
+        p->signals.push_back(std::string(dbus_message_get_member(m)) + " " + busArgs(m));
+      return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+    DBusMessage* r = nullptr;
+    if (dbus_message_is_method_call(m, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")) {
+      r = dbus_message_new_method_return(m);
+      DBusMessageIter it, d, e;
+      dbus_message_iter_init_append(r, &it);
+      dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}", &d);
+      auto object = [&](const char* o, const char* iface) {
+        dbus_message_iter_open_container(&d, DBUS_TYPE_DICT_ENTRY, nullptr, &e);
+        dbus_message_iter_append_basic(&e, DBUS_TYPE_OBJECT_PATH, &o);
+        appendInterfaces(&e, iface);
+        dbus_message_iter_close_container(&d, &e);
+      };
+      object("/org/bluez", "org.bluez.AgentManager1");  // not an adapter
+      for (auto& a : p->adapters) object(a.c_str(), "org.bluez.Media1");
+      dbus_message_iter_close_container(&it, &d);
+    } else if (dbus_message_is_method_call(m, "org.bluez.Media1", "RegisterPlayer")) {
+      p->player = dbus_message_get_sender(m);
+      if (p->refuse == path) {
+        r = dbus_message_new_error(m, "org.bluez.Error.NotSupported", "no");
+      } else {
+        p->registered.push_back(std::string(path) + " " + dbus_message_get_signature(m) + " " + busArgs(m));
+        r = dbus_message_new_method_return(m);
+      }
+    }
+    if (!r) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    dbus_connection_send(c, r, nullptr);
+    dbus_message_unref(r);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+};
+
+static void testMpris() {
+  using media::Mpris;
+  using media::mpris::Command;
+  using media::mpris::State;
+  using media::mpris::Status;
+  const char* path = std::getenv("PATH");
+  std::string daemon = findOnPath("dbus-daemon", path ? path : "");
+  if (daemon.empty()) {
+    std::printf("SKIP media buttons: no dbus-daemon\n");
+    return;
+  }
+  std::string dir = std::filesystem::temp_directory_path() / ("manatee-bus-" + std::to_string(::getpid()));
+  PrivateBus session(dir + "/session"), system(dir + "/system");
+  if (!session.start(daemon) || !system.start(daemon)) {
+    CHECK(!"dbus-daemon did not start");
+    return;
+  }
+  struct sigaction pipeWas {}, pipeNow {};
+  sigaction(SIGPIPE, nullptr, &pipeWas);
+
+  std::mutex mu;
+  std::vector<Command> got;
+  auto options = [&](bool onSession, bool onSystem) {
+    Mpris::Options o;
+    if (onSession) o.sessionBus = session.address;
+    if (onSystem) o.systemBus = system.address;
+    o.onCommand = [&](const Command& c) {
+      std::lock_guard<std::mutex> lock(mu);
+      got.push_back(c);
+    };
+    o.retryMs = 50;
+    o.maxRetryMs = 200;
+    return o;
+  };
+  auto count = [&] {
+    std::lock_guard<std::mutex> lock(mu);
+    return got.size();
+  };
+  auto last = [&] {
+    std::lock_guard<std::mutex> lock(mu);
+    return got.empty() ? Command{} : got.back();
+  };
+  auto msSince = [](std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+  };
+  const std::string name = "org.mpris.MediaPlayer2.manatee";
+  const char* player = "org.mpris.MediaPlayer2.Player";
+  State film;
+  film.status = Status::Playing;
+  film.key = "secret-item-id";
+  film.title = "The Film";
+  film.artist = "The Show";
+  film.length = 100;
+  film.position = 0;
+  film.canPlay = film.canPause = film.canPrevious = film.canSeek = true;
+
+  // The session bus.
+  {
+    Mpris m(options(true, false));
+    BusPeer peer(session.address);
+    CHECK(peer.c);
+    if (!peer.c) return;
+    CHECK(peer.pump([&] { return peer.has(name); }, 3000));
+    CHECK(peer.get(name, "PlaybackStatus") == "Stopped");
+    CHECK(peer.get(name, "Metadata") == "{}");
+    CHECK(peer.get(name, "CanGoNext") == "false" && peer.get(name, "CanControl") == "true");
+    CHECK(peer.get(name, "Nonsense") == "org.freedesktop.DBus.Error.UnknownProperty");
+    auto all = [&](const char* iface) {
+      return peer.call(name, "org.freedesktop.DBus.Properties", "GetAll",
+                       [&](DBusMessage* q) { dbus_message_append_args(q, DBUS_TYPE_STRING, &iface, DBUS_TYPE_INVALID); });
+    };
+    CHECK(all("org.mpris.MediaPlayer2") ==
+          "{CanQuit=false,CanRaise=false,HasTrackList=false,Identity=Manatee,DesktopEntry=manatee,"
+          "SupportedUriSchemes={},SupportedMimeTypes={}}");
+    CHECK(all("no.such.Interface") == "org.freedesktop.DBus.Error.UnknownInterface");
+    CHECK(peer.call(name, "org.freedesktop.DBus.Introspectable", "Introspect").find("SetPosition") != std::string::npos);
+
+    // Something plays: one signal with what changed, and no id or jump.
+    m.setState(film);
+    CHECK(peer.pump([&] { return !peer.signals.empty(); }, 2000));
+    CHECK(peer.signals[0] ==
+          "PropertiesChanged org.mpris.MediaPlayer2.Player {PlaybackStatus=Playing,Metadata={mpris:trackid="
+          "/manatee/track/1,xesam:title=The Film,xesam:artist={The Show},mpris:length=100000000},CanGoPrevious=true,"
+          "CanPlay=true,CanPause=true,CanSeek=true} {}");
+    CHECK(all(player).find("secret") == std::string::npos);
+    CHECK(all(player).find("Position=0,Rate=1.00") != std::string::npos);
+    // Playing on is no change, but the position can be asked for.
+    peer.signals.clear();
+    auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 15; ++i) {
+      film.position = msSince(began) / 1000;
+      m.setState(film);
+      peer.pump([] { return false; }, 10);
+    }
+    CHECK(peer.signals.empty());
+    CHECK(peer.get(name, "Position") == std::to_string(std::llround(film.position * 1e6)));
+    // A jump is told once.
+    film.position = 60;
+    m.setState(film);
+    m.setState(film);
+    CHECK(peer.pump([&] { return !peer.signals.empty(); }, 2000));
+    peer.pump([] { return false; }, 50);
+    CHECK(peer.signals.size() == 1 && peer.signals[0] == "Seeked 60000000");
+    // Paused: the status alone, and time standing still is no jump.
+    peer.signals.clear();
+    film.status = Status::Paused;
+    m.setState(film);
+    CHECK(peer.pump([&] { return !peer.signals.empty(); }, 2000));
+    CHECK(peer.signals[0] == "PropertiesChanged org.mpris.MediaPlayer2.Player {PlaybackStatus=Paused} {}");
+    peer.pump([] { return false; }, 1200);
+    m.setState(film);
+    peer.pump([] { return false; }, 50);
+    CHECK(peer.signals.size() == 1);
+
+    // Buttons.
+    const std::pair<const char*, Command::Kind> buttons[] = {
+        {"Play", Command::Play}, {"Pause", Command::Pause}, {"PlayPause", Command::PlayPause},
+        {"Stop", Command::Stop}, {"Next", Command::Next},   {"Previous", Command::Previous}};
+    for (auto& [n, kind] : buttons) {
+      size_t was = count();
+      CHECK(peer.call(name, player, n).empty());
+      CHECK(count() == was + 1 && last().kind == kind);
+    }
+    auto seek = [&](dbus_int64_t by) {
+      return peer.call(name, player, "Seek",
+                       [&](DBusMessage* q) { dbus_message_append_args(q, DBUS_TYPE_INT64, &by, DBUS_TYPE_INVALID); });
+    };
+    CHECK(seek(-5000000).empty() && last().kind == Command::Seek && last().value == -5);
+    CHECK(peer.call(name, player, "Seek") == "org.freedesktop.DBus.Error.InvalidArgs");
+    auto moveTo = [&](const char* track, dbus_int64_t to) {
+      size_t was = count();
+      peer.call(name, player, "SetPosition", [&](DBusMessage* q) {
+        dbus_message_append_args(q, DBUS_TYPE_OBJECT_PATH, &track, DBUS_TYPE_INT64, &to, DBUS_TYPE_INVALID);
+      });
+      return count() == was + 1 && last().kind == Command::SetPosition && last().value == double(to) / 1e6;
+    };
+    CHECK(moveTo("/manatee/track/1", 30000000));
+    CHECK(!moveTo("/manatee/track/9", 30000000));   // another video
+    CHECK(!moveTo("/manatee/track/1", 130000000));  // past the end
+    CHECK(!moveTo("/manatee/track/1", -1));
+    CHECK(peer.setNumber(name, "Volume", 0.4).empty() && last().kind == Command::Volume && last().value == 0.4);
+    CHECK(peer.setNumber(name, "Position", 1) == "org.freedesktop.DBus.Error.PropertyReadOnly");
+    CHECK(peer.call(name, player, "Dance") == "org.freedesktop.DBus.Error.UnknownMethod");
+
+    // The next video, its position not known yet, with a name that is not
+    // UTF-8 (libdbus would end the process).
+    peer.signals.clear();
+    film.key = "another";
+    film.title = "Caf\xE9 \xC3\xA9";
+    film.artist.clear();
+    film.length = 0;
+    film.position = -1;
+    m.setState(film);
+    CHECK(peer.pump([&] { return !peer.signals.empty(); }, 2000));
+    CHECK(peer.signals[0] == "PropertiesChanged org.mpris.MediaPlayer2.Player {Metadata={mpris:trackid="
+                             "/manatee/track/2,xesam:title=Caf? \xC3\xA9}} {}");
+    // Resumed at 50 s: the length, then where it is.
+    peer.signals.clear();
+    film.length = 100;
+    film.position = 50;
+    m.setState(film);
+    CHECK(peer.pump([&] { return peer.signals.size() >= 2; }, 2000));
+    CHECK(peer.signals.size() == 2 && peer.signals[1] == "Seeked 50000000");
+    m.setState({});
+    CHECK(peer.pump([&] { return peer.get(name, "PlaybackStatus") == "Stopped"; }, 2000));
+    CHECK(peer.get(name, "Metadata") == "{}");
+
+    // A second copy takes a name of its own.
+    Mpris second(options(true, false));
+    CHECK(peer.pump([&] { return peer.has(name + ".instance" + std::to_string(::getpid())); }, 3000));
+  }
+
+  // BlueZ, not running at first.
+  film = State{};
+  film.status = Status::Playing;
+  film.key = "a";
+  film.title = "The Film";
+  film.length = 100;
+  film.position = 40;
+  film.canPlay = film.canPause = true;
+  {
+    Mpris m(options(false, true));
+    m.setState(film);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto bluez = std::make_unique<BusPeer>(system.address);
+    bluez->adapters = {"/org/bluez/hci1", "/org/bluez/hci2", "/org/bluez/hci7"};
+    bluez->refuse = "/org/bluez/hci2";
+    CHECK(bluez->own("org.bluez"));
+    CHECK(bluez->pump([&] { return bluez->registered.size() >= 2; }, 3000));
+    // Every adapter that takes one, with the properties BlueZ reads, the
+    // position after the metadata (which sets it to 0 there).
+    CHECK(bluez->registered.size() == 2 && bluez->registered[1].rfind("/org/bluez/hci7 oa{sv} ", 0) == 0);
+    CHECK(bluez->registered[0] ==
+          "/org/bluez/hci1 oa{sv} /org/mpris/MediaPlayer2 {Identity=Manatee,PlaybackStatus=Playing,Metadata={"
+          "mpris:trackid=/manatee/track/1,xesam:title=The Film,mpris:length=100000000},Position=40000000,Rate=1.00,"
+          "MinimumRate=1.00,MaximumRate=1.00,Volume=1.00,CanGoNext=false,CanGoPrevious=false,CanPlay=true,"
+          "CanPause=true,CanSeek=false,CanControl=true}");
+    // Buttons, and the status back to the headphones.
+    size_t was = count();
+    bluez->press("Pause");
+    CHECK(bluez->pump([&] { return count() == was + 1; }, 2000) && last().kind == Command::Pause);
+    film.status = Status::Paused;
+    m.setState(film);
+    CHECK(bluez->pump([&] { return !bluez->signals.empty(); }, 2000));
+    CHECK(bluez->signals[0] == "PropertiesChanged org.mpris.MediaPlayer2.Player {PlaybackStatus=Paused} {}");
+    bluez->press("Play");
+    CHECK(bluez->pump([&] { return count() == was + 2; }, 2000) && last().kind == Command::Play);
+    // An adapter plugged in, out and in again.
+    bluez->addAdapter("/org/bluez/hci9");
+    CHECK(bluez->pump([&] { return bluez->registered.size() == 3; }, 2000));
+    CHECK(bluez->registered.back().rfind("/org/bluez/hci9 ", 0) == 0);
+    bluez->removeAdapter("/org/bluez/hci9");
+    bluez->addAdapter("/org/bluez/hci9");
+    CHECK(bluez->pump([&] { return bluez->registered.size() == 4; }, 2000));
+    // bluetoothd restarts: registered again, with the state as it is now.
+    bluez.reset();
+    film.canNext = true;
+    m.setState(film);
+    bluez = std::make_unique<BusPeer>(system.address);
+    bluez->adapters = {"/org/bluez/hci0"};
+    CHECK(bluez->own("org.bluez"));
+    CHECK(bluez->pump([&] { return bluez->registered.size() == 1; }, 3000));
+    CHECK(bluez->registered[0].find("PlaybackStatus=Paused") != std::string::npos &&
+          bluez->registered[0].find("CanGoNext=true") != std::string::npos);
+    // The whole bus goes and comes back.
+    system.stop();
+    bluez.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(system.start(daemon));
+    bluez = std::make_unique<BusPeer>(system.address);
+    bluez->adapters = {"/org/bluez/hci0"};
+    CHECK(bluez->c && bluez->own("org.bluez"));
+    CHECK(bluez->pump([&] { return bluez->registered.size() == 1; }, 3000));
+    was = count();
+    bluez->press("PlayPause");
+    CHECK(bluez->pump([&] { return count() == was + 1; }, 2000));
+  }
+
+  // No bus at all, and a bus that takes the connection and says nothing:
+  // the state still goes in at once and quitting does not wait.
+  {
+    std::string stuck = dir + "/stuck";
+    int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::snprintf(a.sun_path, sizeof a.sun_path, "%s", stuck.c_str());
+    CHECK(::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(s, 4) == 0);
+    Mpris::Options o = options(false, false);
+    o.sessionBus = "unix:path=" + dir + "/missing";
+    o.systemBus = "unix:path=" + stuck;
+    o.helloMs = 50;
+    auto began = std::chrono::steady_clock::now();
+    {
+      Mpris m(o);
+      m.setState(film);
+      CHECK(msSince(began) < 100);
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      began = std::chrono::steady_clock::now();
+    }
+    CHECK(msSince(began) < 500);
+    ::close(s);
+    Mpris none(options(false, false));
+    none.setState(film);
+  }
+  sigaction(SIGPIPE, nullptr, &pipeNow);
+  CHECK(pipeNow.sa_handler == pipeWas.sa_handler);
+  session.stop();
+  system.stop();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 int main() {
   testFocusFade();
   testServerAddresses();
@@ -7000,6 +7517,7 @@ int main() {
   testJellyfinRemoteSession();
   testAirplay();
   testMdns();
+  testMpris();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

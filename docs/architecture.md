@@ -16,7 +16,7 @@ src/
                         Lounge cast target, the Jellyfin remote-control
                         session, the AirPlay receiver (UxPlay, its relay,
                         the mDNS responder that announces it, the libdns_sd
-                        stand-in) (no GL, no UI)
+                        stand-in), media buttons over D-Bus (no GL, no UI)
   net/                  HTTP and websockets over libcurl
   core/                 math, settings file, XDG paths, logging, task pools,
                         subprocesses (also on a pseudo-terminal)
@@ -58,8 +58,9 @@ tests/tests.cpp         screen math, settings, focus, JSON mapping, cache, lists
                         Lounge messages, state machine and session, the
                         Jellyfin remote-control messages, queue and session,
                         AirPlay (UxPlay's lines, the session, the relay, the
-                        receiver), mDNS messages and the responder, and
-                        libdns_sd with the announcer
+                        receiver), mDNS messages and the responder,
+                        libdns_sd with the announcer, and media buttons on
+                        private D-Bus daemons
 tests/innertube/        trimmed InnerTube answers the parsers are tested on
 tests/lounge/           bind chunks in the shapes YouTube sends
 tools/                  test clip generator, fake Jellyfin, Seerr, YouTube
@@ -74,7 +75,7 @@ NOTICE                  the Apache-2.0 method adapted in video/q10c/
 
 Two static libraries split the code: `manatee_media` (core, net, media) has
 no GL, OpenXR or UI include and links only libcurl, SQLite, nlohmann-json,
-libjpeg-turbo, libwebp, libpng and zlib, so another front end can reuse it.
+libjpeg-turbo, libwebp, libpng, zlib and libdbus, so another front end can reuse it.
 `manatee_core` adds graphics, UI, video and the app.
 
 ## Frame flow
@@ -1853,6 +1854,63 @@ and the headset's own decoder come on top.
 - H.265 (`-h265`, up to 4K) and a PIN or password for new phones.
 - DRM: apps such as Netflix or Apple TV show black when mirrored.
 
+## Media buttons
+
+Headphone buttons and media keys reach the app over D-Bus.
+`media/mpris.*` shows it as a media player (MPRIS 2.2) at
+`/org/mpris/MediaPlayer2`, in two places:
+
+- the session bus, as `org.mpris.MediaPlayer2.manatee` (with
+  `.instance<pid>` added when another copy has the name), for media keys,
+  `playerctl` and desktop widgets;
+- BlueZ, on the system bus: `org.bluez.Media1.RegisterPlayer` on every
+  adapter. BlueZ then calls Play, Pause, Next, Previous or Stop for a
+  button, and tells the headphones the status, from which they choose
+  between Play and Pause.
+
+The BlueZ part has run only against the stand-in in the tests, not yet on
+the headset with real headphones.
+
+`Mpris` has one thread for both connections. It drives libdbus through its
+watches and never waits for an answer, so a stuck bus holds up neither
+the app nor quitting. A bus that is missing or goes away is tried again
+after 5, 10, 20 ... up to 60 s, with one log line per reason. Adapters come
+from `GetManagedObjects` and `InterfacesAdded`; `NameOwnerChanged` tells
+when bluetoothd starts again, and the player registers anew. Asking never
+starts bluetoothd.
+
+Each frame `App::pushMediaState` hands over a `State`, and only a change
+wakes the thread: `PropertiesChanged` carries what differs from what was
+last sent. The position is not in it, as the spec asks. A position more
+than a second away from where a listener would put it (a seek, a stall, a
+video resumed midway) sends `Seeked`. BlueZ counts the time itself and
+starts at 0 with new metadata, so it needs those. The metadata is the
+title, the show or channel, the length and a track number; never an
+address, an item id or artwork, as a Jellyfin picture's address can hold
+the token.
+
+Buttons go through the main queue to `App::mediaCommand`. Play, Pause,
+Next, Previous and seeking are the `App::remote*` functions, shared with
+the Jellyfin remote. Next takes the phone's queue (Jellyfin or YouTube)
+first, then the next episode. Previous goes back to the start, or to the
+entry before within the first 5 s. Rules of their own:
+
+- Stop pauses. Some headphones send it when taken off or switched off,
+  and closing the video there would lose more than a pause does.
+- With nothing loaded the status is Stopped, every `Can...` is false and
+  buttons do nothing. BlueZ then passes Play, Pause, Next and Previous on
+  as ordinary key presses.
+- Hidden (asleep or minimised), the video shows as Paused and only Pause
+  and Stop are taken, so a button in a pocket does not start it.
+- A mirrored phone (AirPlay) shows as Playing, and buttons do nothing.
+
+BlueZ sends buttons to one player, as a rule the first one registered, so
+another program that registered before the app gets them.
+
+`--headless` runs leave all this off, so a script does not take the
+buttons from a player in use; `MANATEE_MEDIA_KEYS=1` turns it on and
+`MANATEE_MEDIA_KEYS=0` turns it off anywhere.
+
 ## Seerr
 
 ### Pieces
@@ -2390,5 +2448,6 @@ one when they differ.
 
 ## Not done yet
 
+- Headphone buttons have not been tried on the headset (Media buttons).
 - Seerr's CSRF option (off by default) is not handled: with it on, POSTs
   would be refused.

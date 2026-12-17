@@ -138,13 +138,21 @@ one time per picture and numbers in order, renumbered after UxPlay starts
 again, silence for the sound, nothing after detach), and the receiver
 with a stand-in script (started with the relay's ports, events and
 airplay.log, drop, a crash restarted after a second, off, not installed).
+Media buttons, on two private `dbus-daemon`s, never the desktop's buses
+(skipped where the program is missing): the session bus (the properties,
+every button, seeking, what is sent on a change and nothing while playback
+just moves on, a title that is not UTF-8, a second copy's name), a stand-in
+for BlueZ (started after the app, three adapters of which one refuses, the
+properties handed over, buttons, the status back, an adapter plugged in
+and out, bluetoothd and the whole bus restarted), no bus, and a bus that
+never answers.
 Portrait pictures keep a 16:9 screen's height and resize like any other.
 3D and 180/360 video: layouts from file names (and the titles that must
 stay flat), the order of pick, file mark and name, each eye's part of the
 frame for even and odd sizes and both eye orders, the picture's shape, the
 pick's place in the store and the migration to version 5, and the way a
 180/360 video and its panels turn with the head.
-They run in about 6 s (the receiver's restart waits a second) and need no
+They run in about 11 s (the receiver's restart waits a second) and need no
 GPU or network.
 
 The YouTube parts of the tests build only with `MANATEE_YOUTUBE` on.
@@ -555,6 +563,35 @@ With the real UxPlay (built anywhere, for example from its release with
 not after it quits, nor after `kill -9` of the app (UxPlay gets SIGTERM
 and unregisters). That puts `manatee` on the local network for the
 length of the run. No phone can mirror from a script.
+
+## Media button runs
+
+Give the app buses of its own, so the run touches neither the desktop's
+media keys nor Bluetooth. `--headless` leaves the buttons off unless
+`MANATEE_MEDIA_KEYS=1`.
+
+```sh
+mkdir -p /tmp/mt-bus
+cat > /tmp/mt-bus/bus.conf <<'EOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><listen>unix:path=/tmp/mt-bus/bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*"/><allow own="*"/></policy></busconfig>
+EOF
+dbus-daemon --nofork --config-file=/tmp/mt-bus/bus.conf &
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/mt-bus/bus DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/mt-bus/none
+MANATEE_MEDIA_KEYS=1 ./build/manatee --headless --mute --config-dir /tmp/mt media/tracks.mkv --script "wait 20; quit" &
+playerctl status; playerctl metadata; playerctl play-pause; playerctl position 20; playerctl stop; playerctl status
+```
+
+Each button is a `media keys:` line in the log. The last status is Paused,
+as Stop pauses. `playerctl` refuses what the app says it cannot do (`next`
+with no next episode).
+
+On the headset, not yet done: connect headphones, play a video and look
+for `media keys: BlueZ on /org/bluez/hci0 sends headphone buttons here`,
+then `media keys: Pause (headphones)` on a press. No such line on a press
+means another program's player is in front, or the headphones send none.
 
 ## Pointer runs
 

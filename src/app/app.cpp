@@ -63,6 +63,7 @@ constexpr float kStickThreshold = 0.6f;
 constexpr double kStickFirstRepeat = 0.38, kStickRepeat = 0.14;
 constexpr double kUpNextLead = 30.0;      // seconds before the end the prompt shows
 constexpr double kAutoplayDelay = 8.0;    // seconds after the end before the next episode starts
+constexpr double kPreviousS = 5.0;        // Previous this close to the start goes to the entry before
 constexpr float kWheelStep = 160.0f;      // browser pixels per wheel notch
 constexpr float kPlayDim = 0.4f;          // the environment's brightness while a film plays, with dimming on
 
@@ -447,6 +448,13 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
     airplay_ = std::make_unique<media::AirplayReceiver>(std::move(ao));
     airplay_->setWanted(airplayAllowed_);
   }
+  // Media keys and headphone buttons. They stay on this machine, so
+  // --offline has them too.
+  if (opts.mediaKeys) {
+    media::Mpris::Options mo = media::Mpris::fromEnvironment();
+    mo.onCommand = [this](const media::mpris::Command& c) { mainQueue_.post([this, c] { mediaCommand(c); }); };
+    mpris_ = std::make_unique<media::Mpris>(std::move(mo));
+  }
   media::Session session;
   if (!opts.devSession.empty()) {
     devSession_ = media::loadDevSession(opts.devSession, session);
@@ -475,6 +483,15 @@ bool App::init(const AppOptions& opts, SurfaceFactory* surfaces, void* (*getProc
       bool url = media.find("://") != std::string::npos;
       std::string path = url ? media : std::filesystem::absolute(media, ec).lexically_normal().string();
       beginLayout(media::localFileItem(path), path);
+      // The last part of an address, without its query: that can hold a token.
+      std::string name = media::localFileItem(path).name;
+      if (url) {
+        name = path.substr(path.find("://") + 3);
+        name.resize(std::min(name.size(), name.find_first_of("?#")));
+        size_t slash = name.rfind('/');
+        name = slash == std::string::npos ? std::string() : name.substr(slash + 1);
+      }
+      openedName_ = name.empty() ? "Video" : name;
     }
     video_->load(media, opts.resume.valid() ? opts.resume.position : opts.start);
     if (opts.resume.valid()) {
@@ -499,6 +516,7 @@ void App::shutdown() {
     playback_->stop(video_->state().position);
     playback_.reset();
   }
+  mpris_.reset();
   if (repo_) repo_->flush(2000);  // let the stop report out
   saveConfig();
   browser_.reset();
@@ -1230,47 +1248,25 @@ void App::jellyfinSetTrack(bool audio, int streamIndex, bool remember) {
 void App::jellyfinPlaystate(const media::jfremote::Message& m) {
   const std::string& c = m.command;
   bool loaded = playback_ && (mode_ == Mode::Play || mode_ == Mode::Starting);
-  const PlayerState& st = video_->state();
-  auto pause = [&] {
-    if (!loaded) return;
-    if (!st.loaded) pauseOnLoad_ = true;
-    video_->setPaused(true);
-  };
-  auto unpause = [&] {
-    if (!loaded || lifecycle_ == Lifecycle::Hidden) return;  // nobody to watch it
-    if (st.ended) video_->seek(0, true);
-    pauseOnLoad_ = false;
-    video_->setPaused(false);
-  };
   if (c == "Stop") {
     if (mode_ != Mode::Browse) stopPlayback();
     jfQueue_.clear();
   } else if (c == "Pause") {
-    pause();
+    if (loaded) remotePause();
   } else if (c == "Unpause") {
-    unpause();
+    if (loaded) remotePlay();
   } else if (c == "PlayPause") {
-    if (st.paused || pauseOnLoad_ || st.ended)
-      unpause();
-    else
-      pause();
+    if (loaded) remotePlayPause();
   } else if (c == "Seek") {
-    if (loaded && m.seekTicks >= 0) video_->seek(media::jf::ticksToSeconds(m.seekTicks), true);
+    if (loaded && m.seekTicks >= 0) remoteSeek(media::jf::ticksToSeconds(m.seekTicks));
   } else if (c == "Rewind") {
-    if (loaded) video_->seekRelative(-10);
+    if (loaded) remoteSeekBy(-10);
   } else if (c == "FastForward") {
-    if (loaded) video_->seekRelative(30);
+    if (loaded) remoteSeekBy(30);
   } else if (c == "NextTrack") {
-    if (jellyfinFollows() && jfQueue_.next())
-      jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
-    else if (hasNext_ && mode_ == Mode::Play)
-      playNext();
+    if (loaded) remoteNext();
   } else if (c == "PreviousTrack") {
-    // Near the start: the entry before; else back to the start.
-    if (jellyfinFollows() && st.position < 5 && jfQueue_.previous())
-      jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
-    else if (loaded)
-      video_->seek(0, true);
+    if (loaded) remotePrevious();
   } else {
     LOGI("jellyfin cast: %s is not handled", c.c_str());
     return;
@@ -1357,6 +1353,154 @@ bool App::scriptJellyfinCastIs(const std::string& want) const {
   std::string line = scriptJellyfinCastLine();
   return line.find(" state=" + want + " ") != std::string::npos;
 }
+
+// ---------------------------------------------------------------- remotes
+
+void App::remotePause() {
+  if (!video_->state().loaded) pauseOnLoad_ = true;
+  video_->setPaused(true);
+}
+
+void App::remotePlay() {
+  if (lifecycle_ == Lifecycle::Hidden) return;  // nobody to watch it
+  if (video_->state().ended) video_->seek(0, true);
+  pauseOnLoad_ = false;
+  video_->setPaused(false);
+}
+
+void App::remotePlayPause() {
+  const PlayerState& st = video_->state();
+  if (st.paused || pauseOnLoad_ || st.ended)
+    remotePlay();
+  else
+    remotePause();
+}
+
+void App::remoteSeek(double seconds) { video_->seek(seconds, true); }
+
+void App::remoteSeekBy(double seconds) { video_->seekRelative(seconds); }
+
+bool App::remoteHasNext() const {
+  return (jellyfinFollows() && jfQueue_.hasNext()) || (hasNext_ && mode_ == Mode::Play);
+}
+
+void App::remoteNext() {
+  if (jellyfinFollows() && jfQueue_.next())
+    jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
+  else if (hasNext_ && mode_ == Mode::Play)
+    playNext();
+}
+
+void App::remotePrevious() {
+  // Near the start: the entry before; else back to the start.
+  if (jellyfinFollows() && video_->state().position < kPreviousS && jfQueue_.previous())
+    jellyfinOpen(-1, {}, media::jfremote::kUnset, media::jfremote::kUnset);
+  else
+    video_->seek(0, true);
+}
+
+// ---------------------------------------------------------------- media buttons
+
+bool App::castHas(int step) const {
+#if MANATEE_YOUTUBE
+  std::string yt = youtubePlaying();
+  int at = cast_.index(), size = int(cast_.queue().size());
+  return lounge_ && !yt.empty() && at >= 0 && at < size && cast_.queue()[size_t(at)] == yt && at + step >= 0 &&
+         at + step < size;
+#else
+  return false;
+#endif
+}
+
+void App::castStep(int step) {
+#if MANATEE_YOUTUBE
+  // As if the phone had pressed it, so the phone hears of it too.
+  media::lounge::Message m;
+  m.name = step > 0 ? "next" : "previous";
+  castMessages({m});
+#endif
+}
+
+// A mirrored phone (AirPlay) does not count: it cannot pause.
+bool App::mediaLoaded() const {
+  return !airplayViewing_ && (mode_ == Mode::Play || (mode_ == Mode::Starting && playback_));
+}
+
+void App::mediaCommand(const media::mpris::Command& c) {
+  using C = media::mpris::Command;
+  if (c.kind == C::Volume) {
+    setVolume(int(std::lround(c.value * 100)), false);
+    return;
+  }
+  if (!mediaLoaded()) return;
+  // Asleep: it is paused and stays so.
+  if (lifecycle_ == Lifecycle::Hidden && c.kind != C::Pause && c.kind != C::Stop) return;
+  const PlayerState& st = video_->state();
+  bool seekable = st.loaded && st.duration > 0;
+  switch (c.kind) {
+    case C::Play: remotePlay(); break;
+    case C::PlayPause: remotePlayPause(); break;
+    // Some headphones send Stop when taken off or switched off. A pause
+    // keeps the video and its place.
+    case C::Pause:
+    case C::Stop: remotePause(); break;
+    case C::Next:
+      if (castHas(1)) castStep(1);
+      else remoteNext();
+      break;
+    case C::Previous:
+      if (castHas(-1) && st.position < kPreviousS) castStep(-1);
+      else remotePrevious();
+      break;
+    case C::Seek:
+      if (seekable) remoteSeekBy(c.value);
+      break;
+    case C::SetPosition:
+      if (seekable) remoteSeek(c.value);
+      break;
+    case C::Volume: break;
+  }
+  if (playback_) playback_->reportSoon();
+  touchActivity();
+}
+
+// Called every frame, and when the app hides, as no frame may follow that.
+void App::pushMediaState() {
+  if (!mpris_) return;
+  using media::mpris::Status;
+  media::mpris::State s;
+  s.volume = castMuted_ ? 0 : castVolume_ / 100.0;
+  const PlayerState& st = video_->state();
+  if (airplayViewing_ && mode_ == Mode::Play) {
+    // Playing, with nothing a button could do. The phone's name stays here.
+    s.status = Status::Playing;
+    s.key = "airplay";
+    s.title = "AirPlay";
+    s.position = -1;
+  } else if (mediaLoaded()) {
+    bool hidden = lifecycle_ == Lifecycle::Hidden;
+    s.status = hidden || st.paused || pauseOnLoad_ || st.ended ? Status::Paused : Status::Playing;
+    if (playback_) {
+      const media::Item& it = playback_->playable().item;
+      s.key = it.id;
+      s.title = it.name;
+      s.artist = !it.seriesName.empty() ? it.seriesName : it.channel;
+      s.length = it.runtime;
+    } else {
+      s.key = s.title = openedName_;
+    }
+    if (st.duration > 0) s.length = st.duration;
+    s.position = st.loaded ? st.position : -1;
+    s.canPlay = !hidden;
+    s.canPause = true;
+    s.canSeek = !hidden && st.loaded && st.duration > 0;
+    s.canNext = !hidden && (remoteHasNext() || castHas(1));
+    s.canPrevious = !hidden;
+  }
+  mpris_->setState(std::move(s));
+}
+
+// ---------------------------------------------------------------- AirPlay
 
 App::AirplayStatus App::airplayStatus() const {
   AirplayStatus a;
@@ -1593,6 +1737,7 @@ void App::setLifecycle(Lifecycle l) {
   if (jfRemote_) jfRemote_->setHidden(l == Lifecycle::Hidden);
   if (airplay_) airplay_->setHidden(l == Lifecycle::Hidden);
   for (auto& p : pointers_) p.router.cancel();
+  pushMediaState();
 }
 
 ResumeState App::suspend() {
@@ -2924,6 +3069,7 @@ void App::update(const InputFrame& in) {
 
   updatePlayback(dt);
   castTick();
+  pushMediaState();
 
   // Auto-hide while playing.
   if (mode_ == Mode::Play) {
